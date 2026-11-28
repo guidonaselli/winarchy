@@ -105,11 +105,28 @@ ReconcileModifiers() {
 WinAloneOpensStart := true
 
 ; Win apretada se autorrepite después de un clic o la rueda: A_PriorKey no alcanza para saber que hubo combinación
-; shortcut: marcan solo los atajos propios; si molesta otra combinación con Win mantenida, sumar su hotkey
 WinChord := false
-MarkWinChord() {
+MarkWinChord(*) {
     global WinChord := GetKeyState('LWin', 'P')
     Send('{Blind}{vkE8}')
+}
+
+; solo mientras Win está apretada y sin tragar la entrada: así cualquier clic o rueda cuenta como combinación
+WatchMouseWithWin(state) {
+    for key in ['LButton', 'RButton', 'MButton', 'XButton1', 'XButton2', 'WheelUp', 'WheelDown', 'WheelLeft', 'WheelRight']
+        Hotkey('~*' key, MarkWinChord, state)
+}
+
+WinLastDown := 0
+WinPressed() {
+    global WinChord, WinLastDown
+    ; la autorrepetición llega a más tardar en 1 s: un hueco mayor es otra pulsación, aunque se haya perdido el up
+    if A_TickCount - WinLastDown > 1100
+        WinChord := false
+    WinLastDown := A_TickCount
+    WatchMouseWithWin('On')
+    ; suelta el confinamiento del mouse que fija un juego, para pasar el cursor a otro monitor antes de que el launcher tome el foco
+    DllCall('ClipCursor', 'ptr', 0)
 }
 
 #HotIf !WinAloneOpensStart
@@ -132,12 +149,12 @@ Volume_Mute::SoundSetMute(-1)
 #n::ShellIsland('notifications.recent')   ; sin Explorer nadie atiende Win+N: se repiten las últimas notificaciones
 ~LWin up:: {
     global WinChord
+    WatchMouseWithWin('Off')
     if A_PriorKey = 'LWin' && !WinChord
         OpenStart()
     WinChord := false
 }
-; Al apretar Win se suelta el confinamiento del mouse que fija un juego, para pasar el cursor a otro monitor antes de que el launcher tome el foco.
-~LWin::DllCall('ClipCursor', 'ptr', 0)
+~LWin::WinPressed()
 ; Sin Explorer no hay conmutador de Alt+Tab: recorre las ventanas de la usada más recientemente a la más vieja, como Windows; la shell lo dibuja.
 !Tab::AltTabStep(1)
 !+Tab::AltTabStep(-1)
