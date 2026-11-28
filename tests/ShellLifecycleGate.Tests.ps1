@@ -814,7 +814,7 @@ WinPressed\(\) \{.{0,400}?WatchMouseWithWin\(''On''\)'
     }
 
     It 'opens the launcher on a lone Win press only while the session shell is active' {
-        $script:StartAhk | Should -Match '(?s)#HotIf SessionShellActive\(\)\s+#d::.*?#n::[^\r\n]*\s+~LWin up::\s*\{\s+global WinChord\s+WatchMouseWithWin\(''Off''\)\s+if A_PriorKey = ''LWin'' && !WinChord\s+OpenStart\(\)\s+WinChord := false'
+        $script:StartAhk | Should -Match '(?s)#HotIf SessionShellActive\(\)\s+#d::.*?#n::[^\r\n]*\s+~LWin up::\s*\{\s+global WinChord\s+WatchMouseWithWin\(''Off''\)\s+if A_PriorKey = ''LWin'' && !WinChord && WinAloneOpensStart\s+OpenStart\(\)\s+WinChord := false'
     }
 
     It 'routes the dock Start request to the launcher instead of a Win key Explorer would handle' {

@@ -91,6 +91,7 @@ ReconcileModifiers() {
         toRelease .= '{RCtrl up}'
     if (toRelease != '')
         Send('{Blind}{vkE8}' toRelease)   ; vkE8 enmascara: un Win/Alt-up a secas abre Inicio o la barra de menú
+    ReconcileWinWatch()
 }
 
 ; Fallback instantáneo: presionar Escape limpia modificadores fantasma
@@ -111,19 +112,40 @@ MarkWinChord(*) {
     Send('{Blind}{vkE8}')
 }
 
+; GetAsyncKeyState no depende de lo que AHK haya llegado a ver
+LWinDown() => DllCall('GetAsyncKeyState', 'int', 0x5B, 'short') & 0x8000
+
 ; solo mientras Win está apretada y sin tragar la entrada: así cualquier clic o rueda cuenta como combinación
+WinWatching := false
 WatchMouseWithWin(state) {
+    global WinWatching
+    if WinWatching = (state = 'On')
+        return
     for key in ['LButton', 'RButton', 'MButton', 'XButton1', 'XButton2', 'WheelUp', 'WheelDown', 'WheelLeft', 'WheelRight']
-        Hotkey('~*' key, MarkWinChord, state)
+        Hotkey('~*' key, MouseWithWin, state)
+    WinWatching := state = 'On'
+}
+MouseWithWin(*) {
+    if LWinDown()
+        MarkWinChord()
 }
 
-WinLastDown := 0
+; una ventana elevada se traga el key-up; dos vueltas seguidas para no ganarle al ~LWin up de una suelta normal
+ReconcileWinWatch() {
+    global WinChord
+    static missed := 0
+    if !WinWatching || LWinDown() {
+        missed := 0
+        return
+    }
+    if ++missed < 2
+        return
+    missed := 0
+    WinChord := false
+    WatchMouseWithWin('Off')
+}
+
 WinPressed() {
-    global WinChord, WinLastDown
-    ; la autorrepetición llega a más tardar en 1 s: un hueco mayor es otra pulsación, aunque se haya perdido el up
-    if A_TickCount - WinLastDown > 1100
-        WinChord := false
-    WinLastDown := A_TickCount
     WatchMouseWithWin('On')
     ; suelta el confinamiento del mouse que fija un juego, para pasar el cursor a otro monitor antes de que el launcher tome el foco
     DllCall('ClipCursor', 'ptr', 0)
@@ -150,7 +172,7 @@ Volume_Mute::SoundSetMute(-1)
 ~LWin up:: {
     global WinChord
     WatchMouseWithWin('Off')
-    if A_PriorKey = 'LWin' && !WinChord
+    if A_PriorKey = 'LWin' && !WinChord && WinAloneOpensStart
         OpenStart()
     WinChord := false
 }

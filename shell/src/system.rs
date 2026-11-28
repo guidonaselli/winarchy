@@ -2,7 +2,7 @@
 // las llamadas a COM y a WinRT pueden bloquear y la UI solo lee la última foto.
 use crate::i18n::{t, K};
 use crate::metrics;
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{RecvTimeoutError, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -93,37 +93,52 @@ fn com_init() {
 pub fn spawn(on_change: impl Fn() + Send + Copy + 'static) {
     let (sender, commands) = std::sync::mpsc::channel();
     let _ = AUDIO.set(sender);
-    // hilo propio: un servicio de audio colgado no frena el muestreo, ni un arrastre largo
+    // todo el audio en su propio hilo: un servicio colgado no frena el muestreo, ni al revés
     std::thread::spawn(move || {
         com_init();
-        while let Ok(first) = commands.recv() {
-            let batch = coalesce(std::iter::once(first).chain(commands.try_iter()));
-            let device = metrics::endpoint();
-            if let Some(device) = &device {
-                for command in batch {
-                    let _ = match command {
-                        Audio::Adjust(delta) => metrics::adjust_volume(device, delta),
-                        Audio::Set(percent) => metrics::set_volume(device, percent),
-                        Audio::ToggleMute => metrics::toggle_mute(device),
-                    };
+        let mut endpoint = None;
+        let mut n = 0u32;
+        loop {
+            let command = commands.recv_timeout(Duration::from_millis(VOLUME_MS));
+            let applied = command.is_ok();
+            match command {
+                Ok(first) => {
+                    let batch = coalesce(std::iter::once(first).chain(commands.try_iter()));
+                    endpoint = metrics::endpoint();
+                    if let Some(device) = &endpoint {
+                        for command in batch {
+                            let _ = match command {
+                                Audio::Adjust(delta) => metrics::adjust_volume(device, delta),
+                                Audio::Set(percent) => metrics::set_volume(device, percent),
+                                Audio::ToggleMute => metrics::toggle_mute(device),
+                            };
+                        }
+                    }
                 }
+                Err(RecvTimeoutError::Timeout) => {
+                    // el dispositivo por defecto puede cambiar: se vuelve a pedir una vez por segundo
+                    if n % SLOW_EVERY == 0 {
+                        endpoint = metrics::endpoint();
+                    }
+                    n = n.wrapping_add(1);
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
             }
-            CURRENT.lock().unwrap().volume = device.as_ref().and_then(metrics::read_volume);
-            on_change();
+            let volume = endpoint.as_ref().and_then(metrics::read_volume);
+            let changed = std::mem::replace(&mut CURRENT.lock().unwrap().volume, volume) != volume;
+            // tras un comando se repinta igual: la foto ya tenía el valor esperado
+            if changed || applied {
+                on_change();
+            }
         }
     });
     std::thread::spawn(move || {
         com_init();
         let mut n = 0u32;
-        let mut endpoint = None;
         let mut toasts_stamp = None;
         let mut warned = 0u8;
         loop {
             let mut next = snapshot();
-            // el dispositivo por defecto puede cambiar: se vuelve a pedir una vez por segundo
-            if n % SLOW_EVERY == 0 {
-                endpoint = metrics::endpoint();
-            }
             next.input = metrics::input_language();
             if n % SLOW_EVERY == 0 {
                 next.online = metrics::online();
@@ -141,10 +156,12 @@ pub fn spawn(on_change: impl Fn() + Send + Copy + 'static) {
                     next.notifications = metrics::notification_count();
                 }
             }
-            // al final: leído antes de lo lento pisaría un cambio más nuevo
-            next.volume = endpoint.as_ref().and_then(metrics::read_volume);
             n = n.wrapping_add(1);
-            let changed = std::mem::replace(&mut *CURRENT.lock().unwrap(), next) != next;
+            let changed = {
+                let mut current = CURRENT.lock().unwrap();
+                next.volume = current.volume;
+                std::mem::replace(&mut *current, next) != next
+            };
             if changed {
                 on_change();
             }
