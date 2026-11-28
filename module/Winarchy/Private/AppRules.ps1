@@ -17,6 +17,7 @@
 
 # Categorías de "ubicación": decidir dónde va una ventana es excluyente, así que la capa
 # más alta que opina sobre un identificador reemplaza lo que dijeron las de abajo.
+$script:BaseAppRules = @()
 $script:AscCache = $null
 $script:AscCachePath = $null
 
@@ -247,6 +248,8 @@ function Add-WinarchyAppRulesToKomorebiJson {
     <# Compila ASC + rules.toml dentro del komorebi.json renderizado. #>
     param([Parameter(Mandatory)][string]$Json)
     $config = $Json | ConvertFrom-Json
+    # después de compilar ya no se distingue qué reglas traía Winarchy; el índice de ubicación lo necesita
+    $script:BaseAppRules = @(Get-WinarchyJsonRuleLayer -Config $config)
     $merged = Merge-WinarchyAppRules -Layers (Get-WinarchyAppRuleLayers -Config $config)
     foreach ($category in $merged.Keys) {
         $rules = @($merged[$category])
@@ -437,7 +440,7 @@ function Add-WinarchyUserRule {
     $existing = Import-WinarchyToml -Path $path
     if ($existing -and $existing.ContainsKey($Category)) {
         foreach ($entry in $existing[$Category]) {
-            if ($entry.ContainsKey($Field) -and [string]$entry[$Field] -eq $Value) {
+            if (Test-WinarchyRuleValue -Entry $entry -Field $Field -Value $Value) {
                 Write-WinarchyInfo "Already in rules.toml: [[$Category]] $Field = `"$Value`""
                 return
             }
@@ -448,10 +451,122 @@ function Add-WinarchyUserRule {
     if ($MatchingStrategy) { $lines += "matching_strategy = `"$MatchingStrategy`"" }
     Add-Content -Path $path -Value ($lines -join "`n") -Encoding UTF8
     Write-WinarchyOk "Added [[$Category]] $Field = `"$Value`" to $path"
+    Update-WinarchyAfterUserRules
+}
+
+function Update-WinarchyAfterUserRules {
     Update-WinarchyKomorebiRules
     if (Test-WinarchyProcess 'komorebi') {
         try { $null = Invoke-WinarchyKomorebic retile } catch { Write-WinarchyWarn $_.Exception.Message }
     }
+}
+
+function Test-WinarchyRuleValue {
+    param($Entry, [string]$Field, [string]$Value)
+    if (-not $Entry.ContainsKey($Field)) { return $false }
+    # nombres de exe y de apps ASC no distinguen mayúsculas; clases y títulos sí
+    if ($Field -in 'exe', 'asc') { [string]$Entry[$Field] -eq $Value } else { [string]$Entry[$Field] -ceq $Value }
+}
+
+function Remove-WinarchyUserRuleBlock {
+    <# Quita de rules.toml los bloques de esa categoría con ese valor y deja el resto byte por byte. #>
+    param(
+        [Parameter(Mandatory)][string]$Category,
+        [Parameter(Mandatory)][string]$Field,
+        [Parameter(Mandatory)][string]$Value
+    )
+    $path = Get-WinarchyUserRulesPath
+    if (-not (Test-Path $path)) { return $false }
+    $content = [string](Get-Content $path -Raw -Encoding UTF8)
+    $updated = Remove-WinarchyTomlBlock -Content $content -Name $Category -Where {
+        param($entry)
+        Test-WinarchyRuleValue -Entry $entry -Field $Field -Value $Value
+    }
+    if ($updated -ceq $content) { return $false }
+    if ($updated) { Set-WinarchyFileAtomic -Path $path -Value $updated } else { Clear-Content -Path $path }
+    $true
+}
+
+function Remove-WinarchyUserRule {
+    param(
+        [Parameter(Mandatory)][string]$Category,
+        [Parameter(Mandatory)][ValidateSet('exe', 'class', 'title', 'asc')][string]$Field,
+        [Parameter(Mandatory)][string]$Value
+    )
+    if (-not (Remove-WinarchyUserRuleBlock -Category $Category -Field $Field -Value $Value)) {
+        Write-WinarchyWarn "No [[$Category]] $Field = `"$Value`" in rules.toml."
+        return
+    }
+    Write-WinarchyOk "Removed [[$Category]] $Field = `"$Value`" from rules.toml."
+    Update-WinarchyAfterUserRules
+}
+
+function Set-WinarchyWindowPlacement {
+    <# Una sola ubicación del usuario por app; `default` la quita y rigen las reglas heredadas. #>
+    param(
+        [Parameter(Mandatory)][string]$Exe,
+        [Parameter(Mandatory)][ValidateSet('default', 'float', 'ignore')][string]$Placement
+    )
+    if ($Exe -notlike '*.exe') { $Exe = "$Exe.exe" }
+    if ($Exe -match '["\\/]') { throw "Invalid exe name '$Exe': pass the process file name only (e.g. `"My Game.exe`")." }
+    $wanted = @{ default = ''; float = 'floating'; ignore = 'ignore' }[$Placement]
+    $path = Get-WinarchyUserRulesPath
+    $rules = if (Test-Path $path) { Import-WinarchyToml -Path $path } else { $null }
+    $current = @(foreach ($category in $script:AppRulePlacement.Keys) {
+            if (-not $rules -or -not $rules.ContainsKey($category)) { continue }
+            foreach ($entry in $rules[$category]) {
+                if ($entry.ContainsKey('exe') -and [string]$entry['exe'] -eq $Exe) { $category }
+            }
+        })
+    if (($current -join ',') -eq $wanted) {
+        Write-WinarchyInfo "'$Exe' already opens that way."
+        return
+    }
+    foreach ($category in @($current | Select-Object -Unique)) {
+        $null = Remove-WinarchyUserRuleBlock -Category $category -Field 'exe' -Value $Exe
+    }
+    if ($wanted) {
+        Add-WinarchyUserRule -Category $wanted -Field 'exe' -Value $Exe
+        return
+    }
+    Write-WinarchyOk "'$Exe' opens with the default placement again."
+    Update-WinarchyAfterUserRules
+}
+
+function Write-WinarchyPlacementIndex {
+    <# El menú lo lee al abrir: `exe<TAB>categoría<TAB>capa` de las reglas por exe que komorebi.json trae. #>
+    try {
+        $jsonPath = Join-Path (Get-WinarchyRoot) 'config\komorebi\komorebi.json'
+        if (-not (Test-Path $jsonPath)) { return }
+        $config = Get-Content $jsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $userPath = Get-WinarchyUserRulesPath
+        $userRules = if (Test-Path $userPath) { Import-WinarchyToml -Path $userPath } else { $null }
+        $layers = [ordered]@{
+            user     = @(Get-WinarchyUserRuleLayer -UserRules $userRules)
+            winarchy = $script:BaseAppRules
+            asc      = @(Get-WinarchyAscLayer -Disabled (Get-WinarchyDisabledAscApps -UserRules $userRules))
+        }
+        $owners = @{}
+        foreach ($layer in $layers.Keys) {
+            foreach ($entry in $layers[$layer]) {
+                if (-not $entry -or $entry.Rule -is [array]) { continue }
+                $key = "$($entry.Category)|$($entry.Rule.id)"
+                if (-not $owners.ContainsKey($key)) { $owners[$key] = $layer }
+            }
+        }
+        $lines = @(foreach ($category in $script:AppRulePlacement.Keys) {
+                $property = $script:AppRulePlacement[$category]
+                if (-not $config.PSObject.Properties[$property]) { continue }
+                foreach ($rule in @($config.$property)) {
+                    if ($null -eq $rule -or $rule -is [array] -or $rule.kind -ne 'Exe') { continue }
+                    if ($rule.PSObject.Properties['matching_strategy']?.Value -notin $null, 'Equals', 'Legacy') { continue }
+                    $owner = $owners["$property|$($rule.id)"] ?? 'winarchy'
+                    "$($rule.id)`t$category`t$owner"
+                }
+            })
+        Set-WinarchyFileAtomic -Path (Join-Path (Get-WinarchyStateDir) 'placement-index.tsv') -Value (($lines -join "`n") + "`n")
+    }
+    catch { Write-WinarchyWarn "Could not write the placement index: $($_.Exception.Message)" }
 }
 
 function Sync-WinarchyAsc {

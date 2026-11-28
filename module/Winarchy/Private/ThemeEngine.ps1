@@ -994,6 +994,7 @@ function Set-WinarchyTheme {
             if (-not (Test-Path $destDir)) { New-Item -ItemType Directory -Path $destDir -Force | Out-Null }
             Move-Item -Path $t.Staged -Destination $t.Output -Force
         }
+        Write-WinarchyPlacementIndex
 
         # 5. Superficies externas
         Merge-WinarchyTerminalScheme -SchemeJsonPath (Join-Path $root 'config\terminal\winarchy-scheme.json') `

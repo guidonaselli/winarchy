@@ -78,9 +78,9 @@ function Get-WinarchyGames {
     <# Exes de games.toml + games.user.toml, normalizados con .exe y sin duplicados. Incluye
        [[launchers]]: para komorebi y AHK las dos secciones significan lo mismo (no tilear +
        estado de game-mode), la separación es solo documental. #>
-    $paths = Get-WinarchyGamesPaths
+    param([string[]]$Paths = @((Get-WinarchyGamesPaths).Shipped, (Get-WinarchyGamesPaths).User))
     $list = @(
-        foreach ($path in $paths.Shipped, $paths.User) {
+        foreach ($path in $Paths) {
             if (-not (Test-Path $path)) { continue }
             $data = Import-WinarchyToml -Path $path
             foreach ($section in @('games', 'launchers')) {
@@ -126,6 +126,7 @@ function Update-WinarchyKomorebiRules {
     }
     $rendered | ConvertFrom-Json | Out-Null
     Set-WinarchyFileAtomic -Path (Join-Path $root 'config\komorebi\komorebi.json') -Value $rendered
+    Write-WinarchyPlacementIndex
     if (-not $NoReload -and (Test-WinarchyProcess 'komorebi')) {
         $config = Join-Path $root 'config\komorebi\komorebi.json'
         Restore-WinarchyFloatingApps -ConfigPath $config
@@ -209,10 +210,6 @@ function Add-WinarchyGame {
         Add-Content -Path $gamesToml -Value "$lead$gap[[games]]$($nl)exe = `"$Exe`"$nl" -Encoding UTF8 -NoNewline
     }
     Update-WinarchyKomorebiRules
-    if (Test-WinarchyProcess 'komorebi') {
-        komorebic ignore-rule exe $Exe 2>$null | Out-Null
-        komorebic retile 2>$null | Out-Null
-    }
     Update-WinarchyQuickAccentExclusion -Exe $Exe
     if ($alreadyRegistered) {
         Write-WinarchyInfo "'$Exe' was already registered; exclusions reapplied."
@@ -222,20 +219,28 @@ function Add-WinarchyGame {
 }
 
 function Remove-WinarchyGame {
+    <# Solo toca games.user.toml: editar el catálogo versionado ensucia el árbol y rompe `update --self`. #>
     param([Parameter(Mandatory)][string]$Exe)
     if ($Exe -notlike '*.exe') { $Exe = "$Exe.exe" }
     $paths = Get-WinarchyGamesPaths
-    $pattern = "(?ims)(\r?\n)?^\[\[(?:games|launchers)\]\]\s*\r?\nexe\s*=\s*`"$([regex]::Escape($Exe))`"[ \t]*(?:#[^\r\n]*)?(\r?\n)?"
-    foreach ($file in $paths.User, $paths.Shipped) {
-        if (-not (Test-Path $file)) { continue }
-        $content = Get-Content $file -Raw -Encoding UTF8
-        $updated = [regex]::Replace($content, $pattern, '')
-        if ($updated -eq $content) { continue }
-        Set-Content -Path $file -Value $updated -Encoding UTF8 -NoNewline
+    $content = if (Test-Path $paths.User) { [string](Get-Content $paths.User -Raw -Encoding UTF8) } else { '' }
+    $updated = Remove-WinarchyTomlBlock -Content $content -Name 'games', 'launchers' -Where {
+        param($entry)
+        ([string]$entry['exe'] -replace '(?i)\.exe$') -eq ($Exe -replace '(?i)\.exe$')
+    }
+    $removed = $updated -cne $content
+    if ($removed) {
+        Set-Content -Path $paths.User -Value $updated -Encoding UTF8 -NoNewline
         Update-WinarchyKomorebiRules
-        Update-WinarchyQuickAccentExclusion -Exe $Exe -Remove
-        Write-WinarchyOk "'$Exe' removed from $(Split-Path $file -Leaf)."
+    }
+    if (@(Get-WinarchyGames -Paths $paths.Shipped) -contains $Exe) {
+        Write-WinarchyWarn "'$Exe' comes from the Winarchy catalog (games.toml), so it stays registered."
         return
     }
-    Write-WinarchyWarn "'$Exe' was not registered."
+    if (-not $removed) {
+        Write-WinarchyWarn "'$Exe' was not registered."
+        return
+    }
+    Update-WinarchyQuickAccentExclusion -Exe $Exe -Remove
+    Write-WinarchyOk "'$Exe' removed from games.user.toml."
 }
