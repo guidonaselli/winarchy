@@ -46,7 +46,8 @@ fn coalesce(commands: impl IntoIterator<Item = Audio>) -> Vec<Audio> {
     for command in commands {
         match (merged.last_mut(), command) {
             (Some(Audio::Set(last)), Audio::Set(percent)) => *last = percent,
-            (Some(Audio::Adjust(last)), Audio::Adjust(delta)) => *last += delta,
+            // en sentidos opuestos el tope de 0 o 100 cambiaría el resultado
+            (Some(Audio::Adjust(last)), Audio::Adjust(delta)) if last.signum() == delta.signum() => *last += delta,
             _ => merged.push(command),
         }
     }
@@ -137,6 +138,10 @@ pub fn spawn(on_change: impl Fn() + Send + 'static) {
                 }
                 CURRENT.lock().unwrap().volume = device.as_ref().and_then(metrics::read_volume);
                 on_change();
+                // un arrastre largo no puede dejar sin muestrear lo demás
+                if Instant::now() >= deadline {
+                    break;
+                }
             }
         }
     });
@@ -151,6 +156,7 @@ mod tests {
         use Audio::{Adjust, Set, ToggleMute};
         assert_eq!(coalesce([Set(10), Set(20), Set(30)]), [Set(30)]);
         assert_eq!(coalesce([Adjust(2), Adjust(2), ToggleMute, Adjust(-1), Set(5)]), [Adjust(4), ToggleMute, Adjust(-1), Set(5)]);
+        assert_eq!(coalesce([Adjust(5), Adjust(-5)]), [Adjust(5), Adjust(-5)]);
     }
 
     #[test]

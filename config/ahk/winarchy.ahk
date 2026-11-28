@@ -105,6 +105,7 @@ ReconcileModifiers() {
 WinAloneOpensStart := true
 
 ; Win apretada se autorrepite después de un clic o la rueda: A_PriorKey no alcanza para saber que hubo combinación
+; shortcut: marcan solo los atajos propios; si molesta otra combinación con Win mantenida, sumar su hotkey
 WinChord := false
 MarkWinChord() {
     global WinChord := GetKeyState('LWin', 'P')
