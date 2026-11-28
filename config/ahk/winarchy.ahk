@@ -91,6 +91,7 @@ ReconcileModifiers() {
         toRelease .= '{RCtrl up}'
     if (toRelease != '')
         Send('{Blind}{vkE8}' toRelease)   ; vkE8 enmascara: un Win/Alt-up a secas abre Inicio o la barra de menú
+    ReconcileWinWatch()
 }
 
 ; Fallback instantáneo: presionar Escape limpia modificadores fantasma
@@ -103,6 +104,53 @@ ReconcileModifiers() {
 ; true  = Win sola abre el menú Inicio (comportamiento nativo de Windows)
 ; false = Win sola es solo modificador (no abre nada)
 WinAloneOpensStart := true
+
+; Win apretada se autorrepite después de un clic o la rueda: A_PriorKey no alcanza para saber que hubo combinación
+WinChord := false
+MarkWinChord(*) {
+    global WinChord := GetKeyState('LWin', 'P')
+    Send('{Blind}{vkE8}')
+}
+
+; GetAsyncKeyState no depende de lo que AHK haya llegado a ver
+LWinDown() => DllCall('GetAsyncKeyState', 'int', 0x5B, 'short') & 0x8000
+
+; solo mientras Win está apretada y sin tragar la entrada: así cualquier clic o rueda cuenta como combinación
+WinWatching := false
+WatchMouseWithWin(state) {
+    global WinWatching
+    if WinWatching = (state = 'On')
+        return
+    HotIf()   ; mismas variantes desde el timer que desde ~LWin: si no, el Off no apaga las prendidas
+    for key in ['LButton', 'RButton', 'MButton', 'XButton1', 'XButton2', 'WheelUp', 'WheelDown', 'WheelLeft', 'WheelRight']
+        Hotkey('~*' key, MouseWithWin, state)
+    WinWatching := state = 'On'
+}
+MouseWithWin(*) {
+    if LWinDown()
+        MarkWinChord()
+}
+
+; una ventana elevada se traga el key-up; dos vueltas seguidas para no ganarle al ~LWin up de una suelta normal
+ReconcileWinWatch() {
+    global WinChord
+    static missed := 0
+    if !WinWatching || LWinDown() {
+        missed := 0
+        return
+    }
+    if ++missed < 2
+        return
+    missed := 0
+    WinChord := false
+    WatchMouseWithWin('Off')
+}
+
+WinPressed() {
+    WatchMouseWithWin('On')
+    ; suelta el confinamiento del mouse que fija un juego, para pasar el cursor a otro monitor antes de que el launcher tome el foco
+    DllCall('ClipCursor', 'ptr', 0)
+}
 
 #HotIf !WinAloneOpensStart
 ~LWin::Send('{Blind}{vkE8}')    ; traga el key-up de Win sola sin afectar combos
@@ -123,11 +171,13 @@ Volume_Down::StepVolume('-2')
 Volume_Mute::SoundSetMute(-1)
 #n::ShellIsland('notifications.recent')   ; sin Explorer nadie atiende Win+N: se repiten las últimas notificaciones
 ~LWin up:: {
-    if A_PriorKey = 'LWin'
+    global WinChord
+    WatchMouseWithWin('Off')
+    if A_PriorKey = 'LWin' && !WinChord && WinAloneOpensStart
         OpenStart()
+    WinChord := false
 }
-; Al apretar Win se suelta el confinamiento del mouse que fija un juego, para pasar el cursor a otro monitor antes de que el launcher tome el foco.
-~LWin::DllCall('ClipCursor', 'ptr', 0)
+~LWin::WinPressed()
 ; Sin Explorer no hay conmutador de Alt+Tab: recorre las ventanas de la usada más recientemente a la más vieja, como Windows; la shell lo dibuja.
 !Tab::AltTabStep(1)
 !+Tab::AltTabStep(-1)
@@ -497,6 +547,7 @@ CloseWindow() {
 WindowDrag(move, held := 0) {
     global DragReleased
     DragReleased := false   ; antes de todo: una suelta temprana tiene que quedar anotada
+    MarkWinChord()
     ; AHK loses the Win key-up while an elevated or anti-cheat window has focus; without this
     ; every click stays swallowed as Super+drag.
     if !GetKeyState('LWin', 'P') && !GetKeyState('RWin', 'P') {
@@ -2453,8 +2504,8 @@ $#v::Send(InTerminal() ? '^+v' : '^v')           ; paste ($: SUPER+Ctrl+V sends 
 #Tab::CycleOccupied(1)                           ; next occupied workspace
 #+Tab::CycleOccupied(-1)                         ; previous occupied workspace
 #^Tab::Komorebic('focus-last-workspace')         ; back to the workspace you came from
-#WheelDown::CycleOccupied(-1, false)             ; scroll down = previous occupied workspace
-#WheelUp::CycleOccupied(1, false)                ; scroll up = next occupied workspace
+#WheelDown::MarkWinChord(), CycleOccupied(-1, false)             ; scroll down = previous occupied workspace
+#WheelUp::MarkWinChord(), CycleOccupied(1, false)                ; scroll up = next occupied workspace
 #^Enter::Komorebic('promote-focus')              ; focus the largest tile
 #+h::Komorebic('flip-layout horizontal')         ; mirror layout left / right
 #+j::Komorebic('flip-layout vertical')           ; mirror layout up / down
@@ -2499,8 +2550,8 @@ $#v::Send(InTerminal() ? '^+v' : '^v')           ; paste ($: SUPER+Ctrl+V sends 
 #!Tab::Komorebic('cycle-stack next')
 #^Left::Komorebic('cycle-stack previous')
 #^Right::Komorebic('cycle-stack next')
-#!WheelUp::Komorebic('cycle-stack previous')
-#!WheelDown::Komorebic('cycle-stack next')
+#!WheelUp::MarkWinChord(), Komorebic('cycle-stack previous')
+#!WheelDown::MarkWinChord(), Komorebic('cycle-stack next')
 #!1::Komorebic('focus-stack-window 0')           ; go to tab N of the stack
 #!2::Komorebic('focus-stack-window 1')
 #!3::Komorebic('focus-stack-window 2')

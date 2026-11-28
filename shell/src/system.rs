@@ -2,9 +2,9 @@
 // las llamadas a COM y a WinRT pueden bloquear y la UI solo lee la última foto.
 use crate::i18n::{t, K};
 use crate::metrics;
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{RecvTimeoutError, Sender};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub struct Snapshot {
@@ -40,7 +40,21 @@ fn expected(volume: Option<(u32, bool)>, command: Audio) -> Option<(u32, bool)> 
     })
 }
 
-// las llamadas de audio son RPC al servicio: se mandan al hilo de muestreo para no frenar la interfaz
+// arrastrar el deslizador encola decenas por segundo: aplicarlos de a uno atrasa el volumen
+fn coalesce(commands: impl IntoIterator<Item = Audio>) -> Vec<Audio> {
+    let mut merged: Vec<Audio> = Vec::new();
+    for command in commands {
+        match (merged.last_mut(), command) {
+            (Some(Audio::Set(last)), Audio::Set(percent)) => *last = percent,
+            // en sentidos opuestos el tope de 0 o 100 cambiaría el resultado
+            (Some(Audio::Adjust(last)), Audio::Adjust(delta)) if last.signum() == delta.signum() => *last += delta,
+            _ => merged.push(command),
+        }
+    }
+    merged
+}
+
+// las llamadas de audio son RPC al servicio: van a su propio hilo para no frenar la interfaz
 pub fn audio(command: Audio) {
     let mut current = CURRENT.lock().unwrap();
     current.volume = expected(current.volume, command);
@@ -69,25 +83,62 @@ fn battery_alert(battery: Option<(u8, bool)>, levels: impl FnOnce() -> (u8, u8),
     })
 }
 
+fn com_init() {
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+    }
+}
+
 // El volumen se lee 4 veces por segundo para que el OSD siga a las teclas; lo demás, una vez por segundo.
-pub fn spawn(on_change: impl Fn() + Send + 'static) {
+pub fn spawn(on_change: impl Fn() + Send + Copy + 'static) {
     let (sender, commands) = std::sync::mpsc::channel();
     let _ = AUDIO.set(sender);
+    // todo el audio en su propio hilo: un servicio colgado no frena el muestreo, ni al revés
     std::thread::spawn(move || {
-        unsafe {
-            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
-        }
-        let mut n = 0u32;
+        com_init();
         let mut endpoint = None;
+        let mut n = 0u32;
+        loop {
+            let command = commands.recv_timeout(Duration::from_millis(VOLUME_MS));
+            let applied = command.is_ok();
+            match command {
+                Ok(first) => {
+                    let batch = coalesce(std::iter::once(first).chain(commands.try_iter()));
+                    endpoint = metrics::endpoint();
+                    if let Some(device) = &endpoint {
+                        for command in batch {
+                            let _ = match command {
+                                Audio::Adjust(delta) => metrics::adjust_volume(device, delta),
+                                Audio::Set(percent) => metrics::set_volume(device, percent),
+                                Audio::ToggleMute => metrics::toggle_mute(device),
+                            };
+                        }
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    // el dispositivo por defecto puede cambiar: se vuelve a pedir una vez por segundo
+                    if n % SLOW_EVERY == 0 {
+                        endpoint = metrics::endpoint();
+                    }
+                    n = n.wrapping_add(1);
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+            let volume = endpoint.as_ref().and_then(metrics::read_volume);
+            let changed = std::mem::replace(&mut CURRENT.lock().unwrap().volume, volume) != volume;
+            // tras un comando se repinta igual: la foto ya tenía el valor esperado
+            if changed || applied {
+                on_change();
+            }
+        }
+    });
+    std::thread::spawn(move || {
+        com_init();
+        let mut n = 0u32;
         let mut toasts_stamp = None;
         let mut warned = 0u8;
         loop {
             let mut next = snapshot();
-            // el dispositivo por defecto puede cambiar: se vuelve a pedir una vez por segundo
-            if n % SLOW_EVERY == 0 {
-                endpoint = metrics::endpoint();
-            }
-            next.volume = endpoint.as_ref().and_then(metrics::read_volume);
             next.input = metrics::input_language();
             if n % SLOW_EVERY == 0 {
                 next.online = metrics::online();
@@ -106,20 +157,15 @@ pub fn spawn(on_change: impl Fn() + Send + 'static) {
                 }
             }
             n = n.wrapping_add(1);
-            let changed = std::mem::replace(&mut *CURRENT.lock().unwrap(), next) != next;
+            let changed = {
+                let mut current = CURRENT.lock().unwrap();
+                next.volume = current.volume;
+                std::mem::replace(&mut *current, next) != next
+            };
             if changed {
                 on_change();
             }
-            let deadline = Instant::now() + Duration::from_millis(VOLUME_MS);
-            while let Ok(command) = commands.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                let _ = match command {
-                    Audio::Adjust(delta) => metrics::adjust_volume(delta),
-                    Audio::Set(percent) => metrics::set_volume(percent),
-                    Audio::ToggleMute => metrics::toggle_mute(),
-                };
-                CURRENT.lock().unwrap().volume = metrics::endpoint().as_ref().and_then(metrics::read_volume);
-                on_change();
-            }
+            std::thread::sleep(Duration::from_millis(VOLUME_MS));
         }
     });
 }
@@ -127,6 +173,14 @@ pub fn spawn(on_change: impl Fn() + Send + 'static) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_audio_commands_collapse_without_reordering() {
+        use Audio::{Adjust, Set, ToggleMute};
+        assert_eq!(coalesce([Set(10), Set(20), Set(30)]), [Set(30)]);
+        assert_eq!(coalesce([Adjust(2), Adjust(2), ToggleMute, Adjust(-1), Set(5)]), [Adjust(4), ToggleMute, Adjust(-1), Set(5)]);
+        assert_eq!(coalesce([Adjust(5), Adjust(-5)]), [Adjust(5), Adjust(-5)]);
+    }
 
     #[test]
     fn an_audio_command_shows_its_result_before_the_service_answers() {
