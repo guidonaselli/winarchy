@@ -809,6 +809,10 @@ Describe 'AHK Start key without Explorer' {
         $script:StartAhk | Should -Match '(?s)
 WindowDrag\(move, held := 0\) \{.{0,200}?MarkWinChord\(\)'
         $script:StartAhk | Should -Match '~LWin::WinPressed\(\)'
+        # sin HotIf() el Off del timer apunta a otras variantes que el On de ~LWin
+        $script:StartAhk | Should -Match '(?s)
+WatchMouseWithWin\(state\) \{.{0,200}?
+    HotIf\(\).*?Hotkey\('
         $script:StartAhk | Should -Match '(?s)
 WinPressed\(\) \{.{0,400}?WatchMouseWithWin\(''On''\)'
     }

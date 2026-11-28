@@ -121,6 +121,7 @@ WatchMouseWithWin(state) {
     global WinWatching
     if WinWatching = (state = 'On')
         return
+    HotIf()   ; mismas variantes desde el timer que desde ~LWin: si no, el Off no apaga las prendidas
     for key in ['LButton', 'RButton', 'MButton', 'XButton1', 'XButton2', 'WheelUp', 'WheelDown', 'WheelLeft', 'WheelRight']
         Hotkey('~*' key, MouseWithWin, state)
     WinWatching := state = 'On'
