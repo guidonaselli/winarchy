@@ -398,8 +398,14 @@ pub fn is_link(path: &Path) -> bool {
     path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("lnk"))
 }
 
-pub fn folder_link(link: &Path) -> Option<PathBuf> {
-    link_target(link).filter(|target| target.is_dir())
+// Err: el destino no está; abrirlo por ShellExecute volvería a esperarlo en el hilo de interfaz
+pub fn folder_link(link: &Path) -> Result<Option<PathBuf>, String> {
+    let Some(target) = link_target(link) else { return Ok(None) };
+    match std::fs::metadata(&target) {
+        Ok(metadata) => Ok(metadata.is_dir().then_some(target)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(format!("{}: {error}", target.display())),
+        Err(_) => Ok(None),
+    }
 }
 
 #[cfg(windows)]
@@ -1298,8 +1304,10 @@ mod folder_link_tests {
         create_shortcut(&file, &to_file).unwrap();
 
         assert!(is_link(&to_folder) && !is_link(&file));
-        assert_eq!(folder_link(&to_folder).map(|path| path.canonicalize().unwrap()), Some(folder.canonicalize().unwrap()));
-        assert_eq!(folder_link(&to_file), None);
+        assert_eq!(folder_link(&to_folder).unwrap().map(|path| path.canonicalize().unwrap()), Some(folder.canonicalize().unwrap()));
+        assert_eq!(folder_link(&to_file), Ok(None));
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(folder_link(&to_folder).is_err());
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

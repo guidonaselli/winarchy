@@ -595,7 +595,8 @@ enum Message {
     OpenFolder(PathBuf),
     OpenFile(PathBuf),
     OpenTarget(PathBuf),
-    FollowLink(PathBuf, PathBuf),
+    FollowLink((usize, Place, PathBuf), PathBuf),
+    LinkFailed(String),
     Parent,
     Loaded(u64, PathBuf, Result<Vec<Entry>, String>),
     DirChanged(PathBuf, bool),
@@ -2006,17 +2007,23 @@ impl Component for Explorer {
             Message::OpenFolder(path) => self.navigate(path, context),
             // como Explorer, un acceso directo a carpeta navega en esta ventana en vez de lanzar otra
             Message::OpenFile(path) if shell::is_link(&path) => {
-                let from = self.path.clone();
+                let from = (self.active_tab, self.view, self.path.clone());
                 // en segundo plano: un Drive trabado no puede congelar la ventana
                 let _task = context.spawn_background(move |_| match shell::folder_link(&path) {
-                    Some(folder) => Message::FollowLink(from, folder),
-                    None => Message::OpenTarget(path),
+                    Ok(Some(folder)) => Message::FollowLink(from, folder),
+                    Ok(None) => Message::OpenTarget(path),
+                    Err(error) => Message::LinkFailed(format!("{}: {error}", path.display())),
                 });
             }
             Message::FollowLink(from, folder) => {
-                if from == self.path {
+                // si mientras tanto cambió de pestaña, vista o carpeta, el resultado ya no es para esta
+                if from == (self.active_tab, self.view, self.path.clone()) {
                     self.navigate(folder, context);
                 }
+            }
+            Message::LinkFailed(error) => {
+                self.status = error;
+                self.has_error = true;
             }
             Message::OpenFile(path) | Message::OpenTarget(path) => {
                 if let Err(error) = shell::open(&path) {
