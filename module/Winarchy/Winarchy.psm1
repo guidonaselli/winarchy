@@ -76,7 +76,7 @@ function Show-WinarchyHelp {
     rules remove <cat> <field> <value>
                               Drop one of your rules from rules.toml and apply it
     rules explain <text>      Which app rule applies to a window, and which layer won
-    window place <exe> <default|float|ignore>
+    window place <exe> <default|tile|float|ignore>
                               How an app's windows open (your one placement rule for it)
     rules collisions          ASC rules dropped because a higher layer decided otherwise
     rules sync [--apply]      Refresh the vendored community ASC (shows the diff first;
@@ -207,7 +207,8 @@ function Invoke-Winarchy {
             switch ($sub) {
                 'save' {
                     $target = @($rest | Select-Object -Skip 1 | Where-Object { $_ -notlike '-*' }) -join ' '
-                    Save-WinarchyWindowLayout -Exe $target `
+                    $hwnd = [long]($rest -match '^--hwnd=\d+$' -replace '^--hwnd=' | Select-Object -First 1)
+                    Save-WinarchyWindowLayout -Exe $target -Hwnd $hwnd `
                         -WhatIf:($rest -contains '--dry-run' -or $rest -contains '-WhatIf')
                 }
                 'apply' { Invoke-WinarchyLayoutApply }
@@ -316,8 +317,8 @@ function Invoke-Winarchy {
             }
         }
         'window' {
-            $usage = 'Usage: winarchy window place <exe> <default|float|ignore>'
-            if ($rest.Count -lt 3 -or $rest[0] -ne 'place' -or $rest[-1] -notin 'default', 'float', 'ignore') { throw $usage }
+            $usage = 'Usage: winarchy window place <exe> <default|tile|float|ignore>'
+            if ($rest.Count -lt 3 -or $rest[0] -ne 'place' -or $rest[-1] -notin 'default', 'tile', 'float', 'ignore') { throw $usage }
             Set-WinarchyWindowPlacement -Exe ($rest[1..($rest.Count - 2)] -join ' ') -Placement $rest[-1].ToLower()
         }
         'wezterm' {

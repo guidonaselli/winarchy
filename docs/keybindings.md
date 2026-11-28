@@ -24,7 +24,7 @@
 | Keybinding | Action |
 |---|---|
 | `SUPER+Alt+R` | Run dialog (Win+R is retile; works without Explorer) |
-| `SUPER+Alt+Space` | Winarchy menu (System tray/Appearance/Reload/Game mode/Doctor/Update/System/Quit) — same content as right-clicking the tray icon, or the rightmost button on the YASB bar |
+| `SUPER+Alt+Space` | Winarchy menu (This window/System tray/Appearance/Reload/Doctor/Update/System/Quit) — same content as right-clicking the tray icon, or the rightmost button on the YASB bar |
 | `SUPER+Esc` | System / power submenu directly (Lock/Screensaver/Sleep/Hibernate/Switch user/Sign out/Restart/Shut down/Project; Screensaver and Hibernate only when the machine has them) |
 
 Typing `app ` in Flow Launcher scopes it to the `Program` plugin

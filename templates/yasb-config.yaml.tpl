@@ -74,8 +74,8 @@ widgets:
         on_middle: "do_nothing"
         on_right: "do_nothing"
 
-  # Indicador de game-mode manual: muestra GAME si existe state\game-mode.flag.
-  # (la suspensión automática por juego la maneja AHK; esto refleja el toggle manual)
+  # Indicador de game-mode: muestra GAME si existe state\game-mode.flag
+  # (lo escriben `winarchy game-mode on` y AHK con un juego registrado al frente).
   game_mode:
     type: "yasb.custom.CustomWidget"
     options:

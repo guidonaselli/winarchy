@@ -1333,10 +1333,17 @@ Describe 'Window placement' {
                 [pscustomobject]@{ Exe = 'Discord.exe'; Monitor = 'M1'; Workspace = 0; WorkspaceName = 'A'; Slot = $null; Pin = $false }
                 [pscustomobject]@{ Exe = 'Code.exe';    Monitor = 'M2'; Workspace = 1; WorkspaceName = '1'; Slot = $null; Pin = $false }
             )
+            Mock Test-WinarchyProcess { $false }
+            Mock Update-WinarchyKomorebiRules { }
             Remove-WinarchyWindowPref -Exe 'Discord'
             $back = @(Import-WinarchyWindowPrefs)
             $back.Count   | Should -Be 1
             $back[0].Exe  | Should -Be 'Code.exe'
+            Should -Invoke Update-WinarchyKomorebiRules -Times 0 -Exactly
+
+            Mock Test-WinarchyProcess { $true }
+            Remove-WinarchyWindowPref -Exe 'Code'
+            Should -Invoke Update-WinarchyKomorebiRules -Times 1 -Exactly
         }
     }
 
@@ -2068,6 +2075,9 @@ Describe 'Window placement choices (rules.toml)' {
             @($parsed['ignore'] | ForEach-Object { $_['exe'] }) | Should -Be @('Other.exe', 'FOO.exe')
             @($parsed['floating'] | Where-Object { $_.ContainsKey('exe') }) | Should -BeNullOrEmpty
 
+            Set-WinarchyWindowPlacement -Exe 'foo.exe' -Placement 'tile'
+            @((Import-WinarchyToml -Path $script:rules)['manage'] | ForEach-Object { $_['exe'] }) | Should -Be @('foo.exe')
+
             Set-WinarchyWindowPlacement -Exe 'foo.exe' -Placement 'default'
             (Get-FileHash $script:rules).Hash | Should -Be $script:original
         }
@@ -2141,34 +2151,192 @@ Describe 'Window placement choices (rules.toml)' {
 }
 
 Describe 'Placement index for the menu' {
-    It 'lists single Exe rules with the layer that set them and skips compound rules' {
+    It 'lists the user choice and the inherited rule of each exe, skipping compound and partial rules' {
         InModuleScope Winarchy {
             Mock Get-WinarchyRoot { $TestDrive }
             $dir = Join-Path $TestDrive 'config\komorebi'
             New-Item -ItemType Directory -Path $dir -Force | Out-Null
-            Set-Content (Join-Path $dir 'rules.toml') "[[floating]]`nexe = `"Mine.exe`"" -Encoding UTF8
-            $json = @{
-                floating_applications = @(@{ kind = 'Exe'; id = 'Mine.exe'; matching_strategy = 'Equals' })
-                ignore_rules          = @(
-                    @{ kind = 'Exe'; id = 'Flow.Launcher.exe'; matching_strategy = 'Legacy' }
-                    @{ kind = 'Title'; id = 'Control Panel'; matching_strategy = 'Equals' }
-                    @{ kind = 'Exe'; id = 'partial'; matching_strategy = 'Contains' }
-                    @{ kind = 'Exe'; id = 'Both.exe'; matching_strategy = 'Equals' }
-                    @{ kind = 'Exe'; id = 'Community.exe'; matching_strategy = 'Equals' }
-                )
-                manage_rules          = @(, @(@{ kind = 'Exe'; id = 'zen.exe'; matching_strategy = 'Equals' }, @{ kind = 'Class'; id = 'Moz'; matching_strategy = 'Equals' }))
+            Set-Content (Join-Path $dir 'rules.toml') "[[manage]]`nexe = `"Mine.exe`"" -Encoding UTF8
+            $rule = { param($kind, $id, $strategy = 'Equals') @{ kind = $kind; id = $id; matching_strategy = $strategy } }
+            $base = @{
+                ignore_rules = @((& $rule 'Exe' 'Flow.Launcher.exe' 'Legacy'), (& $rule 'Title' 'Control Panel'),
+                    (& $rule 'Exe' 'partial' 'Contains'), (& $rule 'Exe' 'Both.exe'))
+                manage_rules = @(, @((& $rule 'Exe' 'zen.exe'), (& $rule 'Class' 'Moz')))
             } | ConvertTo-Json -Depth 6
-            Set-Content (Join-Path $dir 'komorebi.json') $json -Encoding UTF8
             Mock Get-WinarchyAscLayer {
-                foreach ($id in 'Both.exe', 'Community.exe') { @{ Category = 'ignore_rules'; Rule = [pscustomobject]@{ kind = 'Exe'; id = $id; matching_strategy = 'Equals' } } }
+                foreach ($id in 'Both.exe', 'Community.exe', 'Mine.exe') {
+                    @{ Category = 'floating_applications'; Rule = [pscustomobject]@{ kind = 'Exe'; id = $id; matching_strategy = 'Equals' } }
+                }
             }
-            $null = Add-WinarchyAppRulesToKomorebiJson -Json (@{ ignore_rules = @(@{ kind = 'Exe'; id = 'Both.exe'; matching_strategy = 'Equals' }) } | ConvertTo-Json -Depth 6)
+            $null = Add-WinarchyAppRulesToKomorebiJson -Json $base
 
             Write-WinarchyPlacementIndex
 
-            $lines = @(Get-Content (Join-Path $TestDrive 'state\placement-index.tsv'))
-            ($lines | Sort-Object) | Should -Be @("Both.exe`tignore`twinarchy", "Community.exe`tignore`tasc", "Flow.Launcher.exe`tignore`twinarchy", "Mine.exe`tfloating`tuser")
+            $lines = @(Get-Content (Join-Path $TestDrive 'state\placement-index.tsv') | Sort-Object)
+            $lines | Should -Be @("Both.exe`tignore`twinarchy", "Community.exe`tfloating`tasc", "Flow.Launcher.exe`tignore`twinarchy",
+                "Mine.exe`tfloating`tasc", "Mine.exe`tmanage`tuser")
         }
+    }
+}
+
+Describe 'Menu actions on the window in front' {
+    BeforeAll {
+        $script:Ahk = Get-Content (Join-Path $script:Root 'config\ahk\winarchy.ahk') -Raw
+        function Get-AhkFunction([string]$Name) {
+            [regex]::Match($script:Ahk, "(?ms)^$Name\([^\r\n]*\) \{.*?^\}").Value
+        }
+        $script:AhkExe = @("$env:LOCALAPPDATA\Programs\AutoHotkey\v2\AutoHotkey64.exe", "$env:ProgramFiles\AutoHotkey\v2\AutoHotkey64.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+        function Invoke-Ahk([string]$Body, [string[]]$Functions) {
+            $out = Join-Path $TestDrive 'out.txt'
+            Remove-Item $out -ErrorAction SilentlyContinue
+            $source = Join-Path $TestDrive 'case.ahk'
+            Set-Content $source ("#Requires AutoHotkey v2.0`n#NoTrayIcon`n#Warn All, StdOut`nout := '$out'`nSay(line) {`n    global out`n    FileAppend(line '``n', out)`n}`n$Body`nExitApp()`n" + (($Functions | ForEach-Object { Get-AhkFunction $_ }) -join "`n"))
+            $process = Start-Process $script:AhkExe -ArgumentList '/ErrorStdOut', "`"$source`"" -PassThru -RedirectStandardOutput (Join-Path $TestDrive 'ahk.log')
+            if (-not $process.WaitForExit(10000)) { $process.Kill(); throw 'AutoHotkey did not finish' }
+            Get-Content $out
+        }
+    }
+
+    It 'offers each window only the actions that can work on it' {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        Invoke-Ahk -Functions 'WindowTargetKind' -Body @'
+for c in [['chrome.exe', 'Chrome_WidgetWin_1', false], ['ApplicationFrameHost.exe', 'ApplicationFrameWindow', false],
+    ['winarchy-uwphost.exe', 'x', false], ['powershell.exe', 'ConsoleWindowClass', true], ['explorer.exe', 'Progman', false],
+    ['winarchy-shell.exe', 'WinarchyShellDock', false], ['Flow.Launcher.exe', 'x', false], ['', 'x', false]]
+    Say(WindowTargetKind(c[1], c[2], c[3]))
+'@ | Should -Be @('app', 'uwp', 'uwp', 'elevated', 'none', 'none', 'none', 'none')
+    }
+
+    It 'reads the user choice and what would apply without it' {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        $index = Join-Path $TestDrive 'index.tsv'
+        Set-Content $index "Mine.exe`tfloating`tasc`nMine.exe`tmanage`tuser`nBoth.exe`tfloating`twinarchy`nBoth.exe`tignore`twinarchy"
+        Invoke-Ahk -Functions 'WindowPlacementOf' -Body @"
+for exe in ['mine.exe', 'Both.exe', 'other.exe'] {
+    p := WindowPlacementOf(exe, '$index')
+    Say(p.user ',' p.inherited ',' p.layer)
+}
+"@ | Should -Be @('tile,float,asc', ',ignore,winarchy', ',tile,')
+    }
+
+    It 'finds the window in komorebi state wherever it is' {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        Invoke-Ahk -Functions 'WindowStateIn', 'HasHwnd', 'ParseJson' -Body @'
+json := '{"monitors":{"elements":[{"workspaces":{"elements":[{"floating_windows":{"elements":[{"hwnd":1}]},"containers":{"elements":[{"windows":{"elements":[{"hwnd":2}]}}]},"monocle_container":{"windows":{"elements":[{"hwnd":3}]}},"maximized_window":{"hwnd":4}},{"floating_windows":{"elements":[]},"containers":{"elements":[]},"monocle_container":null,"maximized_window":null}]}}]}}'
+state := ParseJson(json)
+for hwnd in [1, 2, 3, 4, 5]
+    Say(WindowStateIn(state, hwnd))
+'@ | Should -Be @('floating', 'tiled', 'tiled', 'tiled', 'unmanaged')
+    }
+
+    It 'keeps only the rows that work in the state of the window' {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        Invoke-Ahk -Functions 'ShowWindowState' -Body @'
+for state in ['tiled', 'floating', 'unmanaged', ''] {
+    items := [{text: 'Float now', hint: '', windowState: true}, {text: 'Remember', windowState: true}, {text: 'Other'}]
+    ShowWindowState(items, state)
+    line := ''
+    for it in items
+        line .= it.text ';'
+    Say(line)
+}
+WinarchyText(text) => text
+'@ | Should -Be @('Float now;Remember;Other;', 'Tile now;Other;', 'Other;', 'Other;')
+    }
+
+    It 'never toggles a window komorebi does not manage' {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        Invoke-Ahk -Functions 'WindowToggleFloat' -Body @'
+for state in ['tiled', 'unmanaged', ''] {
+    global now := state
+    WindowToggleFloat({hwnd: 1, exe: 'a.exe'})
+}
+WindowStateNow(hwnd) => now
+WindowApply(target, commands) => Say(commands[1])
+Notice(text) => Say('notice')
+WinarchyText(text) => text
+'@ | Should -Be @('toggle-float', 'notice', 'notice')
+    }
+
+    It 'tells launchers apart so they never raise the game flag' {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        $catalog = Join-Path $TestDrive 'games.toml'
+        Set-Content $catalog "[[games]]`nexe = `"game.exe`"`n[[launchers]]`nexe = `"steam.exe`""
+        Invoke-Ahk -Functions 'LoadGames', 'GameOrigin' -Body @"
+global GamesTomls := ['$catalog'], GameExes := Map()
+LoadGames()
+Say(GameOrigin('game.exe') ',' GameOrigin('steam.exe'))
+"@ | Should -Be 'catalog,launcher'
+    }
+
+    It 'saves the place of the chosen window, not the first one of its app' {
+        InModuleScope Winarchy {
+            $window = { param($hwnd) @{ containers = @{ elements = @(@{ windows = @{ elements = @(@{ exe = 'a.exe'; hwnd = $hwnd }) } }) }; name = "$hwnd" } }
+            $state = @{ monitors = @{ elements = @(@{ device_id = 'm'; workspaces = @{ elements = @((& $window 1), (& $window 2)) } }) } } |
+                ConvertTo-Json -Depth 12 | ConvertFrom-Json
+            (Get-WinarchyWindowPlacements -State $state).Workspace | Should -Be 0
+            (Get-WinarchyWindowPlacements -State $state -Hwnd 2).Workspace | Should -Be 1
+        }
+    }
+
+    It 'moves the window first and saves the choice, or drops it when it is the inherited one' {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        Invoke-Ahk -Functions 'WindowChoose' -Body @'
+target := {exe: 'a.exe'}
+for c in [['tiled', 'float', 'tile', 'tile'], ['floating', 'tile', 'tile', 'float'], ['tiled', 'ignore', 'tile', 'tile'], ['unmanaged', 'float', 'ignore', 'ignore'], ['stuck', 'float', 'ignore', 'ignore'], ['unmanaged', 'ignore', 'ignore', 'ignore']] {
+    global now := c[1] = 'stuck' ? 'unmanaged' : c[1], takes := c[1] != 'stuck'
+    WindowChoose(target, c[2], c[3], c[4])
+}
+WindowStateNow(hwnd) => now
+Notice(text) => Say('notice')
+WinarchyText(text) => text
+WindowApply(target, commands) {
+    text := ''
+    for command in commands
+        text .= command ';'
+    Say(text)
+    if commands[1] = 'manage' && takes
+        global now := 'tiled'
+    return true
+}
+Winarchy(args) => Say(args)
+'@.Replace('WindowChoose(target, c[2], c[3], c[4])', 'WindowChoose({hwnd: 1, exe: ''a.exe''}, c[2], c[3], c[4])') | Should -Be @(
+            'toggle-float;', 'window place "a.exe" float',
+            'toggle-float;', 'window place "a.exe" default', 'notice',
+            'unmanage;', 'window place "a.exe" ignore',
+            'manage;', 'toggle-float;', 'window place "a.exe" float', 'notice',
+            'manage;', 'window place "a.exe" float', 'notice',
+            'window place "a.exe" default')
+    }
+
+    It 'marks a registered game on the flag without touching a manual one' {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        $flag = Join-Path $TestDrive 'game-mode.flag'
+        Remove-Item $flag -ErrorAction SilentlyContinue
+        Invoke-Ahk -Functions 'SyncGameFlag' -Body @"
+flag := '$flag'
+Show() => Say(FileExist(flag) ? FileRead(flag) : '-')
+SyncGameFlag(true, flag), Show()
+SyncGameFlag(false, flag), Show()
+FileAppend('manual', flag)
+SyncGameFlag(true, flag), Show()
+SyncGameFlag(false, flag), Show()
+"@ | Should -Be @('auto', '-', 'manual', 'manual')
+    }
+
+    It 'lets game-mode on override the automatic flag and keeps Doctor from calling it orphan' {
+        InModuleScope Winarchy {
+            Mock Get-WinarchyStateDir { $TestDrive }
+            Set-Content (Get-WinarchyGameModeFlag) 'auto' -NoNewline
+            Test-WinarchyAutoGameFlag | Should -BeTrue
+            Set-Content (Get-WinarchyGameModeFlag) '2026-01-01' -NoNewline
+            Test-WinarchyAutoGameFlag | Should -BeFalse
+        }
+    }
+
+    It 'no longer lists a manual game mode or blind manage entries' {
+        $script:Ahk | Should -Not -Match "Game mode'|ToggleGameMode|Manage this window|Unmanage this window"
+        InModuleScope Winarchy { @($script:PaletteCommands.Args) -match '^game-mode' | Should -BeNullOrEmpty }
     }
 }
 
@@ -5409,7 +5577,7 @@ Describe 'AHK never freezes on errors' {
         $exe = @("$env:LOCALAPPDATA\Programs\AutoHotkey\v2\AutoHotkey64.exe", "$env:ProgramFiles\AutoHotkey\v2\AutoHotkey64.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
         if (-not $exe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
         $source = Get-Content (Join-Path $script:Root 'config\ahk\winarchy.ahk') -Raw
-        $functions = ('AltTabCandidate\(hwnd\)', 'ProcessNameOf\(hwnd\)', 'LogAhkError\(err, mode\)', 'RunBounded\(command, seconds\)' | ForEach-Object {
+        $functions = ('AltTabCandidate\(hwnd, cloakedToo := false\)', 'ProcessNameOf\(hwnd\)', 'LogAhkError\(err, mode\)', 'RunBounded\(command, seconds\)' | ForEach-Object {
                 $body = [regex]::Match($source, "(?ms)^$_ \{.*?^\}").Value
                 $body | Should -Not -BeNullOrEmpty
                 $body

@@ -9,8 +9,6 @@ $script:PaletteCommands = @(
     @{ Name = 'Menu';              NameEs = 'Menú Winarchy';               Args = 'menu' }
     @{ Name = 'Reload stack';      NameEs = 'Recargar entorno';            Args = 'reload' }
     @{ Name = 'Doctor';            NameEs = 'Diagnóstico';                  Args = 'doctor' }
-    @{ Name = 'Game mode on';      NameEs = 'Activar modo de juego';        Args = 'game-mode on' }
-    @{ Name = 'Game mode off';     NameEs = 'Desactivar modo de juego';     Args = 'game-mode off' }
     @{ Name = 'Save layout';       NameEs = 'Guardar distribución';        Args = 'layout save' }
     @{ Name = 'Apply layout';      NameEs = 'Aplicar distribución';         Args = 'layout apply' }
     @{ Name = 'Order windows';     NameEs = 'Ordenar ventanas';             Args = 'layout order' }

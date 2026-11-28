@@ -42,6 +42,8 @@ if (WinarchyLocale = '') {
 }
 WinarchyLocale := StrLower(WinarchyLocale)
 try FileDelete(AwakeFlag)   ; the execution state dies with this process, so a surviving flag would lie
+try if Trim(FileRead(GameFlag), ' `t`r`n') = 'auto'
+    FileDelete(GameFlag)
 
 ; Asistente de voz: opt-in (`winarchy assistant on`); este script, que arranca con la sesión, lo levanta.
 if FileExist(StateDir "\assistant.enabled") && !GetAssistantPid() {
@@ -216,19 +218,7 @@ AltTabStep(dir, cancel := false) {
             list := []
             AltTabRemember()
             active := DllCall('user32\GetAncestor', 'ptr', WinExist('A'), 'uint', 3, 'ptr')
-            managed := KomorebiWindows()
-            prev := A_DetectHiddenWindows
-            DetectHiddenWindows(true)
-            away := []
-            for hwnd in WinGetList() {
-                visible := DllCall('user32\IsWindowVisible', 'ptr', hwnd)
-                ; las ocultas solo cuentan si son de otro workspace de komorebi
-                if hwnd = active || ((visible || managed.Has(hwnd)) && AltTabCandidate(hwnd) && !DllCall('user32\GetWindow', 'ptr', hwnd, 'uint', 4, 'ptr'))
-                    (visible ? list : away).Push(hwnd)
-            }
-            DetectHiddenWindows(prev)
-            list.Push(away*)
-            list := AltTabOrder(list, AltTabHistory())
+            list := OpenWindows(active)
             if list.Length > 64   ; tope que acepta la shell
                 list.Length := 64
             ; sin ventana activa en la lista, el primer Tab no saltea la primera
@@ -303,6 +293,23 @@ AltTabActivate(hwnd) {
     try WinActivate(hwnd)
 }
 
+; Ventanas abiertas, incluidas las de otros workspaces de komorebi, de la usada más recientemente a la más vieja.
+OpenWindows(active) {
+    managed := KomorebiWindows()
+    prev := A_DetectHiddenWindows
+    DetectHiddenWindows(true)
+    list := [], away := []
+    for hwnd in WinGetList() {
+        visible := DllCall('user32\IsWindowVisible', 'ptr', hwnd)
+        ; las ocultas solo cuentan si son de otro workspace de komorebi
+        if hwnd = active || ((visible || managed.Has(hwnd)) && AltTabCandidate(hwnd, managed.Has(hwnd)) && !DllCall('user32\GetWindow', 'ptr', hwnd, 'uint', 4, 'ptr'))
+            (visible ? list : away).Push(hwnd)
+    }
+    DetectHiddenWindows(prev)
+    list.Push(away*)
+    return AltTabOrder(list, AltTabHistory())
+}
+
 ; hwnds que komorebi gestiona en cualquier workspace; vacío si no contesta.
 KomorebiWindows() {
     global KomorebicExe
@@ -318,12 +325,13 @@ KomorebiWindows() {
     return found
 }
 
-AltTabCandidate(hwnd) {
+; cloaked: las que komorebi oculta así en otro workspace también se listan.
+AltTabCandidate(hwnd, cloakedToo := false) {
     try {   ; la ventana puede cerrarse mientras se arma la lista
         if WinGetTitle(hwnd) = '' || (WinGetExStyle(hwnd) & 0x80) && !(WinGetExStyle(hwnd) & 0x40000)
             return false
         DllCall('dwmapi\DwmGetWindowAttribute', 'ptr', hwnd, 'uint', 14, 'int*', &cloaked := 0, 'uint', 4)
-        return !cloaked && ProcessNameOf(hwnd) != 'winarchy-shell.exe'
+        return (cloakedToo || !cloaked) && ProcessNameOf(hwnd) != 'winarchy-shell.exe'
     }
     return false
 }
@@ -391,12 +399,16 @@ KomorebiState(first := '') {
     try {
         if !RunBounded(A_ComSpec ' /c "' (first ? '"' KomorebicExe '" ' first ' & ' : '') '"' KomorebicExe '" state > "' tmp '""', 2)
             throw Error('komorebi did not answer')
-        doc := ComObject('htmlfile')
-        doc.write('<meta http-equiv="X-UA-Compatible" content="IE=edge">')
-        return doc.parentWindow.JSON.parse(FileRead(tmp))
+        return ParseJson(FileRead(tmp))
     } finally {
         try FileDelete(tmp)
     }
+}
+
+ParseJson(text) {
+    doc := ComObject('htmlfile')
+    doc.write('<meta http-equiv="X-UA-Compatible" content="IE=edge">')
+    return doc.parentWindow.JSON.parse(text)
 }
 
 ; Como Hyprland `l/r/u/d`: corre `cmd <índice>` sobre el monitor más cercano de ese lado del
@@ -1001,11 +1013,6 @@ MenuWatch() {
     }
 }
 
-ToggleGameMode() {
-    global GameFlag
-    Winarchy(FileExist(GameFlag) ? 'game-mode off' : 'game-mode on')
-}
-
 ; --- Stay awake ---------------------------------------------------------------
 ToggleStayAwake() {
     global AwakeFlag
@@ -1585,12 +1592,11 @@ WinarchyText(text) {
     static es := Map(
         'System tray', 'Bandeja del sistema', 'Apps', 'Aplicaciones', 'Themes', 'Temas', 'Appearance', 'Apariencia',
         'Capture', 'Capturas', 'Tiling', 'Mosaico', 'Bar', 'Barra', 'Coding agent', 'Agente de código',
-        'Keybindings', 'Atajos de teclado', 'Reload stack', 'Recargar entorno', 'Game mode', 'Modo de juego',
+        'Keybindings', 'Atajos de teclado', 'Reload stack', 'Recargar entorno',
         'Stay awake', 'Mantener activo', 'On', 'Activado', 'Off', 'Desactivado', 'Doctor', 'Diagnóstico',
         'Update', 'Actualizar', 'Explorer recovery did not finish; Winarchy services are still running.', 'La vuelta a Explorer no terminó; los servicios de Winarchy siguen activos.', 'Automatic Explorer recovery did not finish; retrying in 5 minutes.', 'La vuelta automática a Explorer no terminó; reintento en 5 minutos.', 'komorebi lost track of a monitor and was restarted; windows were regrouped.', 'komorebi perdió un monitor y se reinició; las ventanas se reagruparon.', 'komorebi lost track of a monitor and could not be restarted. Run: winarchy doctor', 'komorebi perdió un monitor y no se pudo reiniciar. Ejecutá: winarchy doctor', 'Files if installed, else Explorer', 'Files si está instalado; si no, el Explorador', 'move window', 'Mover ventana', 'next theme', 'Siguiente tema', 'open or focus dock app N', 'Abrir o enfocar la app N del dock', 'Run dialog (Win+R is retile)', 'Ejecutar (Win+R es reaplicar mosaico)', 'available', 'disponible', 'ShareX is not installed', 'ShareX no está instalado', 'Obsidian is not installed', 'Obsidian no está instalado', 'System', 'Sistema', 'Quit Winarchy', 'Cerrar Winarchy',
         'Next theme', 'Siguiente tema', 'Theme gallery', 'Galería de temas', 'Wallpaper gallery', 'Galería de fondos', 'Next background', 'Siguiente fondo',
-        'Layout', 'Distribución', 'Manage this window', 'Administrar esta ventana',
-        'Unmanage this window', 'Dejar de administrar esta ventana', 'Stop tiling this workspace', 'Desactivar mosaico en este escritorio',
+        'Layout', 'Distribución', 'Stop tiling this workspace', 'Desactivar mosaico en este escritorio',
         'New windows: stack / tile', 'Nuevas ventanas: apilar / mosaico', 'Title bars', 'Barras de título',
         'Mouse follows focus', 'El mouse sigue el foco', 'Restore hidden windows', 'Restaurar ventanas ocultas',
         'BSP', 'BSP', 'split in halves', 'dividir en mitades', 'Grid', 'Cuadrícula', 'even 2×2 grid', 'cuadrícula 2 × 2',
@@ -1667,7 +1673,14 @@ WinarchyText(text) {
         'Network connections', 'Conexiones de red', 'Power options', 'Opciones de energía', 'Event viewer', 'Visor de eventos',
         'Terminal (admin)', 'Terminal (administrador)', 'Magnifier', 'Lupa', 'On-screen keyboard', 'Teclado en pantalla',
         'PC screen only', 'Solo pantalla de PC', 'Duplicate', 'Duplicar', 'Extend', 'Extender', 'Second screen only', 'Solo segunda pantalla',
-        'This setting needs Explorer', 'Este ajuste necesita Explorer'
+        'This setting needs Explorer', 'Este ajuste necesita Explorer',
+        'This window', 'Esta ventana', 'Runs as administrator: Winarchy cannot move it', 'Corre como administrador: Winarchy no puede moverla',
+        'change', 'cambiar', 'Open windows', 'Ventanas abiertas', 'Game launcher', 'Lanzador de juegos', 'komorebi does not handle this window', 'komorebi no gestiona esta ventana', 'your When it opens choice still wins', 'tu elección en Al abrirse sigue mandando', 'Float now', 'Flotar ahora', 'Tile now', 'Poner en mosaico', 'applies fully after komorebi restarts', 'se aplica del todo cuando komorebi se reinicie', 'When it opens', 'Al abrirse', 'Tile', 'En mosaico', 'Float', 'Flotante', 'Leave alone', 'No tocar',
+        'community', 'comunidad', 'Game from the Winarchy catalog', 'Juego del catálogo de Winarchy', 'This is a game', 'Es un juego', 'yes', 'sí', 'no', 'no',
+        'Always open on this workspace', 'Abrir siempre en este workspace', 'Stop opening it on a fixed workspace', 'Dejar de abrirla en un workspace fijo', 'tiled', 'en mosaico', 'floating', 'flotante',
+        'could not bring the window to the front; nothing changed', 'no pude traer la ventana al frente; no cambié nada',
+        'registered as a game', 'registrada como juego', 'no longer a game', 'ya no es un juego', 'PowerToys restarts to apply it', 'PowerToys se reinicia para aplicarlo',
+        'saving where it is now', 'guardando dónde está', 'forgetting its saved place', 'olvidando su lugar guardado'
     )
     return (SubStr(WinarchyLocale, 1, 2) = 'es' && es.Has(text)) ? es[text] : text
 }
@@ -1686,7 +1699,7 @@ WinarchyLocalize(items) {
 OnOff(flag) => WinarchyText(FileExist(flag) ? 'On' : 'Off')
 
 WinarchyMenuItems() {
-    global GameFlag, AwakeFlag
+    global AwakeFlag
     items := [
         {text:'Appearance',                               sub: WinarchyAppearanceItems()},
         {text:'Capture',                                  sub: WinarchyCaptureItems()},
@@ -1695,7 +1708,6 @@ WinarchyMenuItems() {
         {text:'Coding agent',  hint:'SUPER+Ctrl+Shift+A', action:(*)=>Winarchy('agent launch')},
         {text:'Keybindings',   hint:'SUPER+K',            action:(*)=>ToggleKeyOverlay()},
         {text:'Reload stack',  hint:'SUPER+Shift+R',      action:(*)=>Winarchy('reload')},
-        {text:WinarchyText('Game mode') ' · ' OnOff(GameFlag), action:(*)=>ToggleGameMode()},
         {text:WinarchyText('Stay awake') ' · ' OnOff(AwakeFlag), hint:'SUPER+Ctrl+I', action:(*)=>ToggleStayAwake()},
         {text:'Doctor',                                   action:(*)=>WinarchyTerminal('doctor')},
         {text:'Update',                                   sub: WinarchyUpdateItems()},
@@ -1736,8 +1748,6 @@ WinarchyAppearanceItems() {
 WinarchyTilingItems() {
     return [
         {text:'Layout',                              hint:'SUPER+Shift+L',  sub: WinarchyLayoutItems()},
-        {text:'Manage this window',                                action:(*)=>Komorebic('manage')},
-        {text:'Unmanage this window',                              action:(*)=>Komorebic('unmanage')},
         {text:'Stop tiling this workspace', hint:'SUPER+Shift+Z',  action:(*)=>ToggleWorkspaceTiling()},
         {text:'New windows: stack / tile',                         action:(*)=>Komorebic('toggle-window-container-behaviour')},
         {text:'Title bars',                                        action:(*)=>Komorebic('toggle-title-bars')},
@@ -1858,7 +1868,306 @@ WinarchySysItems() {
 
 ShowMainMenu(*) {
     if !PalClosed('menu')
-        PalOpen('menu', WinarchyMenuItemsWithUser(), 'Winarchy')
+        OpenMainMenu(WindowTarget())
+}
+
+; inside: abrir ya dentro de «This window», después de elegir otra ventana.
+OpenMainMenu(target, inside := false, *) {
+    items := WinarchyMenuItemsWithUser()
+    if target {
+        window := WindowItems(target)
+        ; antes de dibujar, para que ninguna fila se mueva bajo el cursor (~50 ms)
+        if target.kind != 'elevated'
+            ShowWindowState(window, WindowStateNow(target.hwnd))
+        items.InsertAt(1, {text: WinarchyText('This window'), hint: WindowLabel(target), labelW: 140, sub: window})
+    }
+    PalOpen('menu', items, 'Winarchy')
+    if inside {
+        Pal.sel := 1
+        PalEnter()
+    }
+}
+
+; --- Menu: actions on the window in front --------------------------------------
+; Se captura antes de abrir la paleta, que le saca el foco.
+WindowTarget() {
+    candidates := [WinExist('A')]
+    candidates.Push(AltTabHistory()*)
+    for hwnd in candidates {
+        try {
+            if hwnd && DllCall('user32\IsWindowVisible', 'ptr', hwnd) && AltTabCandidate(hwnd) && WinGetMinMax(hwnd) != -1
+                && (info := WindowInfo(hwnd))
+                return info
+        }
+    }
+    return ''
+}
+
+; '' si no es una ventana sobre la que el menú pueda actuar; sirve también para las de otro workspace.
+WindowInfo(hwnd) {
+    prev := A_DetectHiddenWindows
+    DetectHiddenWindows(true)
+    info := ''
+    try {
+        pid := WinGetPID(hwnd)
+        exe := ProcessNameOf(hwnd)
+        kind := WindowTargetKind(exe, WinGetClass(hwnd), WindowElevated(pid))
+        if pid != ProcessExist() && kind != 'none'
+            info := {hwnd: hwnd, pid: pid, exe: exe, title: WinGetTitle(hwnd), kind: kind}
+    }
+    DetectHiddenWindows(prev)
+    return info
+}
+
+OtherWindows(target) {
+    rows := []
+    for hwnd in OpenWindows(0)
+        if hwnd != target.hwnd && (info := WindowInfo(hwnd))
+            rows.Push({text: WindowLabel(info, 56), labelW: 520, action: OpenMainMenu.Bind(info, true)})
+    return rows
+}
+
+; none: escritorio o partes de la shell. uwp: el exe es el marco de todas las apps de la Store, una regla las alcanzaría a todas.
+WindowTargetKind(exe, class, elevated) {
+    if exe = '' || class ~= '^(Progman|WorkerW|Shell_TrayWnd|Shell_SecondaryTrayWnd)$|^WinarchyShell'
+        || exe ~= 'i)^(winarchy-shell|Flow\.Launcher|komorebi|yasb|SearchHost|StartMenuExperienceHost|ShellExperienceHost)\.exe$'
+        return 'none'
+    if elevated   ; komorebi nunca corre elevado: no la puede mover
+        return 'elevated'
+    return exe ~= 'i)^(ApplicationFrameHost|winarchy-uwphost)\.exe$' ? 'uwp' : 'app'
+}
+
+; Un token que no se abre con el proceso abierto es el caso típico de uno elevado.
+WindowElevated(pid) {
+    if !(process := DllCall('OpenProcess', 'uint', 0x1000, 'int', 0, 'uint', pid, 'ptr'))
+        return false
+    elevated := 1, token := 0
+    if DllCall('advapi32\OpenProcessToken', 'ptr', process, 'uint', 8, 'ptr*', &token) {
+        DllCall('advapi32\GetTokenInformation', 'ptr', token, 'int', 20, 'uint*', &elevated, 'uint', 4, 'uint*', &size := 0)
+        DllCall('CloseHandle', 'ptr', token)
+    }
+    DllCall('CloseHandle', 'ptr', process)
+    return elevated != 0
+}
+
+; Elección del usuario ('' si no tiene) y la que rige sin ella, según el índice que escribe el módulo.
+WindowPlacementOf(exe, path) {
+    found := {user: '', inherited: 'tile', layer: ''}
+    rank := Map('tile', 1, 'float', 2, 'ignore', 3), best := Map()
+    text := ''
+    try text := FileRead(path, 'UTF-8')
+    for line in StrSplit(text, '`n', '`r') {
+        part := StrSplit(line, '`t')
+        if part.Length < 3 || StrLower(part[1]) != StrLower(exe)
+            continue
+        choice := part[2] = 'floating' ? 'float' : part[2] = 'ignore' ? 'ignore' : 'tile'
+        mine := part[3] = 'user'
+        if best.Has(mine) && rank[best[mine]] >= rank[choice]
+            continue
+        best[mine] := choice
+        if mine
+            found.user := choice
+        else
+            found.inherited := choice, found.layer := part[3]
+    }
+    return found
+}
+
+GameOrigin(exe) {
+    global GameExes
+    for name in [StrLower(exe), RegExReplace(StrLower(exe), '\.exe$')]
+        if GameExes.Has(name)
+            return GameExes[name]
+    return ''
+}
+
+PlaceSaved(exe) {
+    global RepoRoot
+    try return RegExMatch(FileRead(RepoRoot '\config\windows.toml', 'UTF-8'), 'im)^\s*exe\s*=\s*"\Q' exe '\E"') > 0
+    return false
+}
+
+; Qué ventana va a tocar el submenú: app y título.
+WindowLabel(target, max := 38) {
+    label := RegExReplace(target.exe, 'i)\.exe$') (target.title = '' ? '' : ' ' Chr(0xB7) ' ' target.title)
+    return StrLen(label) > max ? SubStr(label, 1, max - 1) Chr(0x2026) : label
+}
+
+WindowItems(target) {
+    global StateDir
+    ; la lista se arma recién al entrar: consultar komorebi no demora abrir el menú
+    items := [{text: WindowLabel(target), hint: WinarchyText('change'), labelW: 420, sub: [], build: OtherWindows.Bind(target), crumb: WinarchyText('Open windows')}]
+    if target.kind = 'elevated' {
+        items.Push({header: true, text: WinarchyText('Runs as administrator: Winarchy cannot move it')})
+        return items
+    }
+    items.Push({text: WinarchyText('Float now'), hint: '', windowState: true, action: (*) => WindowToggleFloat(target)})
+    if target.kind != 'app'
+        return items
+    now := WindowPlacementOf(target.exe, StateDir '\placement-index.tsv')
+    current := now.user ? now.user : now.inherited
+    choices := []
+    for option in [['tile', 'Tile'], ['float', 'Float'], ['ignore', 'Leave alone']] {
+        marked := option[1] = current
+        by := marked && !now.user && now.layer ? (now.layer = 'asc' ? WinarchyText('community') : 'Winarchy') : ''
+        choices.Push({text: (marked ? Chr(0x25CF) ' ' : '    ') WinarchyText(option[2]), hint: by, action: WindowChoose.Bind(target, option[1], now.inherited, current)})
+    }
+    items.Push({text: WinarchyText('When it opens'), sub: choices})
+    origin := GameOrigin(target.exe)
+    if origin = 'catalog' || origin = 'launcher'
+        items.Push({header: true, text: WinarchyText(origin = 'catalog' ? 'Game from the Winarchy catalog' : 'Game launcher')})
+    else
+        items.Push({text: WinarchyText('This is a game'), hint: WinarchyText(origin ? 'yes' : 'no'), action: (*) => WindowToggleGame(target, origin != '')})
+    if PlaceSaved(target.exe)
+        items.Push({text: WinarchyText('Stop opening it on a fixed workspace'), action: (*) => WindowForgetPlace(target)})
+    ; las mismas que `layout save` nunca guarda
+    else if !origin && !(target.exe ~= 'i)^(explorer|WindowsTerminal|wezterm-gui|conhost)\.exe$')
+        items.Push({text: WinarchyText('Always open on this workspace'), windowState: true, action: (*) => WindowRememberPlace(target)})
+    return items
+}
+
+; 'floating', 'tiled' o 'unmanaged'.
+WindowStateIn(state, hwnd) {
+    monitors := state.monitors.elements
+    loop monitors.length {
+        spaces := monitors.%A_Index - 1%.workspaces.elements
+        loop spaces.length {
+            space := spaces.%A_Index - 1%
+            floating := space.floating_windows.elements
+            loop floating.length
+                if floating.%A_Index - 1%.hwnd = hwnd
+                    return 'floating'
+            containers := space.containers.elements
+            loop containers.length
+                if HasHwnd(containers.%A_Index - 1%.windows.elements, hwnd)
+                    return 'tiled'
+            try if HasHwnd(space.monocle_container.windows.elements, hwnd)
+                return 'tiled'
+            try if space.maximized_window.hwnd = hwnd
+                return 'tiled'
+        }
+    }
+    return 'unmanaged'
+}
+
+HasHwnd(windows, hwnd) {
+    loop windows.length
+        if windows.%A_Index - 1%.hwnd = hwnd
+            return true
+    return false
+}
+
+; Sin gestionar (o sin komorebi) no se puede flotar; el lugar solo se guarda de una ventana en mosaico.
+ShowWindowState(items, state) {
+    i := items.Length
+    while i {
+        if items[i].HasOwnProp('windowState') {
+            if state != 'tiled' && !(state = 'floating' && items[i].HasOwnProp('hint'))
+                items.RemoveAt(i)
+            else if items[i].HasOwnProp('hint') {
+                items[i].text := WinarchyText(state = 'floating' ? 'Tile now' : 'Float now')
+                items[i].hint := WinarchyText(state) ' ' Chr(0xB7) ' SUPER+T'
+            }
+        }
+        i--
+    }
+}
+
+WindowToggleFloat(target) {
+    state := WindowStateNow(target.hwnd)
+    if state = 'tiled' || state = 'floating'
+        WindowApply(target, ['toggle-float'])
+    else
+        Notice(target.exe ': ' WinarchyText('komorebi does not handle this window'))
+}
+
+; komorebi solo actúa sobre la ventana enfocada: si no se la puede traer al frente no se toca ninguna otra.
+WindowApply(target, commands) {
+    global KomorebicExe
+    try {
+        DllCall('user32\GetWindowThreadProcessId', 'ptr', target.hwnd, 'uint*', &pid := 0)
+        if pid = target.pid {
+            AltTabActivate(target.hwnd)   ; también trae las de otro workspace
+            if WinWaitActive(target.hwnd, , 1) && !WaitCloaked(target.hwnd) {
+                done := 0
+                for command in commands {
+                    ; shortcut: komorebi no dice qué hwnd tiene enfocado; si alguna vez actúa sobre otra, compararlo contra su estado
+                    Sleep(150)
+                    if !RunBounded('"' KomorebicExe '" ' command, 2)
+                        break
+                    done++
+                }
+                if done = commands.Length
+                    return true
+            }
+        }
+    }
+    Notice(target.exe ': ' WinarchyText('could not bring the window to the front; nothing changed'))
+    return false
+}
+
+; true si sigue oculta (otro workspace que no cambió): komorebi actuaría sobre la que se ve.
+WaitCloaked(hwnd) {
+    loop 10 {
+        if DllCall('dwmapi\DwmGetWindowAttribute', 'ptr', hwnd, 'uint', 14, 'int*', &cloaked := 0, 'uint', 4) || !cloaked
+            return false
+        Sleep(50)
+    }
+    return true
+}
+
+WindowStateNow(hwnd) {
+    try return WindowStateIn(KomorebiState(), hwnd)
+    return ''
+}
+
+WindowChoose(target, choice, inherited, current, *) {
+    now := WindowStateNow(target.hwnd)
+    if now = 'unmanaged' && choice != 'ignore' {
+        if !WindowApply(target, ['manage'])
+            return
+        ; si no la tomó, un toggle-float caería sobre otra ventana
+        Sleep(300)
+        now := WindowStateNow(target.hwnd)
+    }
+    commands := []
+    if (choice = 'float' && now = 'tiled') || (choice = 'tile' && now = 'floating')
+        commands.Push('toggle-float')
+    else if choice = 'ignore' && (now = 'tiled' || now = 'floating')
+        commands.Push('unmanage')
+    if commands.Length && !WindowApply(target, commands)
+        return
+    Winarchy('window place "' target.exe '" ' (choice = inherited ? 'default' : choice))
+    ; komorebi solo suma reglas al recargar: las que se quitan siguen vigentes hasta que reinicia
+    if (current = 'ignore' && choice != 'ignore') || (current = 'float' && choice = 'tile')
+        Notice(target.exe ': ' WinarchyText('applies fully after komorebi restarts'))
+}
+
+WindowToggleGame(target, registered) {
+    global StateDir
+    now := WindowStateNow(target.hwnd)
+    commands := registered ? (now = 'unmanaged' ? ['manage'] : []) : (now = 'tiled' || now = 'floating' ? ['unmanage'] : [])
+    if commands.Length && !WindowApply(target, commands)
+        return
+    text := target.exe ': ' WinarchyText(registered ? 'no longer a game' : 'registered as a game')
+    if registered
+        text .= ' ' Chr(0xB7) ' ' WinarchyText('applies fully after komorebi restarts')
+    else if WindowPlacementOf(target.exe, StateDir '\placement-index.tsv').user ~= '^(tile|float)$'
+        text .= ' ' Chr(0xB7) ' ' WinarchyText('your When it opens choice still wins')
+    if FileExist(EnvGet('LOCALAPPDATA') '\Microsoft\PowerToys\QuickAccent\settings.json')
+        text .= ' ' Chr(0xB7) ' ' WinarchyText('PowerToys restarts to apply it')
+    Notice(text)
+    Winarchy('game-mode ' (registered ? 'remove "' : 'add "') target.exe '"')
+}
+
+WindowRememberPlace(target) {
+    Notice(target.exe ': ' WinarchyText('saving where it is now'))
+    Winarchy('layout save "' target.exe '" --hwnd=' target.hwnd)
+}
+
+WindowForgetPlace(target) {
+    Notice(target.exe ': ' WinarchyText('forgetting its saved place'))
+    Winarchy('layout forget "' target.exe '"')
 }
 
 ShowSystemMenu(*) {
@@ -2052,14 +2361,14 @@ PalOpen(mode, items, title) {
     pad := 20, rowH := keys ? 28 : 32
     labelW := keys ? 250 : 330, hintW := keys ? 470 : 190
     w := pad * 2 + labelW + hintW
-    n := keys ? 18 : Min(Max(items.Length, 8), 14)
+    n := keys ? 18 : Min(Max(items.Length, 8), 18)
 
     g := Gui('-Caption +AlwaysOnTop +ToolWindow', 'WinarchyPalette')
     g.BackColor := c.bg
     g.MarginX := 0, g.MarginY := 0
 
     PalSetFont(g, 's10 bold', c.font)
-    crumb := g.Add('Text', Format('x{} y{} w{} h20 c{} 0x4200', pad, pad, w - pad * 2, c.ac), '')
+    crumb := g.Add('Text', Format('x{} y{} w{} h20 c{} 0x4280', pad, pad, w - pad * 2, c.ac), '')
     PalSetFont(g, 's12 norm', c.font)
     g.Add('Text', Format('x{} y{} w24 h30 c{} 0x200', pad, pad + 30, c.mut), Chr(0xF002))
     ed := g.Add('Edit', Format('x{} y{} w{} h30 -E0x200 -Multi Background{} c{}', pad + 28, pad + 34, w - pad * 2 - 28, c.bg, c.fg))
@@ -2071,9 +2380,9 @@ PalOpen(mode, items, title) {
     rows := []
     loop n {
         y := y0 + (A_Index - 1) * rowH
-        lbl := g.Add('Text', Format('x{} y{} w{} h{} c{} Background{} 0x4200', pad - 8, y, labelW + 8, rowH, c.fg, c.bg), '')
-        hnt := g.Add('Text', Format('x{} y{} w{} h{} c{} Background{} 0x4200 {}', pad + labelW, y, hintW + 8, rowH, c.mut, c.bg, keys ? '' : 'Right'), '')
-        rows.Push({label: lbl, hint: hnt, y: y, on: false})
+        lbl := g.Add('Text', Format('x{} y{} w{} h{} c{} Background{} 0x4280', pad - 8, y, labelW + 8, rowH, c.fg, c.bg), '')
+        hnt := g.Add('Text', Format('x{} y{} w{} h{} c{} Background{} 0x4280 {}', pad + labelW, y, hintW + 8, rowH, c.mut, c.bg, keys ? '' : 'Right'), '')
+        rows.Push({label: lbl, hint: hnt, y: y, on: false, split: labelW})
     }
     fy := y0 + n * rowH + 10
     PalSetFont(g, 's9 norm', c.font)
@@ -2086,7 +2395,7 @@ PalOpen(mode, items, title) {
     boxes := []
     loop 4
         boxes.Push(g.Add('Text', 'x0 y0 w1 h1 Hidden Background' c.mut))
-    Pal := {gui: g, mode: mode, colors: c, pv: {boxes: boxes, w0: w, h: h, on: false}, items: items, title: title, stack: [], list: [],
+    Pal := {gui: g, mode: mode, colors: c, labelW: labelW, hintW: hintW, pad: pad, pv: {boxes: boxes, w0: w, h: h, on: false}, items: items, title: title, stack: [], list: [],
         sel: 0, top: 1, rows: rows, rowH: rowH, y0: y0, x0: pad - 8, x1: pad + labelW + hintW + 8,
         edit: ed, crumb: crumb, count: count, mouse: ''}
     ed.OnEvent('Change', (*) => PalRefresh())
@@ -2140,11 +2449,13 @@ PalMatch(q, hay) {
     return true
 }
 
-PalHint(it) => it.HasOwnProp('sub') ? Chr(0x203A) : (it.HasOwnProp('hint') ? it.hint : '')
+PalHint(it) => (it.HasOwnProp('hint') ? it.hint : '') (it.HasOwnProp('sub') ? (it.HasOwnProp('hint') ? '  ' : '') Chr(0x203A) : '')
 
 ; Leaves of the tree whose path matches, e.g. "Capture › Region".
 PalFlatten(items, path, q, list) {
     for it in items {
+        if it.HasOwnProp('header')
+            continue
         name := (path = '') ? it.text : path ' ' Chr(0x203A) ' ' it.text
         if it.HasOwnProp('sub')
             PalFlatten(it.sub, name, q, list)
@@ -2170,7 +2481,7 @@ PalRefresh(sel := 0) {
         }
     } else if (q = '') {
         for it in Pal.items
-            list.Push({text: it.text, hint: PalHint(it), item: it})
+            list.Push(it.HasOwnProp('header') ? {text: it.text, hint: '', header: true} : {text: it.text, hint: PalHint(it), item: it})
     } else
         PalFlatten(Pal.items, '', q, list)
     Pal.list := list
@@ -2182,9 +2493,10 @@ PalRefresh(sel := 0) {
             if !sel
                 break
         }
-    crumb := StrUpper(Pal.title)
+    crumb := ''
     for lvl in Pal.stack
-        crumb := StrUpper(lvl.title) ' ' Chr(0x203A) ' ' crumb
+        crumb .= StrUpper(lvl.title) ' ' Chr(0x203A) ' '
+    crumb .= StrUpper(Pal.title)
     Pal.crumb.Text := crumb
     found := 0
     for e in list
@@ -2208,6 +2520,14 @@ PalDraw() {
         i := Pal.top + k - 1
         e := (i <= len) ? Pal.list[i] : {text: (k = 1 && !len) ? WinarchyText('No matches') : '', hint: '', empty: true}
         head := e.HasOwnProp('header'), on := (i = Pal.sel)
+        split := head ? Pal.labelW + Pal.hintW : (e.HasOwnProp('item') && e.item.HasOwnProp('labelW')) ? e.item.labelW : Pal.labelW
+        if (split != r.split) {
+            r.split := split
+            r.label.Move(, , split + 8)
+            r.hint.Move(Pal.pad + split, , Pal.labelW + Pal.hintW - split + 8)
+            r.hint.Visible := split < Pal.labelW + Pal.hintW
+            r.label.Redraw(), r.hint.Redraw()
+        }
         if (on != r.on) {
             r.on := on
             r.label.Opt('Background' (on ? c.ac : c.bg))
@@ -2292,8 +2612,10 @@ PalEnter() {
         return
     it := Pal.list[Pal.sel].item
     if it.HasOwnProp('sub') {
+        if it.HasOwnProp('build')
+            it.sub := it.build.Call()
         Pal.stack.Push({items: Pal.items, title: Pal.title, sel: Pal.sel})
-        Pal.items := it.sub, Pal.title := it.text
+        Pal.items := it.sub, Pal.title := it.HasOwnProp('crumb') ? it.crumb : it.text
         Pal.edit.Value := ''
         PalRefresh()
         return
@@ -2393,16 +2715,19 @@ GameExes := Map()
 LoadGames() {
     global GameExes, GamesTomls
     GameExes := Map()
-    for file in GamesTomls {
+    for index, file in GamesTomls {
         if !FileExist(file)
             continue
         text := ''
         try text := FileRead(file, 'UTF-8')
+        launcher := false
         for line in StrSplit(text, '`n') {
-            if RegExMatch(line, 'i)^\s*exe\s*=\s*"([^"]+)"', &m) {
+            if RegExMatch(line, '^\s*\[\[(\w+)\]\]', &section)
+                launcher := section[1] = 'launchers'
+            else if RegExMatch(line, 'i)^\s*exe\s*=\s*"([^"]+)"', &m) {
                 exe := StrLower(m[1])
-                if !InStr(exe, '*')                 ; los placeholders con * se ignoran
-                    GameExes[exe] := true
+                if !InStr(exe, '*') && !GameExes.Has(exe)   ; los placeholders con * se ignoran
+                    GameExes[exe] := launcher ? 'launcher' : index = 1 ? 'catalog' : 'user'
             }
         }
     }
@@ -2436,6 +2761,20 @@ CoversMonitor(hwnd) {
 }
 
 ; --- Game-mode watcher (≥1 s, costo CPU despreciable) --------------------------
+; El flag que leen la barra y la shell se escribe solo al entrar y salir, y nunca pisa uno manual.
+SyncGameFlag(registered, path) {
+    static was := false
+    if registered = was
+        return
+    was := registered
+    try {
+        if registered {
+            if !FileExist(path)
+                FileAppend('auto', path)
+        } else if FileExist(path) && Trim(FileRead(path), ' `t`r`n') = 'auto'
+            FileDelete(path)
+    }
+}
 GameModeActive := false
 SetTimer(GameWatch, 1000)
 
@@ -2449,18 +2788,14 @@ GameWatch() {
         LoadGames()
     }
 
-    ; 1) Flag manual/CLI: winarchy game-mode on
-    if FileExist(GameFlag)
-        active := true
+    ; 1) Proceso en primer plano listado en games.toml; un video a pantalla completa no cuenta como juego
+    origin := ''
+    try origin := GameOrigin(WinGetProcessName('A'))
+    registered := origin != ''
+    SyncGameFlag(registered && origin != 'launcher', GameFlag)
 
-    ; 2) Proceso en primer plano listado en games.toml
-    if !active {
-        try {
-            exe := StrLower(WinGetProcessName('A'))
-            if GameExes.Has(exe) || GameExes.Has(RegExReplace(exe, '\.exe$'))
-                active := true
-        }
-    }
+    ; 2) Flag: el de arriba o el manual de `winarchy game-mode on`
+    active := registered || FileExist(GameFlag)
 
     ; 3) Red de seguridad: fullscreen-exclusive
     if !active

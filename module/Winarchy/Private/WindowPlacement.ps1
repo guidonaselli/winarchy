@@ -147,7 +147,7 @@ function Get-WinarchyWindowPlacements {
        El monitor se identifica por device_id: el índice depende del orden en que Windows
        enumera las pantallas y cambia al reconectar o cambiar de puerto.
        Si una app tiene ventanas en más de un workspace, gana la primera. #>
-    param([Parameter(Mandatory)]$State)
+    param([Parameter(Mandatory)]$State, [long]$Hwnd)
     $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $out = foreach ($monitor in $State.monitors.elements) {
         $index = -1
@@ -157,7 +157,7 @@ function Get-WinarchyWindowPlacements {
             foreach ($container in $workspace.containers.elements) {
                 $slot++
                 foreach ($window in $container.windows.elements) {
-                    if (-not $window.exe) { continue }
+                    if (-not $window.exe -or ($Hwnd -and $window.hwnd -ne $Hwnd)) { continue }
                     if (-not $seen.Add($window.exe)) { continue }
                     [pscustomobject]@{
                         Exe           = $window.exe
@@ -377,15 +377,18 @@ function Save-WinarchyWindowLayout {
     <# Captura la disposición actual. Mergea aditivo: guardar con media sesión abierta no
        debe borrar las preferencias de apps que en ese momento no estaban corriendo.
        -Exe captura una sola app; -WhatIf muestra qué se guardaría sin escribir. #>
-    param([string]$Exe, [switch]$WhatIf)
+    param([string]$Exe, [switch]$WhatIf, [long]$Hwnd)
     if ($Exe -and $Exe -notlike '*.exe') { $Exe = "$Exe.exe" }
     $state = Get-WinarchyKomorebiState
     $skip = @(Get-WinarchyUnplaceableExes)
-    $live = @(Get-WinarchyWindowPlacements -State $state |
+    $live = @(Get-WinarchyWindowPlacements -State $state -Hwnd $Hwnd |
         Where-Object { $skip -notcontains $_.Exe } |
         Where-Object { -not $Exe -or $_.Exe -ieq $Exe })
     if ($live.Count -eq 0) {
-        if ($Exe) { Write-WinarchyWarn "'$Exe' is not a managed window right now." }
+        if ($Exe) {
+            Write-WinarchyWarn "'$Exe' is not a managed window right now."
+            Send-WinarchyNotice "'$Exe' is not a tiled window right now; its place was not saved."
+        }
         else { Write-WinarchyWarn 'No managed windows to capture.' }
         return
     }
@@ -414,7 +417,9 @@ function Save-WinarchyWindowLayout {
     $layouts = @(Save-WinarchyWorkspaceLayouts -State $state -Keep:([bool]$Exe))
     Export-WinarchyWindowPrefs -Pref $prefs -Layout $layouts
     Write-WinarchyOk "Layout saved: $added new, $updated updated ($($prefs.Count) total) → $(Get-WinarchyWindowPrefsPath)"
-    Write-WinarchyInfo 'Apply it with: winarchy layout apply'
+    # una sola app rige ya; la captura completa espera a `layout apply`, que decide sobre los layouts
+    if ($Exe) { Update-WinarchyKomorebiRules }
+    else { Write-WinarchyInfo 'Apply it with: winarchy layout apply' }
 }
 
 function Invoke-WinarchyLayoutApply {
@@ -476,4 +481,6 @@ function Remove-WinarchyWindowPref {
     }
     Export-WinarchyWindowPrefs -Pref $kept
     Write-WinarchyOk "'$Exe' forgotten."
+    # sin komorebi el render saldría sin las reglas de las demás apps: entra con el próximo
+    if (Test-WinarchyProcess 'komorebi') { Update-WinarchyKomorebiRules }
 }
