@@ -64,7 +64,7 @@ function Get-WinarchyGameModeStatus {
         GamesCount = $games.Count
         Games      = $games
     } | Format-List
-    Write-WinarchyInfo 'Note: AHK also suspends hotkeys automatically for games.toml entries and fullscreen-exclusive apps.'
+    Write-WinarchyInfo 'Note: games.toml entries are left untiled; hotkeys stay active in game mode.'
 }
 
 function Get-WinarchyGamesPaths {
@@ -218,7 +218,7 @@ function Add-WinarchyGame {
         Write-WinarchyInfo "'$Exe' was already registered; exclusions reapplied."
         return
     }
-    Write-WinarchyOk "'$Exe' added: excluded from tiling, hotkeys suspended while in the foreground."
+    Write-WinarchyOk "'$Exe' added: excluded from tiling; hotkeys stay active."
 }
 
 function Remove-WinarchyGame {

@@ -1,8 +1,6 @@
 # Winarchy — Keybindings (SUPER scheme, owner: AHK v2)
 
-`SUPER` = Windows key. Everything is suspended automatically in game-mode,
-except `SUPER+1..0` (workspace switching), which stays active as an alt-tab-style
-escape — otherwise Windows' native Win+N (launch taskbar app N) would fire instead.
+`SUPER` = Windows key. Hotkeys stay active in game mode, like the Windows key itself.
 
 ## Apps
 | Keybinding | Action |
@@ -26,11 +24,11 @@ escape — otherwise Windows' native Win+N (launch taskbar app N) would fire ins
 | Keybinding | Action |
 |---|---|
 | `SUPER+Alt+R` | Run dialog (Win+R is retile; works without Explorer) |
-| `SUPER+Alt+Space` | Winarchy menu (Apps/Appearance/Reload/Game mode/Doctor/Update/System/Quit) — same content as right-clicking the tray icon, or the rightmost button on the YASB bar |
+| `SUPER+Alt+Space` | Winarchy menu (System tray/Appearance/Reload/Game mode/Doctor/Update/System/Quit) — same content as right-clicking the tray icon, or the rightmost button on the YASB bar |
 | `SUPER+Esc` | System / power submenu directly (Screensaver/Lock/Sleep/Hibernate/Switch user/Sign out/Restart/Shut down/Project) |
 
-The menu's **Apps** entry opens Flow Launcher pre-scoped to the `Program` plugin
-(action keyword `app`), and `SUPER+S` pre-scoped to the `Explorer` plugin's
+Typing `app ` in Flow Launcher scopes it to the `Program` plugin
+(action keyword `app`), and `SUPER+S` opens it pre-scoped to the `Explorer` plugin's
 file search on the Everything engine (action keyword `f`, files only). `Set-WinarchyFlowKeywords` adds both
 additively — the default `*` stays, so plain `SUPER+Space` keeps searching
 everything. This mirrors Omarchy's Walker-based Apps list without curating a
@@ -218,7 +216,7 @@ the `SUPER+K` overlay under "User", or under your own `; --- Section ---` header
 ## Reserved by Windows (not overridden)
 - `Win+L` — lock (not interceptable; design decision).
 - `Win+V` is overridden by universal paste; the native clipboard history moved to `SUPER+Ctrl+V`.
-- In game-mode all SUPER hotkeys are suspended, so Game Bar keeps `Win+G`.
+- Game mode does not suspend hotkeys.
 
 ## Elevated windows (known limit)
 AHK runs un-elevated, and Windows (UIPI) does not let it see keys while an elevated
@@ -232,7 +230,7 @@ it launches would inherit admin rights.
 - The layout follows Omarchy 4.5, except the launcher pair: Omarchy's `SUPER+Space` menu
   holds apps and settings in one place, and here that role is Flow unscoped (apps plus
   Winarchy's commands), so Flow stays on `SUPER+Space` and the nested menu on
-  `SUPER+Alt+Space`; the apps-only view lives in the menu's **Apps** entry. Windows'
+  `SUPER+Alt+Space`; the apps-only view is `app ` typed in Flow. Windows'
   native keyboard layout switcher on `Win+Space` is **overridden** — use the language bar if needed.
 - Keys Omarchy 4.5 assigns to things Winarchy does not have (Maps, Photos, Signal, Docker,
   Omawrite, Activity on `SUPER+Shift+S/P/G/D/W/T`) keep Winarchy's own actions (ShareX

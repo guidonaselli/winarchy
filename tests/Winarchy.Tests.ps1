@@ -5337,3 +5337,131 @@ Describe 'Get-WinarchyUiLanguage' {
         }
     }
 }
+
+Describe 'Winarchy menu offers only what works' {
+    BeforeAll {
+        $script:Ahk = Get-Content (Join-Path $script:Root 'config\ahk\winarchy.ahk') -Raw
+        function Get-AhkFunction([string]$Name) {
+            [regex]::Match($script:Ahk, "(?ms)^$Name\([^\r\n]*\) \{.*?^\}").Value
+        }
+        $script:AhkExe = @("$env:LOCALAPPDATA\Programs\AutoHotkey\v2\AutoHotkey64.exe", "$env:ProgramFiles\AutoHotkey\v2\AutoHotkey64.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+    }
+
+    It 'shows the tray, hibernate and screensaver only when they can work' {
+        $menu = Get-AhkFunction 'WinarchyMenuItems'
+        $menu | Should -Not -Match "text:'Apps'"
+        $menu | Should -Match "if GetShellPid\(\) && FileExist\(StateDir '\\bar-dock'\)\s+items\.InsertAt\(1, \{text:'System tray'"
+        $system = Get-AhkFunction 'WinarchySysItems'
+        $system | Should -Match "IsPwrHibernateAllowed', 'uchar'\)\s+items\.InsertAt\(3, \{text:'Hibernate'"
+        $system | Should -Match "if ScreensaverPath\(\)\s+items\.InsertAt\(2, \{text:'Screensaver'"
+    }
+
+    It 'updates Winarchy itself apart from the apps, in a terminal that stays open' {
+        $update = Get-AhkFunction 'WinarchyUpdateItems'
+        $update | Should -Match "WinarchyTerminal\('update'\)"
+        $update | Should -Match "WinarchyTerminal\('update --self'\)"
+        Get-AhkFunction 'WinarchyTerminal' | Should -Match "' args ' --pause'\)"
+        Get-Content (Join-Path $script:Root 'bin\winarchy.ps1') -Raw | Should -Match "(?s)finally \{.*if \(\`$pause\) \{ Read-Host"
+    }
+
+    It 'asks for notices on user actions and never on background ones' {
+        $script:Ahk | Should -Match "Winarchy\('mode save', false\)"
+        $script:Ahk | Should -Match "Winarchy\('accent sync', false\)"
+    }
+
+    It 'writes warnings and errors to notice.txt only with --notify' {
+        InModuleScope Winarchy -Parameters @{ Dir = "$TestDrive" } {
+            param($Dir)
+            Mock Get-WinarchyStateDir { $Dir }
+            Mock Show-WinarchyHelp {}
+            $notice = Join-Path $Dir 'notice.txt'
+            Invoke-Winarchy 'help' 6>$null
+            Write-WinarchyWarn 'quiet' 6>$null
+            Test-Path $notice | Should -BeFalse
+            Invoke-Winarchy 'help' '--notify' 6>$null
+            Write-WinarchyErr 'theme not found' 6>$null
+            Get-Content $notice -Raw | Should -Be 'theme not found'
+            $script:WinarchyNotify = $false
+        }
+    }
+
+    It 'sends any text to the island as valid JSON' {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        $function = Get-AhkFunction 'Notice'
+        $script = Join-Path $TestDrive 'notice.ahk'
+        $out = Join-Path $TestDrive 'notice.json'
+        Set-Content $script @"
+#Requires AutoHotkey v2.0
+#NoTrayIcon
+#Warn All, StdOut
+$function
+GetShellPid() => 1
+DismissNotice() {
+}
+ShellIsland(cmd, extra := '') {
+    FileAppend('{"cmd":"' cmd '"' extra '}', '$out', 'UTF-8-RAW')
+    return true
+}
+Notice('Theme "x" not found in C:\themes' Chr(10) 'second line')
+ExitApp
+"@
+        $process = Start-Process $script:AhkExe -ArgumentList '/ErrorStdOut', "`"$script`"" -PassThru
+        if (-not $process.WaitForExit(15000)) { $process.Kill(); throw 'AutoHotkey did not finish' }
+        (Get-Content $out -Raw | ConvertFrom-Json).params.detail | Should -Be 'Theme "x" not found in C:\themes second line'
+    }
+
+    It 'has a Spanish text for every menu label and listed hotkey' {
+        $map = [regex]::Match($script:Ahk, '(?ms)static es := Map\((.*?)^    \)').Groups[1].Value
+        $tokens = @([regex]::Matches($map, "'((?:[^'``]|``.)*)'") | ForEach-Object { $_.Groups[1].Value })
+        $keys = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        for ($i = 0; $i -lt $tokens.Count; $i += 2) { [void]$keys.Add($tokens[$i]) }
+        $labels = @([regex]::Matches($script:Ahk, "(?:text:\s?|WinarchyText\()'([^']+)'") | ForEach-Object { $_.Groups[1].Value })
+        $hotkeys = $script:Ahk.Substring($script:Ahk.IndexOf("`n; HOTKEYS"))
+        $labels += @([regex]::Matches($hotkeys, '(?m)^#[+^!]*[^:\s]+::.*?\s;\s*(.+?)\s*$') | ForEach-Object { $_.Groups[1].Value })
+        # nombres propios que no se traducen
+        $missing = @($labels | Where-Object { $_ -cne 'Winarchy' -and -not $keys.Contains($_) } | Sort-Object -Unique)
+        $missing | Should -BeNullOrEmpty
+    }
+
+    It 'lists in SUPER+K only described shortcuts, never their code' {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        $script = Join-Path $TestDrive 'keymap.ahk'
+        $out = Join-Path $TestDrive 'keymap.txt'
+        $source = Join-Path $script:Root 'config\ahk\winarchy.ahk'
+        Set-Content $script @"
+#Requires AutoHotkey v2.0
+#NoTrayIcon
+#Warn All, StdOut
+WinarchyText(text) => text
+$(Get-AhkFunction 'ParseKeymap')
+text := ''
+for section in ParseKeymap('$source', '', '; HOTKEYS')
+    for item in section.items
+        text .= item.desc '``n'
+FileAppend(text, '$out', 'UTF-8-RAW')
+ExitApp
+"@
+        $process = Start-Process $script:AhkExe -ArgumentList '/ErrorStdOut', "`"$script`"" -PassThru
+        if (-not $process.WaitForExit(15000)) { $process.Kill(); throw 'AutoHotkey did not finish' }
+        $descriptions = Get-Content $out
+        $descriptions | Should -Contain 'Emoji picker (Win+. is the monitor hotkey here)'
+        @($descriptions | Where-Object { $_ -match '\w+\(''|\w+\(\)|\(\d' }) | Should -BeNullOrEmpty
+    }
+
+    It 'waits for Enter even when the command exits from inside the module, keeping its code' {
+        $info = [Diagnostics.ProcessStartInfo]::new('pwsh')
+        foreach ($a in '-NoProfile', '-File', (Join-Path $script:Root 'bin\winarchy.ps1'), 'no-such-command', '--pause') { $info.ArgumentList.Add($a) }
+        $info.RedirectStandardInput = $true
+        $info.RedirectStandardOutput = $true
+        $info.Environment['WINARCHY_TEST_LOG'] = Join-Path $TestDrive 'cli.log'
+        $process = [Diagnostics.Process]::Start($info)
+        try {
+            $null = $process.StandardOutput.ReadToEndAsync()
+            $process.WaitForExit(4000) | Should -BeFalse
+            $process.StandardInput.WriteLine()
+            $process.WaitForExit(15000) | Should -BeTrue
+            $process.ExitCode | Should -Be 1
+        }
+        finally { if (-not $process.HasExited) { $process.Kill() } }
+    }
+}

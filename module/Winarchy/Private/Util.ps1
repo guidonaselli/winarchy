@@ -114,8 +114,15 @@ function Start-WinarchyKomorebi {
 
 function Write-WinarchyInfo { param([string]$Message) Write-Host "  $Message" }
 function Write-WinarchyOk   { param([string]$Message) Write-Host "  [OK] $Message" -ForegroundColor Green }
-function Write-WinarchyWarn { param([string]$Message) Write-Host "  [!!] $Message" -ForegroundColor Yellow; Write-WinarchyLog "WARN $Message" }
-function Write-WinarchyErr  { param([string]$Message) Write-Host "  [XX] $Message" -ForegroundColor Red; Write-WinarchyLog "ERROR $Message" }
+function Write-WinarchyWarn { param([string]$Message) Write-Host "  [!!] $Message" -ForegroundColor Yellow; Write-WinarchyLog "WARN $Message"; Send-WinarchyNotice $Message }
+function Write-WinarchyErr  { param([string]$Message) Write-Host "  [XX] $Message" -ForegroundColor Red; Write-WinarchyLog "ERROR $Message"; Send-WinarchyNotice $Message }
+
+function Send-WinarchyNotice {
+    param([string]$Message)
+    if (-not $script:WinarchyNotify) { return }
+    try { Set-Content -Path (Join-Path (Get-WinarchyStateDir) 'notice.txt') -Value $Message -Encoding UTF8 -NoNewline }
+    catch { Write-WinarchyLog "notice not written: $_" }
+}
 
 function Write-WinarchyLog {
     <# Una línea de evento en state\winarchy.log (la comparten CLI y AHK). Nunca falla al llamador. #>

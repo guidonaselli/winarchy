@@ -31,6 +31,7 @@ StartFlag := StateDir "\show-start.flag"
 QuickFlag := StateDir "\show-quick-settings.flag"
 NotifFlag := StateDir "\show-notifications.flag"
 AwakeFlag := StateDir "\stay-awake.flag"
+NoticeFile := StateDir "\notice.txt"
 GamesTomls := [RepoRoot "\games.toml", RepoRoot "\games.user.toml"]
 WinarchyPs1 := RepoRoot "\bin\winarchy.ps1"
 DirCreate(StateDir)
@@ -520,8 +521,20 @@ SetWorkspaceMode(mode, layout := '', m := '', w := '') {
     SetTimer(PersistWorkspaceModes, -600)   ; una ráfaga de ciclos guarda una sola vez
 }
 
+; al reactivar no se pasa layout: el workspace conserva el que tenía
+ToggleWorkspaceTiling() {
+    global KomorebicExe
+    try {
+        if FocusedWorkspace(&m, &w, false).tile
+            return SetWorkspaceMode('floating', , m, w)
+        k := '"' KomorebicExe '" '
+        if RunBounded(k 'workspace-tiling ' m ' ' w ' enable', 2) && RunBounded(k 'retile', 2)
+            SetTimer(PersistWorkspaceModes, -600)
+    }
+}
+
 PersistWorkspaceModes() {
-    Winarchy('mode save')
+    Winarchy('mode save', false)
 }
 
 ; WM_CLOSE to the active window, never to the desktop or taskbar.
@@ -693,19 +706,19 @@ ShareXExe := FileExist(A_ProgramFiles "\ShareX\ShareX.exe")
 Sharex(action) {
     global ShareXExe
     if !ShareXExe {
-        TrayTip('ShareX no está instalado (winget install ShareX.ShareX)', 'Winarchy')
+        Notice(WinarchyText('ShareX is not installed') ' (winget install ShareX.ShareX)')
         return
     }
     Run('"' ShareXExe '" -' action, , 'Hide')
 }
 
-Winarchy(args) {
+Winarchy(args, notify := true) {
     DllCall('user32\AllowSetForegroundWindow', 'int', -1)
-    Run('pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "' WinarchyPs1 '" ' args, , 'Hide')
+    Run('pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "' WinarchyPs1 '" ' args (notify ? ' --notify' : ''), , 'Hide')
 }
 
 WinarchyTerminal(args) {
-    Wezterm('start -- pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "' WinarchyPs1 '" ' args)
+    Wezterm('start -- pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "' WinarchyPs1 '" ' args ' --pause')
 }
 
 FlowWindow := 'Flow.Launcher ahk_exe Flow.Launcher.exe'
@@ -826,7 +839,7 @@ LaunchObsidian() {
     if FileExist(exe)
         Run('"' exe '"')
     else
-        TrayTip('Obsidian no está instalado', 'Winarchy')
+        Notice(WinarchyText('Obsidian is not installed'))
 }
 
 ; --- System / power actions (SUPER+Esc) --------------------------------------------
@@ -874,12 +887,18 @@ ShutdownSystem() {
     Run('shutdown.exe /s /t 0', , 'Hide')
 }
 
-LaunchScreensaver() {
+ScreensaverPath() {
     try {
         scr := RegRead('HKCU\Control Panel\Desktop', 'SCRNSAVE.EXE')
         if FileExist(scr)
-            Run('"' scr '" /s')
+            return scr
     }
+    return ''
+}
+
+LaunchScreensaver() {
+    if scr := ScreensaverPath()
+        Run('"' scr '" /s')
 }
 
 ; --- Tray ------------------------------------------------------------------------
@@ -919,8 +938,28 @@ FillNativeMenu(m, items) {
 ; no algo ocioso de fondo.
 SetTimer(MenuWatch, 150)
 
+; Sin Explorer un TrayTip no se ve: con la shell viva el aviso sale en la isla.
+Notice(text) {
+    json := StrReplace(StrReplace(SubStr(RegExReplace(text, '[\x00-\x1F]+', ' '), 1, 120), '\', '\\'), '"', '\"')
+    if GetShellPid() && ShellIsland('island.present', ',"params":{"title":"Winarchy","detail":"' json '"}')
+        SetTimer(DismissNotice, -6000)
+    else
+        TrayTip(text, 'Winarchy')
+}
+
+DismissNotice() {
+    ShellIsland('island.dismiss')
+}
+
 MenuWatch() {
-    global MenuFlag, StartFlag, QuickFlag, NotifFlag
+    global MenuFlag, StartFlag, QuickFlag, NotifFlag, NoticeFile
+    if FileExist(NoticeFile) {
+        try {
+            text := Trim(FileRead(NoticeFile, 'UTF-8'), ' `t`r`n')
+            FileDelete(NoticeFile)
+            Notice(text)
+        }
+    }
     ; Win+A y Win+N nativos: lo que manda AHK no dispara los hotkeys propios (#a es Ctrl+A) y abre y cierra el panel como la taskbar.
     if FileExist(QuickFlag) {
         try FileDelete(QuickFlag)
@@ -962,12 +1001,12 @@ ToggleStayAwake() {
     if FileExist(AwakeFlag) {
         DllCall('SetThreadExecutionState', 'UInt', 0x80000000)   ; ES_CONTINUOUS
         FileDelete(AwakeFlag)
-        TrayTip('Stay awake: off', 'Winarchy')
+        Notice(WinarchyText('Stay awake') ': ' WinarchyText('Off'))
     } else {
         ; ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
         DllCall('SetThreadExecutionState', 'UInt', 0x80000003)
         FileAppend('', AwakeFlag)
-        TrayTip('Stay awake: on', 'Winarchy')
+        Notice(WinarchyText('Stay awake') ': ' WinarchyText('On'))
     }
 }
 
@@ -1537,7 +1576,7 @@ WinarchyText(text) {
         'Capture', 'Capturas', 'Tiling', 'Mosaico', 'Bar', 'Barra', 'Coding agent', 'Agente de código',
         'Keybindings', 'Atajos de teclado', 'Reload stack', 'Recargar entorno', 'Game mode', 'Modo de juego',
         'Stay awake', 'Mantener activo', 'On', 'Activado', 'Off', 'Desactivado', 'Doctor', 'Diagnóstico',
-        'Check for updates', 'Buscar actualizaciones', 'System', 'Sistema', 'Quit Winarchy', 'Cerrar Winarchy',
+        'Update', 'Actualizar', 'Files if installed, else Explorer', 'Files si está instalado; si no, el Explorador', 'move window', 'Mover ventana', 'next theme', 'Siguiente tema', 'open or focus dock app N', 'Abrir o enfocar la app N del dock', 'Run dialog (Win+R is retile)', 'Ejecutar (Win+R es reaplicar mosaico)', 'available', 'disponible', 'ShareX is not installed', 'ShareX no está instalado', 'Obsidian is not installed', 'Obsidian no está instalado', 'System', 'Sistema', 'Quit Winarchy', 'Cerrar Winarchy',
         'Next theme', 'Siguiente tema', 'Theme gallery', 'Galería de temas', 'Wallpaper gallery', 'Galería de fondos', 'Next background', 'Siguiente fondo',
         'Layout', 'Distribución', 'Manage this window', 'Administrar esta ventana',
         'Unmanage this window', 'Dejar de administrar esta ventana', 'Stop tiling this workspace', 'Desactivar mosaico en este escritorio',
@@ -1609,7 +1648,7 @@ WinarchyText(text) {
         'move workspace to the monitor on that side', 'Mover el espacio de trabajo al monitor de ese lado',
         'region', 'Región', 'active window', 'Ventana activa', 'full screen', 'Pantalla completa',
         'record screen', 'Grabar la pantalla', 'record as GIF', 'Grabar como GIF', 'stop recording', 'Detener la grabación',
-        'text from screen (OCR)', 'Texto de pantalla (OCR)', 'colour picker', 'Selector de color', 'QR code scan', 'Escanear código QR',
+        'text from screen (OCR)', 'Texto de pantalla (OCR)', 'color picker', 'Selector de color', 'scan QR code', 'Escanear código QR',
         'theme gallery', 'Galería de temas', 'next background', 'Siguiente fondo', 'sound', 'Sonido', 'bluetooth', 'Bluetooth',
         'network', 'Red', 'display', 'Pantalla', 'power & sleep', 'Energía y suspensión', 'magnifier', 'Lupa',
         'Windows tools', 'Herramientas de Windows', 'Device manager', 'Administrador de dispositivos',
@@ -1637,9 +1676,7 @@ OnOff(flag) => WinarchyText(FileExist(flag) ? 'On' : 'Off')
 
 WinarchyMenuItems() {
     global GameFlag, AwakeFlag
-    return [
-        {text:'Apps',          hint:'SUPER+Space',        action:(*)=>ToggleFlowScoped('app ')},
-        {text:'System tray',                              action:(*)=>ShellIsland('dock.tray')},
+    items := [
         {text:'Appearance',                               sub: WinarchyAppearanceItems()},
         {text:'Capture',                                  sub: WinarchyCaptureItems()},
         {text:'Tiling',                                   sub: WinarchyTilingItems()},
@@ -1650,10 +1687,22 @@ WinarchyMenuItems() {
         {text:WinarchyText('Game mode') ' · ' OnOff(GameFlag), action:(*)=>ToggleGameMode()},
         {text:WinarchyText('Stay awake') ' · ' OnOff(AwakeFlag), hint:'SUPER+Ctrl+I', action:(*)=>ToggleStayAwake()},
         {text:'Doctor',                                   action:(*)=>WinarchyTerminal('doctor')},
-        {text:'Check for updates',                        action:(*)=>WinarchyTerminal('update')},
+        {text:'Update',                                   sub: WinarchyUpdateItems()},
         {text:'Windows tools',                            sub: WinarchyToolItems()},
         {text:'System',        hint:'SUPER+Esc',          sub: WinarchySysItems()},
         {text:'Quit Winarchy',                            action:(*)=>QuitStack()} ]
+    ; sin shell viva o sin dock no hay bandeja que abrir
+    if GetShellPid() && FileExist(StateDir '\bar-dock')
+        items.InsertAt(1, {text:'System tray', action:(*)=>ShellIsland('dock.tray')})
+    return items
+}
+
+WinarchyUpdateItems() {
+    items := [
+        {text:'Apps',     action:(*)=>WinarchyTerminal('update')},
+        {text:'Winarchy', action:(*)=>WinarchyTerminal('update --self')} ]
+    try items[2].hint := Trim(FileRead(StateDir '\update-available.flag', 'UTF-8'), ' `t`r`n') ' ' WinarchyText('available')
+    return items
 }
 
 WinarchyMenuItemsWithUser() {
@@ -1678,7 +1727,7 @@ WinarchyTilingItems() {
         {text:'Layout',                              hint:'SUPER+Shift+L',  sub: WinarchyLayoutItems()},
         {text:'Manage this window',                                action:(*)=>Komorebic('manage')},
         {text:'Unmanage this window',                              action:(*)=>Komorebic('unmanage')},
-        {text:'Stop tiling this workspace', hint:'SUPER+Shift+Z',  action:(*)=>Komorebic('toggle-tiling')},
+        {text:'Stop tiling this workspace', hint:'SUPER+Shift+Z',  action:(*)=>ToggleWorkspaceTiling()},
         {text:'New windows: stack / tile',                         action:(*)=>Komorebic('toggle-window-container-behaviour')},
         {text:'Title bars',                                        action:(*)=>Komorebic('toggle-title-bars')},
         {text:'Mouse follows focus',                               action:(*)=>Komorebic('toggle-mouse-follows-focus')},
@@ -1780,17 +1829,20 @@ AdminTerminal() {
 }
 
 WinarchySysItems() {
-    return [
+    items := [
         {text:'Lock',            action:(*)=>LockWorkstation()},
-        {text:'Screensaver',     action:(*)=>LaunchScreensaver()},
         {text:'Sleep',           action:(*)=>SleepSystem()},
-        {text:'Hibernate',       action:(*)=>HibernateSystem()},
         {text:'Switch user',     action:(*)=>SwitchUserSystem()},
         {text:'Sign out',        action:(*)=>SignOutSystem()},
         {text:'Restart',         action:(*)=>RestartSystem()},
         {text:'Shut down',       action:(*)=>ShutdownSystem()},
         {text:'Project',         sub: ProjectItems()},
         {text:'Settings',        action:(*)=>OpenSettings('ms-settings:')} ]
+    if DllCall('powrprof\IsPwrHibernateAllowed', 'uchar')
+        items.InsertAt(3, {text:'Hibernate', action:(*)=>HibernateSystem()})
+    if ScreensaverPath()
+        items.InsertAt(2, {text:'Screensaver', action:(*)=>LaunchScreensaver()})
+    return items
 }
 
 ShowMainMenu(*) {
@@ -1942,7 +1994,11 @@ ParseKeymap(path, defaultTitle := '', startAt := '') {
             key := (key = 'LButton' ? 'Left' : 'Right') ' drag'
         else
             key := StrUpper(SubStr(key, 1, 1)) SubStr(key, 2)
-        desc := RegExMatch(rest, ';\s*(.+)$', &md) ? Trim(md[1]) : Trim(rest)
+        commented := RegExMatch(rest, '\s;\s*(.+)$', &md)
+        ; un atajo propio sin comentario es un alias de otro: no se lista como código
+        if !commented && startAt != ''
+            continue
+        desc := commented ? Trim(md[1]) : Trim(rest)
         if (startAt != '')
             desc := WinarchyText(desc)
         cur.items.Push({
@@ -2446,7 +2502,7 @@ AccentWatch() {
         return
     AccentLastSynced := hex
     AccentSyncTick := A_TickCount
-    Winarchy('accent sync')
+    Winarchy('accent sync', false)
 }
 
 ; ============================================================================
@@ -2515,7 +2571,7 @@ $#v::Send(InTerminal() ? '^+v' : '^v')           ; paste ($: SUPER+Ctrl+V sends 
 #^Enter::Komorebic('promote-focus')              ; focus the largest tile
 #+h::Komorebic('flip-layout horizontal')         ; mirror layout left / right
 #+j::Komorebic('flip-layout vertical')           ; mirror layout up / down
-#+z::Komorebic('toggle-tiling')                  ; stop tiling this workspace
+#+z::ToggleWorkspaceTiling()                     ; stop tiling this workspace
 #!Home::Komorebic('quick-save-resize')           ; save tile sizes
 #Home::Komorebic('quick-load-resize')            ; restore tile sizes
 #+d::Komorebic('toggle-transparency')            ; dim unfocused windows
@@ -2661,7 +2717,7 @@ $#v::Send(InTerminal() ? '^+v' : '^v')           ; paste ($: SUPER+Ctrl+V sends 
 #^+v::Sharex('StopScreenRecording')              ; stop recording
 #^o::Sharex('OCR')                               ; text from screen (OCR)
 #^PrintScreen::Sharex('OCR')
-#PrintScreen::Sharex('ScreenColorPicker')        ; colour picker
+#PrintScreen::Sharex('ScreenColorPicker')        ; color picker
 #^q::Sharex('QRCodeScanRegion')                  ; scan QR code
 
 ; --- Themes --------------------------------------------------------------------

@@ -95,6 +95,10 @@ function Invoke-Winarchy {
     <# Dispatcher de la CLI `winarchy`. #>
     param([Parameter(ValueFromRemainingArguments)][string[]]$Arguments)
 
+    # lo agrega AHK: sin consola a la vista, los avisos y errores van a state\notice.txt
+    $script:WinarchyNotify = $Arguments -contains '--notify'
+    $Arguments = @($Arguments | Where-Object { $_ -ne '--notify' })
+
     $cmd = if ($Arguments -and $Arguments.Count -ge 1) { $Arguments[0].ToLower() } else { '' }
     # @(): la asignación desde un statement `if` desenrolla arrays de 1 elemento a escalar
     $rest = @(if ($Arguments -and $Arguments.Count -gt 1) { $Arguments[1..($Arguments.Count - 1)] } else { @() })
