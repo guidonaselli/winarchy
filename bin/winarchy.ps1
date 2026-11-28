@@ -4,6 +4,9 @@ param([Parameter(ValueFromRemainingArguments)][string[]]$Arguments)
 
 $module = Join-Path $PSScriptRoot '..\module\Winarchy\Winarchy.psd1'
 Import-Module $module -Force
+$pause = $Arguments -contains '--pause'
+$Arguments = @($Arguments | Where-Object { $_ -ne '--pause' })
+$code = 0
 $clock = [Diagnostics.Stopwatch]::StartNew()
 try {
     Invoke-Winarchy @Arguments
@@ -15,5 +18,10 @@ try {
 catch {
     Write-WinarchyLog "FAIL $Arguments @ $($_.ScriptStackTrace)"
     Write-WinarchyErr $_.Exception.Message
-    exit 1
+    $code = 1
 }
+finally {
+    # WezTerm cierra la ventana al terminar el proceso; en finally porque `doctor` sale con exit desde el módulo
+    if ($pause) { Read-Host '  (Enter to close)' | Out-Null }
+}
+exit $code

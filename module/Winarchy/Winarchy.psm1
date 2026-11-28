@@ -62,7 +62,7 @@ function Show-WinarchyHelp {
     mode [list]               Show each workspace's mode (tiling, scrolling or floating)
     mode save                 Remember the live mode of every workspace (survives reload and restart)
     mode default [mode]       Show or set the mode of workspaces with no saved mode
-    game-mode add <exe>       Register a game (no tiling/hotkeys, excluded from Quick Accent)
+    game-mode add <exe>       Register a game (no tiling, excluded from Quick Accent)
     game-mode remove <exe>    Unregister a game
     accent sync [--force]     Re-sync the dynamic theme with the Windows accent
     accent status             Show system accent vs applied accent
@@ -94,6 +94,10 @@ function Show-WinarchyHelp {
 function Invoke-Winarchy {
     <# Dispatcher de la CLI `winarchy`. #>
     param([Parameter(ValueFromRemainingArguments)][string[]]$Arguments)
+
+    # lo agrega AHK: sin consola a la vista, los avisos y errores van a state\notice.txt
+    $script:WinarchyNotify = $Arguments -contains '--notify'
+    $Arguments = @($Arguments | Where-Object { $_ -ne '--notify' })
 
     $cmd = if ($Arguments -and $Arguments.Count -ge 1) { $Arguments[0].ToLower() } else { '' }
     # @(): la asignación desde un statement `if` desenrolla arrays de 1 elemento a escalar

@@ -72,7 +72,7 @@ winarchy webapp remove <n>         # remove a webapp
 winarchy webapp list               # list webapps
 winarchy screenshot [region|window|full]   # capture via ShareX (default: region)
 winarchy game-mode on|off|status   # manual game mode
-winarchy game-mode add <exe>       # register a game (no tiling/hotkeys; excluded from Quick Accent)
+winarchy game-mode add <exe>       # register a game (no tiling; excluded from Quick Accent)
 winarchy game-mode remove <exe>    # unregister a game
 winarchy accent sync [--force]     # re-sync the dynamic theme with the Windows accent
 winarchy accent status             # system accent vs applied accent
