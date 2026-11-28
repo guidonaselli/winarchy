@@ -166,6 +166,16 @@ pub fn endpoint() -> Option<IAudioEndpointVolume> {
     }
 }
 
+pub fn default_output_id() -> Option<String> {
+    unsafe {
+        let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        let raw = en.GetDefaultAudioEndpoint(eRender, eConsole).ok()?.GetId().ok()?;
+        let id = raw.to_string().ok();
+        windows::Win32::System::Com::CoTaskMemFree(Some(raw.0 as *const _));
+        id
+    }
+}
+
 // Requieren COM inicializado en el hilo que llama; la interfaz los pide por `system::audio`.
 pub fn read_volume(vol: &IAudioEndpointVolume) -> Option<(u32, bool)> {
     unsafe { Some(((vol.GetMasterVolumeLevelScalar().ok()? * 100.0).round() as u32, vol.GetMute().ok()?.as_bool())) }

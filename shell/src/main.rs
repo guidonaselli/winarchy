@@ -79,6 +79,7 @@ const WM_CMD_START: u32 = WM_APP + 13;
 const WM_CMD_NOTIFICATIONS: u32 = WM_APP + 176;
 const WM_NOTICE: u32 = WM_APP + 177;
 const WM_UWPHOST_DEGRADED: u32 = WM_APP + 178;
+const WM_VOLUME: u32 = WM_APP + 46;
 const WM_CMD_SWITCHER_SHOW: u32 = WM_APP + 100;
 const WM_CMD_SWITCHER_HIDE: u32 = WM_APP + 101;
 const WM_CMD_DOCK_PIN: u32 = WM_APP + 43;
@@ -1072,6 +1073,14 @@ unsafe extern "system" fn strip_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
             tick(h);
             LRESULT(0)
         }
+        // el reloj de 1 s atrasaría el aviso de volumen respecto de la tecla
+        WM_VOLUME => {
+            let (pill, hidden, last) = with(|s| (s.pill, s.hidden, s.last_vol));
+            if !hidden && system::snapshot().volume != last && expand_step() {
+                render_pill(pill);
+            }
+            LRESULT(0)
+        }
         WM_BRIGHTNESS => {
             tick(h);
             LRESULT(0)
@@ -1752,7 +1761,10 @@ fn main() {
             let _ = PostMessageW(HWND(target as *mut _), WM_WORKSPACES, WPARAM(0), LPARAM(0));
         });
         komorebi::follow_foreground();
-        system::spawn(cluster::notify);
+        system::spawn(move || {
+            cluster::notify();
+            let _ = PostMessageW(HWND(target as *mut _), WM_VOLUME, WPARAM(0), LPARAM(0));
+        });
         tray::load_pins(&state_dir);
         if session_shell {
             if tray_host::spawn(theme.clone(), scale) {
