@@ -341,7 +341,8 @@ function Set-WinarchyFlowTheme {
         if ($FontFamily) {
             foreach ($k in @('QueryBoxFont', 'ResultFont', 'ResultSubFont')) { $settings[$k] = $FontFamily }
         }
-        $settings['IgnoreHotkeysOnFullscreen'] = $true
+        # Flow toma el escritorio de la shell por una app a pantalla completa; el silencio sobre juegos lo decide AHK
+        $settings['IgnoreHotkeysOnFullscreen'] = $false
         # acrylic y sombra pintan fuera del borde del theme: un halo mas grande que la ventana
         $settings['BackdropType'] = 0
         $settings['UseDropShadowEffect'] = $false
