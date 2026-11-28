@@ -1278,7 +1278,7 @@ unsafe extern "system" fn pill_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
                     if key == "bri" {
                         brightness::adjust(step);
                     } else {
-                        let _ = metrics::adjust_volume(step);
+                        system::audio(system::Audio::Adjust(step));
                         tick(with(|s| s.strip));
                     }
                     continue;
@@ -1368,7 +1368,7 @@ unsafe extern "system" fn pill_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
                 Some(Hit::Meter(i, fraction)) => {
                     match (with(|s| s.panel.as_ref().and_then(|p| p.meters.get(i)).map(|m| m.0)), fraction) {
                         (Some(Meter::Vol), Some(f)) => {
-                            let _ = metrics::set_volume((f * 100.0).round() as u32);
+                            system::audio(system::Audio::Set((f * 100.0).round() as u32));
                             tick(with(|s| s.strip));
                         }
                         (Some(Meter::Vol | Meter::Bri), None) => {}
@@ -1393,7 +1393,7 @@ unsafe extern "system" fn pill_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
             return LRESULT(0);
         }
         WM_MBUTTONUP => {
-            let _ = metrics::toggle_mute();
+            system::audio(system::Audio::ToggleMute);
             tick(with(|s| s.strip));
             return LRESULT(0);
         }
@@ -1412,7 +1412,7 @@ unsafe extern "system" fn pill_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
             if over_brightness {
                 brightness::adjust(delta.signum() * (delta.abs() / 120).max(1));
             } else {
-                let _ = metrics::adjust_volume(delta.signum() * (delta.abs() / 60).max(1));
+                system::audio(system::Audio::Adjust(delta.signum() * (delta.abs() / 60).max(1)));
                 tick(with(|s| s.strip));
             }
             return LRESULT(0);

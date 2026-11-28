@@ -55,6 +55,17 @@ Describe 'CustomShell activation and recovery' {
         }
     }
 
+    It 'reads and undoes a record written before the owner was recorded' {
+        InModuleScope Winarchy -Parameters @{ k = $subKey; r = $recovery; e = $exe; root = $fakeRoot } {
+            param($k, $r, $e, $root)
+            Mock Get-WinarchyBackupsDir { $TestDrive }
+            $null = Enable-WinarchyCustomShell -SubKey $k -RecoveryPath $r -ShellExe $e -Root $root
+            Get-Content -LiteralPath $r -Raw | ConvertFrom-Json | Select-Object -Property * -ExcludeProperty owner | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $r
+            (Get-WinarchyCustomShellStatus -SubKey $k -RecoveryPath $r).State | Should -Be 'Installed'
+            (Disable-WinarchyCustomShell -SubKey $k -RecoveryPath $r).State | Should -Be 'Inactive'
+        }
+    }
+
     It 'refuses to touch a policy recorded by another account' {
         InModuleScope Winarchy -Parameters @{ k = $subKey; r = $recovery; e = $exe; root = $fakeRoot } {
             param($k, $r, $e, $root)

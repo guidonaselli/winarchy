@@ -5187,3 +5187,86 @@ ExitApp
         Get-Content $out -Raw | Should -Be '30 40 10 20'
     }
 }
+
+Describe 'AHK never freezes on errors' {
+    It 'skips a window that closed, logs errors without a dialog and bounds a stuck command' {
+        $exe = @("$env:LOCALAPPDATA\Programs\AutoHotkey\v2\AutoHotkey64.exe", "$env:ProgramFiles\AutoHotkey\v2\AutoHotkey64.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+        if (-not $exe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        $source = Get-Content (Join-Path $script:Root 'config\ahk\winarchy.ahk') -Raw
+        $functions = ('AltTabCandidate\(hwnd\)', 'ProcessNameOf\(hwnd\)', 'LogAhkError\(err, mode\)', 'RunBounded\(command, seconds\)' | ForEach-Object {
+                $body = [regex]::Match($source, "(?ms)^$_ \{.*?^\}").Value
+                $body | Should -Not -BeNullOrEmpty
+                $body
+            }) -join "`n"
+        $script = Join-Path $TestDrive 'freeze.ahk'
+        $out = Join-Path $TestDrive 'freeze.txt'
+        Set-Content $script @"
+#Requires AutoHotkey v2.0
+#NoTrayIcon
+#Warn All, StdOut
+out := 'closed=' AltTabCandidate(0x7FFFFFF0)
+start := A_TickCount
+out .= ' bounded=' (!RunBounded(A_ComSpec ' /c ping -n 20 127.0.0.1 >nul', 1)) ' fast=' (A_TickCount - start < 5000) ' ok=' RunBounded(A_ComSpec ' /c exit 0', 5)
+OnError(LogAhkError)
+SetTimer(() => Throw1(), -10)
+Sleep(500)
+FileAppend(out ' after-error=1', '$out')
+ExitApp
+Throw1() {
+    throw Error('boom')
+}
+WLog(text) {
+}
+$functions
+"@
+        $process = Start-Process $exe -ArgumentList '/ErrorStdOut', "`"$script`"" -PassThru
+        if (-not $process.WaitForExit(15000)) { $process.Kill(); throw 'AutoHotkey did not finish (a dialog or an unbounded wait)' }
+        Get-Content $out -Raw | Should -Be 'closed=0 bounded=1 fast=1 ok=1 after-error=1'
+    }
+}
+
+Describe 'Nothing waits forever or breaks on third-party data' {
+    It 'gives up on a komorebic that does not answer' {
+        $fake = Join-Path $TestDrive 'komorebic.cmd'
+        Set-Content $fake '@ping -n 6 127.0.0.1 >nul'
+        InModuleScope Winarchy -Parameters @{ fake = $fake } {
+            param($fake)
+            Mock Get-Command { [pscustomobject]@{ Source = $fake } } -ParameterFilter { $Name -eq 'komorebic' }
+            $default = $script:WinarchyKomorebicTimeoutMs
+            $default | Should -Be 15000
+            $script:WinarchyKomorebicTimeoutMs = 500
+            try {
+                $watch = [Diagnostics.Stopwatch]::StartNew()
+                { Invoke-WinarchyKomorebic state } | Should -Throw '*did not answer*'
+                $watch.ElapsedMilliseconds | Should -BeLessThan 3000
+                Get-WinarchyKomorebiJson state | Should -BeNullOrEmpty
+                Set-Content $fake '@echo {"ok":true}'
+                (Get-WinarchyKomorebiJson state).ok | Should -BeTrue
+            }
+            finally { $script:WinarchyKomorebicTimeoutMs = $default }
+        }
+    }
+
+    It 'skips a broken or incomplete Flow plugin manifest' {
+        $broken = Join-Path $TestDrive 'broken.json'
+        $partial = Join-Path $TestDrive 'partial.json'
+        $good = Join-Path $TestDrive 'good.json'
+        Set-Content $broken '{ nope'
+        Set-Content $partial '{"Name":"x"}'
+        Set-Content $good '{"ID":"1","Name":"x","Version":"2"}'
+        InModuleScope Winarchy -Parameters @{ b = $broken; p = $partial; g = $good } {
+            param($b, $p, $g)
+            Read-WinarchyFlowPlugin $b | Should -BeNullOrEmpty
+            Read-WinarchyFlowPlugin $p | Should -BeNullOrEmpty
+            (Read-WinarchyFlowPlugin $g).ID | Should -Be '1'
+        }
+    }
+
+    It 'has no wait without a time limit in the product' {
+        $found = Get-ChildItem (Join-Path $script:Root 'module'), (Join-Path $script:Root 'scripts') -Recurse -Include *.ps1, *.psm1 |
+            Select-String -Pattern '\.WaitForExit\(\)', '\.Wait\(\)', '\.WaitForConnection\(\)', 'Start-Process\b.*\s-Wait\b', '^[^#]*\bkomorebic (state|global-state)\b.*\|' |
+            ForEach-Object { "$($_.Filename):$($_.LineNumber)" }
+        $found | Should -BeNullOrEmpty
+    }
+}
+

@@ -757,7 +757,7 @@ Describe 'AHK shell watchdog lifecycle contract' {
 
         $beforeBridge | Should -Match '(?s)ShellWatchBusy := recoverSessionShell\s+\}\s+if recoverSessionShell \{.*ShellWatchBusy := true.*result := RunShellRecoveryBridge\('
         $beforeBridge | Should -Not -Match 'ShellWatchBusy := false'
-        $recovery | Should -Match '(?s)result := RunShellRecoveryBridge\(\)\s+ShellLifecycleStopping := false\s+ShellWatchBusy := false\s+SetTimer\(ShellWatch, 5000\)'
+        $recovery | Should -Match '(?s)try result := RunShellRecoveryBridge\(\)\s+catch as bridgeError[^\r\n]*\s+LogAhkError\(bridgeError, ''Exit''\)\s+ShellLifecycleStopping := false\s+ShellWatchBusy := false\s+SetTimer\(ShellWatch, 5000\)'
     }
 
     It 'imports the bridge module from the supplied repository root' {

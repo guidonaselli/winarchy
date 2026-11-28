@@ -152,7 +152,8 @@ while ((Get-Date) -lt $overallDeadline) {
                 if (-not $pwsh) { throw 'pwsh is not on PATH' }
                 $module = (Join-Path $root 'module\Winarchy\Winarchy.psm1').Replace("'", "''")
                 $games = @(& $pwsh.Source -NoProfile -Command "Import-Module '$module' -Force; Get-WinarchyGames")
-                $stateJson = & $komorebic state 2>$null | ConvertFrom-Json
+                # la consulta va por el modulo, que le pone plazo: un komorebi trabado no deja colgado el arranque
+                $stateJson = & $pwsh.Source -NoProfile -Command "Import-Module '$module' -Force; & (Get-Module Winarchy) { Invoke-WinarchyKomorebic state }" | ConvertFrom-Json
                 $tiledExes = @(
                     foreach ($m in $stateJson.monitors.elements) {
                         foreach ($ws in $m.workspaces.elements) {
