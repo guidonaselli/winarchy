@@ -4081,9 +4081,11 @@ Describe 'Flow theme copy' {
         $settings = Join-Path $env:APPDATA 'FlowLauncher\Settings\Settings.json'
         New-Item -ItemType File -Force $settings | Out-Null
         Set-Content $settings -Value '{"IgnoreHotkeysOnFullscreen":true}'
-        InModuleScope Winarchy -Parameters @{ Xaml = $script:Xaml } { param($Xaml) Set-WinarchyFlowTheme -XamlPath $Xaml }
-        (Get-Content $settings -Raw | ConvertFrom-Json).IgnoreHotkeysOnFullscreen | Should -BeFalse
-        Remove-Item $settings
+        try {
+            InModuleScope Winarchy -Parameters @{ Xaml = $script:Xaml } { param($Xaml) Set-WinarchyFlowTheme -XamlPath $Xaml }
+            (Get-Content $settings -Raw | ConvertFrom-Json).IgnoreHotkeysOnFullscreen | Should -BeFalse
+        }
+        finally { Remove-Item $settings }
     }
 
     It 'does not touch the target when the content is identical' {

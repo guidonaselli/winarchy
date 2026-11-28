@@ -29,7 +29,7 @@ Winarchy treats gaming as a real requirement, not an afterthought.
 
 - registered games are never tiled
 - SUPER hotkeys stay live in games, except that `SUPER+Space` / `SUPER+S` do not open Flow over a
-  fullscreen game or video
+  fullscreen game or video (Flow's own `Alt+Space` still does)
 - manual overrides are available when needed
 
 ```powershell

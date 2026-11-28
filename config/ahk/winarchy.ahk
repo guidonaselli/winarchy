@@ -741,7 +741,8 @@ ToggleFlow() {
     if !FileExist(flow)
         return 0
     ; no se abre sobre un juego o video a pantalla completa; si ya está abierto, sí se puede cerrar
-    if !WinExist(FlowWindow) && CoversMonitor(WinExist('A')) {
+    ; con borde redimensionable es una app maximizada, no un juego
+    if !WinExist(FlowWindow) && CoversMonitor(front := WinExist('A')) && !(WinGetStyle(front) & 0x40000) {
         WLog('flow skipped: fullscreen window in front')
         return 0
     }
