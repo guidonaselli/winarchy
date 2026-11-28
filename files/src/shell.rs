@@ -394,6 +394,14 @@ pub fn set_app_id() {
 #[cfg(not(windows))]
 pub fn set_app_id() {}
 
+pub fn is_link(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("lnk"))
+}
+
+pub fn folder_link(link: &Path) -> Option<PathBuf> {
+    link_target(link).filter(|target| target.is_dir())
+}
+
 #[cfg(windows)]
 pub fn link_target(link: &Path) -> Option<PathBuf> {
     use windows::{
@@ -405,6 +413,7 @@ pub fn link_target(link: &Path) -> Option<PathBuf> {
         core::{HSTRING, Interface},
     };
     unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
         let shell_link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
         shell_link.cast::<IPersistFile>().ok()?.Load(&HSTRING::from(link.as_os_str()), STGM_READ).ok()?;
         let mut buffer = [0u16; 520];
@@ -1269,4 +1278,28 @@ pub fn dip_scale() -> f64 {
 #[cfg(not(windows))]
 pub fn dip_scale() -> f64 {
     1.0
+}
+
+#[cfg(all(test, windows))]
+mod folder_link_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_shortcut_to_a_folder_is_followed() {
+        let root = std::env::temp_dir().join(format!("winarchy-link-{}", std::process::id()));
+        let folder = root.join("folder");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = root.join("file.txt");
+        std::fs::write(&file, "x").unwrap();
+        let (to_folder, to_file) = (root.join("folder.LNK"), root.join("file.lnk"));
+        // create_shortcut espera COM ya inicializado
+        assert_eq!(link_target(&to_folder), None);
+        create_shortcut(&folder, &to_folder).unwrap();
+        create_shortcut(&file, &to_file).unwrap();
+
+        assert!(is_link(&to_folder) && !is_link(&file));
+        assert_eq!(folder_link(&to_folder).map(|path| path.canonicalize().unwrap()), Some(folder.canonicalize().unwrap()));
+        assert_eq!(folder_link(&to_file), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

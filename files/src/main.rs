@@ -594,6 +594,8 @@ enum Message {
     NativeMenuRun,
     OpenFolder(PathBuf),
     OpenFile(PathBuf),
+    OpenTarget(PathBuf),
+    FollowLink(PathBuf, PathBuf),
     Parent,
     Loaded(u64, PathBuf, Result<Vec<Entry>, String>),
     DirChanged(PathBuf, bool),
@@ -2002,7 +2004,21 @@ impl Component for Explorer {
                 }
             }
             Message::OpenFolder(path) => self.navigate(path, context),
-            Message::OpenFile(path) => {
+            // como Explorer, un acceso directo a carpeta navega en esta ventana en vez de lanzar otra
+            Message::OpenFile(path) if shell::is_link(&path) => {
+                let from = self.path.clone();
+                // en segundo plano: un Drive trabado no puede congelar la ventana
+                let _task = context.spawn_background(move |_| match shell::folder_link(&path) {
+                    Some(folder) => Message::FollowLink(from, folder),
+                    None => Message::OpenTarget(path),
+                });
+            }
+            Message::FollowLink(from, folder) => {
+                if from == self.path {
+                    self.navigate(folder, context);
+                }
+            }
+            Message::OpenFile(path) | Message::OpenTarget(path) => {
                 if let Err(error) = shell::open(&path) {
                     self.status = format!("{}: {error}", path.display());
                     self.has_error = true;
