@@ -715,7 +715,12 @@ unsafe fn power_menu() {
     });
     let args: Option<(&str, &[&str])> = match picked {
         1 => Some(("rundll32.exe", &["user32.dll,LockWorkStation"])),
-        2 => Some(("rundll32.exe", &["powrprof.dll,SetSuspendState", "0,1,0"])),
+        2 => {
+            close();
+            // vuelve recién al despertar: en el hilo de interfaz dispararía el aborto por cuelgue
+            std::thread::spawn(|| unsafe { windows::Win32::System::Power::SetSuspendState(false, false, false) });
+            None
+        }
         3 => Some(("shutdown.exe", &["/s", "/t", "0"])),
         4 => Some(("shutdown.exe", &["/r", "/t", "0"])),
         5 => Some(("shutdown.exe", &["/l"])),
