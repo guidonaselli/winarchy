@@ -5057,7 +5057,7 @@ Describe 'Shell stop callers' {
         $script:Uninstall.IndexOf('if (-not $DryRun -and -not (Stop-WinarchyShell))') | Should -BeGreaterThan -1
         $script:Uninstall.IndexOf('if (-not $DryRun -and -not (Stop-WinarchyShell))') | Should -BeLessThan $script:Uninstall.IndexOf("Invoke-Step 'Stop komorebi")
         $script:Rollback.IndexOf('if (-not (Stop-WinarchyShell))') | Should -BeGreaterThan -1
-        $script:Rollback.IndexOf('if (-not (Stop-WinarchyShell))') | Should -BeLessThan $script:Rollback.IndexOf('komorebic stop')
+        $script:Rollback.IndexOf('if (-not (Stop-WinarchyShell))') | Should -BeLessThan $script:Rollback.IndexOf('Invoke-WinarchyKomorebic stop')
         $script:Rollback.IndexOf('if (-not (Stop-WinarchyShell))') | Should -BeLessThan $script:Rollback.IndexOf('Stop-Process -Name yasb')
     }
 
@@ -5209,11 +5209,17 @@ start := A_TickCount
 out .= ' bounded=' (!RunBounded(A_ComSpec ' /c ping -n 20 127.0.0.1 >nul', 1)) ' fast=' (A_TickCount - start < 5000) ' ok=' RunBounded(A_ComSpec ' /c exit 0', 5)
 OnError(LogAhkError)
 SetTimer(() => Throw1(), -10)
+SetTimer(() => ReadMissing(), -20)
 Sleep(500)
 FileAppend(out ' after-error=1', '$out')
 ExitApp
 Throw1() {
     throw Error('boom')
+}
+ReadMissing() {
+    global out
+    value := Map()['missing']
+    out .= ' resumed'
 }
 WLog(text) {
 }
@@ -5263,8 +5269,9 @@ Describe 'Nothing waits forever or breaks on third-party data' {
     }
 
     It 'has no wait without a time limit in the product' {
-        $found = Get-ChildItem (Join-Path $script:Root 'module'), (Join-Path $script:Root 'scripts') -Recurse -Include *.ps1, *.psm1 |
-            Select-String -Pattern '\.WaitForExit\(\)', '\.Wait\(\)', '\.WaitForConnection\(\)', 'Start-Process\b.*\s-Wait\b', '^[^#]*\bkomorebic (state|global-state)\b.*\|' |
+        $files = @(Get-ChildItem (Join-Path $script:Root 'module'), (Join-Path $script:Root 'scripts') -Recurse -Include *.ps1, *.psm1) + @(Get-Item (Join-Path $script:Root 'install.ps1'))
+        $found = $files |
+            Select-String -Pattern '\.WaitForExit\(\)', '\.Wait\(\)', '\.WaitForConnection\(\)', 'Start-Process\b.*\s-Wait\b', '^[^#]*\bkomorebic (state|global-state)\b.*\|', '^[^#`]*&\s+\$komorebic\b', '^[^#`]*[{;]\s*komorebic [a-z]' |
             ForEach-Object { "$($_.Filename):$($_.LineNumber)" }
         $found | Should -BeNullOrEmpty
     }

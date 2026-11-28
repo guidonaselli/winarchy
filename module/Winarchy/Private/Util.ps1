@@ -274,7 +274,7 @@ function Read-WinarchyFlowPlugin {
         $plugin = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
         if ($plugin.PSObject.Properties['ID'] -and $plugin.PSObject.Properties['Name'] -and $plugin.PSObject.Properties['Version']) { $plugin }
     }
-    catch { }
+    catch { Write-WinarchyWarn "Skipping unreadable ${Path}: $($_.Exception.Message)" }
 }
 
 function Get-WinarchyKomorebiJson {

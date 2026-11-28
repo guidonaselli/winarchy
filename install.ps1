@@ -166,7 +166,10 @@ if ($initialTheme) {
 }
 Set-WinarchyTheme -Name $initialTheme
 # la recarga del config deja vivas las ventanas de borde anteriores; solo este comando las destruye
-if (Get-Process komorebi -ErrorAction SilentlyContinue) { komorebic border-implementation windows }
+if (Get-Process komorebi -ErrorAction SilentlyContinue) {
+    try { & (Get-Module Winarchy) { $null = Invoke-WinarchyKomorebic border-implementation windows } }
+    catch { Write-WinarchyWarn $_.Exception.Message }
+}
 
 # --- 4b. Identidad unificada: tray único + auto-updates de terceros off ---------------
 # Idempotente: se reaplica en cada install/repair, así un update de Flow/ShareX/Everything

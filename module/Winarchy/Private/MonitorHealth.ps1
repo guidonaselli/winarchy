@@ -64,7 +64,8 @@ function Repair-WinarchyKomorebiMonitors {
 
     $stopMarker = Join-Path (Get-WinarchyStateDir) 'komorebi-stop'
     Set-Content -Path $stopMarker -Value (Get-Date -Format o)
-    $null = Invoke-WinarchyKomorebic stop
+    # un stop lento no decide nada: lo decide si el proceso sigue vivo
+    try { $null = Invoke-WinarchyKomorebic stop } catch { Write-WinarchyWarn $_.Exception.Message }
     $deadline = (Get-Date).AddSeconds(10)
     while ((Test-WinarchyProcess 'komorebi') -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
     # matarlo a la fuerza dejaría ventanas ocultas y el socket stale: mejor fallar a la vista
