@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
-use windows::Win32::Globalization::GetUserDefaultLocaleName;
+use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::System::Threading::CreateMutexW;
 
 enum Ev {
@@ -115,7 +115,7 @@ struct Config {
     effort: String,
 }
 
-/// `es` solo si el idioma pedido (o el regional de Windows) es español; cualquier otro cae en inglés.
+/// `es` solo si el idioma pedido (o el de pantalla de Windows) es español; cualquier otro cae en inglés.
 fn lang_of(locale: &str) -> &'static str {
     if locale.to_lowercase().starts_with("es") {
         "es"
@@ -124,16 +124,15 @@ fn lang_of(locale: &str) -> &'static str {
     }
 }
 
-fn locale() -> String {
-    let mut b = [0u16; 85];
-    let n = unsafe { GetUserDefaultLocaleName(&mut b) };
-    String::from_utf16_lossy(&b[..(n.max(1) as usize - 1)])
+// el idioma de pantalla, no el formato regional; 0x0A es español en los 10 bits bajos del LANGID
+fn display_locale(langid: u16) -> &'static str {
+    if langid & 0x3ff == 0x0a { "es" } else { "en" }
 }
 
 fn config(root: &std::path::Path) -> Config {
     let var = |k: &str| std::env::var(k).ok();
     let state = root.join("state").join("assistant");
-    let lang = lang_of(&var("WINARCHY_LANG").unwrap_or_else(locale));
+    let lang = lang_of(&var("WINARCHY_LANG").unwrap_or_else(|| display_locale(unsafe { GetUserDefaultUILanguage() }).into()));
     let (piper, edge) = if lang == "es" { ("es_AR-daniela-high", "es-UY-ValentinaNeural") } else { ("en_US-lessac-high", "en-US-AvaNeural") };
     // Los sidecars heredan el entorno: así comparten el idioma y la voz sin más plomería.
     std::env::set_var("WINARCHY_LANG", lang);
@@ -455,6 +454,12 @@ mod tests {
         let content = std::fs::read_to_string(&path);
         std::fs::remove_dir_all(root).unwrap();
         assert_eq!(content.unwrap(), "4343");
+    }
+
+    #[test]
+    fn display_language_is_spanish_for_any_spanish_region() {
+        assert_eq!(super::display_locale(0x2c0a), "es");
+        assert_eq!(super::display_locale(0x0409), "en");
     }
 
     #[test]

@@ -18,11 +18,11 @@
   one row with their time appears at the bottom of the clock panel, `+1d`/`-1d` when it is another day there. Without `clocks` nothing is shown
 - brightness: when PowerToys PowerDisplay is installed, a BRI meter appears in the panel (average of all monitors);
   scroll over it to change every monitor by 5 points, click the bar to set them all. Without PowerToys it is hidden
-- all island text is translated (English/Spanish): it follows `WINARCHY_LANG=es|en` or the Windows language; new texts go in `shell/src/i18n.rs`
+- all island text is translated (English/Spanish): it follows `WINARCHY_LANG=es|en` or the Windows display language; new texts go in `shell/src/i18n.rs`
 - Espectro, the assistant's spirit (a dark, glowing-eyed creature tinted with your theme's accent), shows in the pill only while the assistant listens, thinks or speaks; its eyes follow the mouse and its face changes with each state; `{"pet": false}` in
   `config/shell/user.json` hides it (that file survives `theme set` and updates)
-- the voice assistant (`winarchy assistant on`) speaks Spanish or English, taken from your Windows regional
-  format or `WINARCHY_LANG=es|en`; it can run PowerShell and look at your screen when you ask. Speech uses
+- the voice assistant (`winarchy assistant on`) speaks Spanish or English, taken from your Windows display
+  language or `WINARCHY_LANG=es|en`; it can run PowerShell and look at your screen when you ask. Speech uses
   Microsoft's Edge neural voices (the text is sent to Microsoft) with a local Piper voice as fallback;
   `WINARCHY_TTS=piper` keeps it fully local and `WINARCHY_EDGE_VOICE` picks another voice. The speech models load
   while you hold the key and are released after 10 idle minutes, so an idle assistant holds no VRAM
