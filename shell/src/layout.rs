@@ -201,7 +201,7 @@ pub fn panel_height(scale: f32, shape: PanelShape) -> i32 {
 
 // Radio de las esquinas de abajo; nunca mayor que la mitad de la altura.
 pub fn corner(scale: f32, height: i32) -> i32 {
-    crate::tune::corner(px(CORNER_DIP, scale), height).min(height / 2)
+    px(crate::tune::radius(CORNER_DIP), scale).min(height / 2)
 }
 
 // Suavizado de entrada/salida (smoothstep) para el fade del contenido.

@@ -799,7 +799,7 @@ unsafe fn spring_step(strip: HWND) {
         s.anim_last = Some(now);
         let w = spring(&mut s.cur_w, &mut s.vel, s.target_w, dt);
         let h = spring(&mut s.cur_h, &mut s.vel_h, s.target_h, dt);
-        s.fade = (s.fade + dt / FADE_SECS).min(1.0);
+        s.fade = (s.fade + dt * tune::speed() / FADE_SECS).min(1.0);
         if let (Some(c), Some(t)) = (s.osd_p.as_mut(), s.target_p) {
             *c = dock::approach(*c, t, dt * 1000.0, 90.0);
         }
@@ -1704,7 +1704,7 @@ fn main() {
         // SetTimer de 8 ms rinde ~15 ms con la resolución por defecto: 1 ms hace real la animación.
         windows::Win32::Media::timeBeginPeriod(1);
         let theme = Theme::load(&theme_path).unwrap_or_default();
-    tune::apply(&theme);
+        tune::apply(&theme);
 
         let arrow = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
         let strip_class = WNDCLASSW { lpfnWndProc: Some(strip_proc), hInstance: inst.into(), hCursor: arrow, lpszClassName: w!("WinarchyShellStrip"), ..Default::default() };

@@ -17,7 +17,7 @@ fn scaled(value: i32, percent: u32) -> i32 {
 
 // pastillas y círculos no cambian de forma: solo se escala un radio menor que la mitad del lado
 fn rounded(radius: i32, side: i32, percent: u32) -> i32 {
-    if radius * 2 >= side { radius } else { scaled(radius, percent).min(side / 2) }
+    if radius >= side / 2 { radius } else { scaled(radius, percent).min(side / 2) }
 }
 
 pub fn apply(theme: &Theme) {
@@ -33,6 +33,11 @@ pub fn space(dip: i32) -> i32 {
 
 pub fn corner(radius: i32, side: i32) -> i32 {
     rounded(radius, side, RADIUS.load(Relaxed))
+}
+
+// para formas que no son pastilla aunque el radio llegue a la mitad (la isla, regiones de ventana)
+pub fn radius(radius: i32) -> i32 {
+    scaled(radius, RADIUS.load(Relaxed))
 }
 
 pub fn speed() -> f32 {
@@ -53,5 +58,7 @@ mod tests {
         assert_eq!((percent(1.0, 90, 130), percent(9.0, 90, 130), percent(-1.0, 90, 130), percent(f32::NAN, 90, 130)), (100, 130, 90, 90));
         assert_eq!(scaled(30, 130), 39);
         assert_eq!((rounded(8, 40, 0), rounded(8, 40, 200), rounded(12, 24, 0), rounded(18, 40, 200)), (0, 16, 12, 20));
+        // lados impares: `side / 2` trunca y sigue siendo pastilla o círculo
+        assert_eq!((rounded(1, 3, 0), rounded(11, 23, 0)), (1, 11));
     }
 }

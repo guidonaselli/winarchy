@@ -153,7 +153,7 @@ pub unsafe fn show(targets: &[isize], focus: isize, cx: i32, tip: (i32, i32, i32
             t.edge = colorref(rgb(&theme.accent));
         }
     });
-    let _ = SetWindowRgn(hwnd, CreateRoundRectRgn(0, 0, w + 1, h + 1, px(8, scale), px(8, scale)), true);
+    let _ = SetWindowRgn(hwnd, CreateRoundRectRgn(0, 0, w + 1, h + 1, px(crate::tune::radius(8), scale), px(crate::tune::radius(8), scale)), true);
     let _ = SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
 

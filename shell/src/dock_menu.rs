@@ -654,7 +654,7 @@ fn step_highlight(m: &mut Menu) -> bool {
     let dt = (now.duration_since(m.tick_at).as_secs_f32() * 1000.0).min(50.0);
     m.tick_at = now;
     let ty = m.hover.map(|r| r as f32).unwrap_or(m.hl_y);
-    m.hl_y += (ty - m.hl_y) * (1.0 - (-dt / 40.0).exp());
+    m.hl_y += (ty - m.hl_y) * (1.0 - (-dt / crate::tune::ms(40.0)).exp());
     if (ty - m.hl_y).abs() < 0.01 {
         m.hl_y = ty;
     }
