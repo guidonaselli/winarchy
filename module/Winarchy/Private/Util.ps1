@@ -25,7 +25,7 @@ function Get-WinarchyActiveBar {
 function Set-WinarchyFileAtomic {
     <# Escribe a un temporal y lo mueve encima: un lector concurrente ve el archivo viejo o el
        nuevo entero, nunca uno truncado. #>
-    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][AllowEmptyString()][string]$Value)
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Value)
     $tmp = "$Path.tmp"
     Set-Content -Path $tmp -Value $Value -Encoding UTF8 -NoNewline
     Move-Item -Path $tmp -Destination $Path -Force

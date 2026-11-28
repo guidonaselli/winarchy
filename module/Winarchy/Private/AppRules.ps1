@@ -440,7 +440,7 @@ function Add-WinarchyUserRule {
     $existing = Import-WinarchyToml -Path $path
     if ($existing -and $existing.ContainsKey($Category)) {
         foreach ($entry in $existing[$Category]) {
-            if ($entry.ContainsKey($Field) -and [string]$entry[$Field] -eq $Value) {
+            if (Test-WinarchyRuleValue -Entry $entry -Field $Field -Value $Value) {
                 Write-WinarchyInfo "Already in rules.toml: [[$Category]] $Field = `"$Value`""
                 return
             }
@@ -461,6 +461,13 @@ function Update-WinarchyAfterUserRules {
     }
 }
 
+function Test-WinarchyRuleValue {
+    param($Entry, [string]$Field, [string]$Value)
+    if (-not $Entry.ContainsKey($Field)) { return $false }
+    # nombres de exe y de apps ASC no distinguen mayúsculas; clases y títulos sí
+    if ($Field -in 'exe', 'asc') { [string]$Entry[$Field] -eq $Value } else { [string]$Entry[$Field] -ceq $Value }
+}
+
 function Remove-WinarchyUserRuleBlock {
     <# Quita de rules.toml los bloques de esa categoría con ese valor y deja el resto byte por byte. #>
     param(
@@ -473,12 +480,10 @@ function Remove-WinarchyUserRuleBlock {
     $content = [string](Get-Content $path -Raw -Encoding UTF8)
     $updated = Remove-WinarchyTomlBlock -Content $content -Name $Category -Where {
         param($entry)
-        if (-not $entry.ContainsKey($Field)) { return $false }
-        # nombres de exe y de apps ASC no distinguen mayúsculas; clases y títulos sí
-        if ($Field -in 'exe', 'asc') { [string]$entry[$Field] -eq $Value } else { [string]$entry[$Field] -ceq $Value }
+        Test-WinarchyRuleValue -Entry $entry -Field $Field -Value $Value
     }
     if ($updated -ceq $content) { return $false }
-    Set-WinarchyFileAtomic -Path $path -Value $updated
+    if ($updated) { Set-WinarchyFileAtomic -Path $path -Value $updated } else { Clear-Content -Path $path }
     $true
 }
 

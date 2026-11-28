@@ -2111,6 +2111,8 @@ Describe 'Window placement choices (rules.toml)' {
         InModuleScope Winarchy {
             Remove-WinarchyUserRule -Category 'floating' -Field 'class' -Value 'dialog'
             (Get-FileHash $script:rules).Hash | Should -Be $script:original
+            Add-WinarchyUserRule -Category 'floating' -Field 'class' -Value 'dialog'
+            @((Import-WinarchyToml -Path $script:rules)['floating'] | ForEach-Object { $_['class'] }) | Should -Be @('Dialog', 'dialog')
         }
     }
 
