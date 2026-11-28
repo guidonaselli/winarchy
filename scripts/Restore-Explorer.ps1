@@ -36,8 +36,13 @@ function Write-Result([bool]$changed) {
 # Windows protege HKCU\...\Policies: tocarlo exige administrador. El hijo elevado edita el registro; informa y arranca Explorer quien llamó.
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin -and -not $Elevated) {
-    $child = try { Start-Process powershell.exe -Verb RunAs -Wait -PassThru -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Elevated', '-CallerSid', $CallerSid }
+    $child = try { Start-Process powershell.exe -Verb RunAs -PassThru -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Elevated', '-CallerSid', $CallerSid }
     catch { Write-Warning "The administrator prompt was declined or failed: $($_.Exception.Message)" }
+    # un paso elevado trabado no puede dejar sin Explorer a quien vino a recuperarlo
+    if ($child) {
+        $null = $child.Handle
+        if (-not $child.WaitForExit(60000)) { $child = $null }
+    }
     # 3 = el hijo no encontró nada que cambiar
     if ($child -and $child.ExitCode -in 0, 3) { Write-Result ($child.ExitCode -eq 0) }
     else { Write-Warning 'The administrator step did not finish: the policy may not have changed. Run this again to check.' }

@@ -267,6 +267,22 @@ public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwPro
     "$($proc.ProcessName).exe"
 }
 
+function Read-WinarchyFlowPlugin {
+    <# plugin.json es de terceros: uno roto o incompleto se saltea en vez de abortar el resto. #>
+    param([Parameter(Mandatory)][string]$Path)
+    try {
+        $plugin = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
+        if ($plugin.PSObject.Properties['ID'] -and $plugin.PSObject.Properties['Name'] -and $plugin.PSObject.Properties['Version']) { $plugin }
+    }
+    catch { }
+}
+
+function Get-WinarchyKomorebiJson {
+    <# $null si komorebi no está o no contesta. #>
+    param([Parameter(Mandatory)][string]$Query)
+    try { Invoke-WinarchyKomorebic $Query | ConvertFrom-Json -ErrorAction SilentlyContinue } catch { }
+}
+
 function Invoke-WinarchyKomorebic {
     <#
       Corre komorebic sin abrir una ventana de consola y devuelve su stdout.
@@ -288,8 +304,14 @@ function Invoke-WinarchyKomorebic {
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
     $process = [System.Diagnostics.Process]::Start($info)
-    $out = $process.StandardOutput.ReadToEnd()
-    $null = $process.StandardError.ReadToEnd()
-    $process.WaitForExit()
-    $out
+    # leer en paralelo: un stderr lleno no puede trabar a komorebic
+    $out = $process.StandardOutput.ReadToEndAsync()
+    $errors = $process.StandardError.ReadToEndAsync()
+    $timeout = if ($script:WinarchyKomorebicTimeoutMs) { $script:WinarchyKomorebicTimeoutMs } else { 15000 }
+    if (-not [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($process.WaitForExitAsync(), $out, $errors), $timeout)) {
+        # solo el cliente: sin el árbol, que incluiría a un komorebi recién lanzado
+        try { $process.Kill() } catch { }
+        throw "komorebic $($Arguments -join ' ') did not answer in $($timeout / 1000) s."
+    }
+    $out.Result
 }

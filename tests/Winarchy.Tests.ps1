@@ -5224,3 +5224,47 @@ $functions
         Get-Content $out -Raw | Should -Be 'closed=0 bounded=1 fast=1 after-error=1'
     }
 }
+
+Describe 'Nothing waits forever or breaks on third-party data' {
+    It 'gives up on a komorebic that does not answer' {
+        $fake = Join-Path $TestDrive 'komorebic.cmd'
+        Set-Content $fake '@ping -n 6 127.0.0.1 >nul'
+        InModuleScope Winarchy -Parameters @{ fake = $fake } {
+            param($fake)
+            Mock Get-Command { [pscustomobject]@{ Source = $fake } } -ParameterFilter { $Name -eq 'komorebic' }
+            $script:WinarchyKomorebicTimeoutMs = 500
+            try {
+                $watch = [Diagnostics.Stopwatch]::StartNew()
+                { Invoke-WinarchyKomorebic state } | Should -Throw '*did not answer*'
+                $watch.ElapsedMilliseconds | Should -BeLessThan 3000
+                Get-WinarchyKomorebiJson state | Should -BeNullOrEmpty
+                Set-Content $fake '@echo {"ok":true}'
+                (Get-WinarchyKomorebiJson state).ok | Should -BeTrue
+            }
+            finally { $script:WinarchyKomorebicTimeoutMs = $null }
+        }
+    }
+
+    It 'skips a broken or incomplete Flow plugin manifest' {
+        $broken = Join-Path $TestDrive 'broken.json'
+        $partial = Join-Path $TestDrive 'partial.json'
+        $good = Join-Path $TestDrive 'good.json'
+        Set-Content $broken '{ nope'
+        Set-Content $partial '{"Name":"x"}'
+        Set-Content $good '{"ID":"1","Name":"x","Version":"2"}'
+        InModuleScope Winarchy -Parameters @{ b = $broken; p = $partial; g = $good } {
+            param($b, $p, $g)
+            Read-WinarchyFlowPlugin $b | Should -BeNullOrEmpty
+            Read-WinarchyFlowPlugin $p | Should -BeNullOrEmpty
+            (Read-WinarchyFlowPlugin $g).ID | Should -Be '1'
+        }
+    }
+
+    It 'has no wait without a time limit in the product' {
+        $found = Get-ChildItem (Join-Path $script:Root 'module'), (Join-Path $script:Root 'scripts') -Recurse -Include *.ps1, *.psm1 |
+            Select-String -Pattern '\.WaitForExit\(\)', '\.Wait\(\)', '\.WaitForConnection\(\)', 'Start-Process\b.*\s-Wait\b', '^[^#]*\bkomorebic (state|global-state)\b.*\|' |
+            ForEach-Object { "$($_.Filename):$($_.LineNumber)" }
+        $found | Should -BeNullOrEmpty
+    }
+}
+

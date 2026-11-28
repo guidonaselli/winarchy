@@ -156,8 +156,9 @@ function Invoke-WinarchyCustomShellChange {
     $command = "try { if ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne '$sid') { throw 'The administrator prompt was answered with a different account; run this from an account that is an administrator. To get Explorer back use scripts\Restore-Explorer.cmd.' }; Import-Module '$quotedManifest' -Force; & (Get-Module Winarchy) { $function | Out-Null } } catch { Set-Content -LiteralPath '$quotedError' -Value `$_.Exception.Message; exit 1 }"
     Write-WinarchyInfo 'Changing this policy needs administrator rights: accept the Windows prompt (UAC).'
     $exe = (Get-Process -Id $PID).Path
-    try { $process = Start-Process $exe -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', $command }
+    try { $process = Start-Process $exe -Verb RunAs -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', $command }
     catch { throw "The administrator prompt was declined or failed: $($_.Exception.Message)" }
+    if (-not $process.WaitForExit(120000)) { throw 'The administrator step did not finish; run this again to check the shell policy.' }
     if ($process.ExitCode -ne 0) {
         $reason = if (Test-Path -LiteralPath $errorFile) { (Get-Content -LiteralPath $errorFile -Raw).Trim() } else { "exit code $($process.ExitCode)" }
         Remove-Item -LiteralPath $errorFile -Force -ErrorAction SilentlyContinue
