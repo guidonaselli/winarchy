@@ -79,6 +79,7 @@ const WM_CMD_START: u32 = WM_APP + 13;
 const WM_CMD_NOTIFICATIONS: u32 = WM_APP + 176;
 const WM_NOTICE: u32 = WM_APP + 177;
 const WM_UWPHOST_DEGRADED: u32 = WM_APP + 178;
+const WM_VOLUME: u32 = WM_APP + 46;
 const WM_CMD_SWITCHER_SHOW: u32 = WM_APP + 100;
 const WM_CMD_SWITCHER_HIDE: u32 = WM_APP + 101;
 const WM_CMD_DOCK_PIN: u32 = WM_APP + 43;
@@ -873,6 +874,55 @@ fn segments(label: &str) -> Vec<(String, bool)> {
         .collect()
 }
 
+// Con la isla colapsada: abre, mantiene o retira el aviso de volumen. None si no hay aviso.
+fn volume_osd(now: std::time::Instant) -> Option<bool> {
+    let vol = system::snapshot().volume;
+    with(|s| {
+        let changed = s.last_vol.is_some() && vol.is_some() && vol != s.last_vol;
+        s.last_vol = vol;
+        if let (true, Some((v, muted))) = (changed, vol) {
+            s.osd_until = Some(now + std::time::Duration::from_secs(2));
+            *pipe::ISLAND.lock().unwrap() = Some(pipe::Island { title: if muted { tr(K::MuteOsd).into() } else { tr(K::Vol).into() }, detail: format!("{v}%"), progress: Some(v as f64 / 100.0) });
+            return Some(true);
+        }
+        match s.osd_until {
+            Some(t) if t > now => Some(false),
+            Some(_) => {
+                s.osd_until = None;
+                *pipe::ISLAND.lock().unwrap() = None;
+                Some(true)
+            }
+            None => None,
+        }
+    })
+}
+
+fn volume_meter((level, muted): (u32, bool)) -> (Meter, u32, String) {
+    (Meter::Vol, if muted { 0 } else { level }, if muted { tr(K::MuteValue).into() } else { format!("{level}%") })
+}
+
+fn replace_volume_meter(meters: &mut [(Meter, u32, String)], volume: Option<(u32, bool)>) -> bool {
+    let (Some(volume), Some(meter)) = (volume, meters.iter_mut().find(|m| matches!(m.0, Meter::Vol))) else { return false };
+    *meter = volume_meter(volume);
+    true
+}
+
+// sin las lecturas lentas de expand_step: el reloj de 1 s sigue siendo su único dueño
+fn volume_changed() -> bool {
+    let vol = system::snapshot().volume;
+    let now = std::time::Instant::now();
+    if with(|s| s.last_vol == vol) {
+        return false;
+    }
+    if !with(|s| s.expand_until.is_some_and(|t| t > now)) {
+        return volume_osd(now) == Some(true);
+    }
+    with(|s| {
+        s.last_vol = vol;
+        s.panel.as_mut().is_some_and(|p| replace_volume_meter(&mut p.meters, vol))
+    })
+}
+
 // Mientras la isla está expandida refresca las métricas cada tick; al vencer, la limpia. Devuelve si hay que redibujar.
 // Las llamadas lentas (COM, WinRT) corren fuera del borrow del estado: pueden bombear mensajes y reentrar al wndproc.
 fn expand_step() -> bool {
@@ -885,26 +935,7 @@ fn expand_step() -> bool {
         s.expand_until
     });
     if !until.is_some_and(|t| t > now) {
-        let vol = system::snapshot().volume;
-        let early = with(|s| {
-            let changed = s.last_vol.is_some() && vol.is_some() && vol != s.last_vol;
-            s.last_vol = vol;
-            if let (true, Some((v, muted))) = (changed, vol) {
-                s.osd_until = Some(now + std::time::Duration::from_secs(2));
-                *pipe::ISLAND.lock().unwrap() = Some(pipe::Island { title: if muted { tr(K::MuteOsd).into() } else { tr(K::Vol).into() }, detail: format!("{v}%"), progress: Some(v as f64 / 100.0) });
-                return Some(true);
-            }
-            match s.osd_until {
-                Some(t) if t > now => Some(false),
-                Some(_) => {
-                    s.osd_until = None;
-                    *pipe::ISLAND.lock().unwrap() = None;
-                    Some(true)
-                }
-                None => None,
-            }
-        });
-        if let Some(redraw) = early {
+        if let Some(redraw) = volume_osd(now) {
             return redraw;
         }
     }
@@ -922,9 +953,7 @@ fn expand_step() -> bool {
             meter(Meter::Cpu, cpu);
             meter(Meter::Ram, ram);
             let snap = system::snapshot();
-            if let Some((v, muted)) = snap.volume {
-                meters.push((Meter::Vol, if muted { 0 } else { v }, if muted { tr(K::MuteValue).into() } else { format!("{v}%") }));
-            }
+            meters.extend(snap.volume.map(volume_meter));
             brightness::refresh_if_stale();
             if let Some(b) = brightness::level() {
                 meters.push((Meter::Bri, b, format!("{b}%")));
@@ -947,6 +976,8 @@ fn expand_step() -> bool {
             notes.extend(metrics::flags(&state_dir).into_iter().map(|k| tr(k).to_string()));
             let media = extras::media();
             let weather = extras::WEATHER.lock().unwrap().clone();
+            // el nivel pudo cambiar durante las lecturas lentas
+            replace_volume_meter(&mut meters, system::snapshot().volume);
             with(|s| {
                 s.sampler = sampler;
                 s.panel = Some(Panel { media, weather, meters, notes: notes.join("  ·  "), cal: None });
@@ -1070,6 +1101,14 @@ unsafe extern "system" fn strip_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
         }
         WM_TIMER => {
             tick(h);
+            LRESULT(0)
+        }
+        // el reloj de 1 s atrasaría el aviso de volumen respecto de la tecla
+        WM_VOLUME => {
+            // con un tick en curso no se toca nada: ese tick ya lee el nivel nuevo
+            if !IN_TICK.with(|t| t.get()) && !with(|s| s.hidden) && volume_changed() {
+                render_pill(with(|s| s.pill));
+            }
             LRESULT(0)
         }
         WM_BRIGHTNESS => {
@@ -1752,7 +1791,10 @@ fn main() {
             let _ = PostMessageW(HWND(target as *mut _), WM_WORKSPACES, WPARAM(0), LPARAM(0));
         });
         komorebi::follow_foreground();
-        system::spawn(cluster::notify);
+        system::spawn(move || {
+            cluster::notify();
+            let _ = PostMessageW(HWND(target as *mut _), WM_VOLUME, WPARAM(0), LPARAM(0));
+        });
         tray::load_pins(&state_dir);
         if session_shell {
             if tray_host::spawn(theme.clone(), scale) {
@@ -1808,6 +1850,15 @@ mod tests {
     fn restart_reloads_session_shell_and_exits_normal_shell() {
         assert!(matches!(super::restart_action(true), super::RestartAction::Reload));
         assert!(matches!(super::restart_action(false), super::RestartAction::Exit));
+    }
+
+    #[test]
+    fn a_volume_change_replaces_only_its_meter() {
+        use super::{replace_volume_meter, Meter};
+        let mut meters = vec![(Meter::Cpu, 5, "5%".into()), (Meter::Vol, 10, "10%".into()), (Meter::Bri, 7, "7%".into())];
+        assert!(replace_volume_meter(&mut meters, Some((30, false))));
+        assert_eq!(meters.iter().map(|m| m.1).collect::<Vec<_>>(), [5, 30, 7]);
+        assert!(!replace_volume_meter(&mut meters, None));
     }
 
     #[test]

@@ -5,6 +5,9 @@ use crate::metrics;
 use std::sync::mpsc::{RecvTimeoutError, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
+use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl};
+use windows::Win32::Media::Audio::AUDIO_VOLUME_NOTIFICATION_DATA;
+use windows_core::implement;
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub struct Snapshot {
@@ -27,6 +30,41 @@ pub enum Audio {
     Adjust(i32),
     Set(u32),
     ToggleMute,
+    // el nivel cambió por fuera: solo despierta al hilo para leerlo
+    Refresh,
+}
+
+#[implement(IAudioEndpointVolumeCallback)]
+struct VolumeCallback(Sender<Audio>);
+
+impl IAudioEndpointVolumeCallback_Impl for VolumeCallback_Impl {
+    fn OnNotify(&self, _: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> windows_core::Result<()> {
+        let _ = self.0.send(Audio::Refresh);
+        Ok(())
+    }
+}
+
+// avisos del dispositivo por defecto: sin ellos el nivel se conoce por sondeo y el aviso llega tarde
+struct VolumeWatch {
+    id: String,
+    device: IAudioEndpointVolume,
+    callback: IAudioEndpointVolumeCallback,
+}
+
+impl VolumeWatch {
+    fn new(id: String, device: IAudioEndpointVolume, sender: Sender<Audio>) -> Option<Self> {
+        let callback: IAudioEndpointVolumeCallback = VolumeCallback(sender).into();
+        unsafe { device.RegisterControlChangeNotify(&callback).ok()? };
+        Some(Self { id, device, callback })
+    }
+}
+
+impl Drop for VolumeWatch {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.device.UnregisterControlChangeNotify(&self.callback);
+        }
+    }
 }
 
 static AUDIO: OnceLock<Sender<Audio>> = OnceLock::new();
@@ -37,6 +75,7 @@ fn expected(volume: Option<(u32, bool)>, command: Audio) -> Option<(u32, bool)> 
         Audio::Adjust(delta) => ((level as i32 + delta).clamp(0, 100) as u32, false),
         Audio::Set(percent) => (percent.min(100), false),
         Audio::ToggleMute => (level, !muted),
+        Audio::Refresh => (level, muted),
     })
 }
 
@@ -45,6 +84,8 @@ fn coalesce(commands: impl IntoIterator<Item = Audio>) -> Vec<Audio> {
     let mut merged: Vec<Audio> = Vec::new();
     for command in commands {
         match (merged.last_mut(), command) {
+            // intercalado entre dos Set impediría juntarlos
+            (_, Audio::Refresh) => {}
             (Some(Audio::Set(last)), Audio::Set(percent)) => *last = percent,
             // en sentidos opuestos el tope de 0 o 100 cambiaría el resultado
             (Some(Audio::Adjust(last)), Audio::Adjust(delta)) if last.signum() == delta.signum() => *last += delta,
@@ -92,37 +133,46 @@ fn com_init() {
 // El volumen se lee 4 veces por segundo para que el OSD siga a las teclas; lo demás, una vez por segundo.
 pub fn spawn(on_change: impl Fn() + Send + Copy + 'static) {
     let (sender, commands) = std::sync::mpsc::channel();
-    let _ = AUDIO.set(sender);
+    let _ = AUDIO.set(sender.clone());
     // todo el audio en su propio hilo: un servicio colgado no frena el muestreo, ni al revés
     std::thread::spawn(move || {
         com_init();
         let mut endpoint = None;
-        let mut n = 0u32;
+        let mut watch: Option<VolumeWatch> = None;
+        let mut checked: Option<std::time::Instant> = None;
         loop {
-            let command = commands.recv_timeout(Duration::from_millis(VOLUME_MS));
-            let applied = command.is_ok();
-            match command {
+            let mut applied = false;
+            match commands.recv_timeout(Duration::from_millis(VOLUME_MS)) {
                 Ok(first) => {
                     let batch = coalesce(std::iter::once(first).chain(commands.try_iter()));
-                    endpoint = metrics::endpoint();
+                    applied = !batch.is_empty();
+                    if applied || endpoint.is_none() {
+                        endpoint = metrics::endpoint();
+                    }
                     if let Some(device) = &endpoint {
                         for command in batch {
                             let _ = match command {
                                 Audio::Adjust(delta) => metrics::adjust_volume(device, delta),
                                 Audio::Set(percent) => metrics::set_volume(device, percent),
                                 Audio::ToggleMute => metrics::toggle_mute(device),
+                                Audio::Refresh => None,
                             };
                         }
                     }
                 }
-                Err(RecvTimeoutError::Timeout) => {
-                    // el dispositivo por defecto puede cambiar: se vuelve a pedir una vez por segundo
-                    if n % SLOW_EVERY == 0 {
-                        endpoint = metrics::endpoint();
-                    }
-                    n = n.wrapping_add(1);
-                }
+                Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
+            }
+            // por reloj y no por vueltas: una ráfaga de avisos no puede postergar la revisión
+            if checked.map_or(true, |t| t.elapsed() >= Duration::from_secs(1)) {
+                checked = Some(std::time::Instant::now());
+                let output = metrics::default_output();
+                endpoint = output.as_ref().map(|(_, device)| device.clone());
+                // una suscripción que ya no se puede leer (servicio de audio reiniciado) se rehace
+                let alive = watch.as_ref().is_some_and(|w| metrics::read_volume(&w.device).is_some() && output.as_ref().is_some_and(|(id, _)| *id == w.id));
+                if !alive {
+                    watch = output.and_then(|(id, device)| VolumeWatch::new(id, device, sender.clone()));
+                }
             }
             let volume = endpoint.as_ref().and_then(metrics::read_volume);
             let changed = std::mem::replace(&mut CURRENT.lock().unwrap().volume, volume) != volume;
@@ -180,6 +230,8 @@ mod tests {
         assert_eq!(coalesce([Set(10), Set(20), Set(30)]), [Set(30)]);
         assert_eq!(coalesce([Adjust(2), Adjust(2), ToggleMute, Adjust(-1), Set(5)]), [Adjust(4), ToggleMute, Adjust(-1), Set(5)]);
         assert_eq!(coalesce([Adjust(5), Adjust(-5)]), [Adjust(5), Adjust(-5)]);
+        assert_eq!(coalesce([Set(10), Audio::Refresh, Set(20)]), [Set(20)]);
+        assert_eq!(coalesce([Audio::Refresh]), []);
     }
 
     #[test]
