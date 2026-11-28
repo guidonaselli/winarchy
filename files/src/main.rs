@@ -596,7 +596,7 @@ enum Message {
     OpenFile(PathBuf),
     OpenTarget(PathBuf),
     FollowLink((usize, Place, PathBuf), PathBuf),
-    LinkFailed(String),
+    LinkFailed((usize, Place, PathBuf), String),
     Parent,
     Loaded(u64, PathBuf, Result<Vec<Entry>, String>),
     DirChanged(PathBuf, bool),
@@ -2009,11 +2009,12 @@ impl Component for Explorer {
             Message::OpenFile(path) if shell::is_link(&path) => {
                 let from = (self.active_tab, self.view, self.path.clone());
                 // en segundo plano: un Drive trabado no puede congelar la ventana
-                let _task = context.spawn_background(move |_| match shell::folder_link(&path) {
+                let rejected = Message::LinkFailed(from.clone(), format!("{}: {}", path.display(), tr("Could not run")));
+                let _task = context.spawn_background_with_rejection(move |_| match shell::folder_link(&path) {
                     Ok(Some(folder)) => Message::FollowLink(from, folder),
                     Ok(None) => Message::OpenTarget(path),
-                    Err(error) => Message::LinkFailed(format!("{}: {error}", path.display())),
-                });
+                    Err(error) => Message::LinkFailed(from, format!("{}: {error}", path.display())),
+                }, rejected);
             }
             Message::FollowLink(from, folder) => {
                 // si mientras tanto cambió de pestaña, vista o carpeta, el resultado ya no es para esta
@@ -2021,11 +2022,20 @@ impl Component for Explorer {
                     self.navigate(folder, context);
                 }
             }
-            Message::LinkFailed(error) => {
-                self.status = error;
-                self.has_error = true;
+            Message::LinkFailed(from, error) => {
+                if from == (self.active_tab, self.view, self.path.clone()) {
+                    self.status = error;
+                    self.has_error = true;
+                }
             }
-            Message::OpenFile(path) | Message::OpenTarget(path) => {
+            // llega tarde: abrir bien no puede borrar el estado de lo que se está viendo ahora
+            Message::OpenTarget(path) => {
+                if let Err(error) = shell::open(&path) {
+                    self.status = format!("{}: {error}", path.display());
+                    self.has_error = true;
+                }
+            }
+            Message::OpenFile(path) => {
                 if let Err(error) = shell::open(&path) {
                     self.status = format!("{}: {error}", path.display());
                     self.has_error = true;

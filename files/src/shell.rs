@@ -398,13 +398,14 @@ pub fn is_link(path: &Path) -> bool {
     path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("lnk"))
 }
 
-// Err: el destino no está; abrirlo por ShellExecute volvería a esperarlo en el hilo de interfaz
+// Err: no se llega al destino; ShellExecute volvería a esperarlo en el hilo de interfaz
 pub fn folder_link(link: &Path) -> Result<Option<PathBuf>, String> {
     let Some(target) = link_target(link) else { return Ok(None) };
     match std::fs::metadata(&target) {
         Ok(metadata) => Ok(metadata.is_dir().then_some(target)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(format!("{}: {error}", target.display())),
-        Err(_) => Ok(None),
+        // sin permiso o sin sesión contesta al instante y Windows puede pedir credenciales
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied || error.raw_os_error() == Some(1326) => Ok(None),
+        Err(error) => Err(format!("{}: {error}", target.display())),
     }
 }
 
