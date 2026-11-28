@@ -594,6 +594,9 @@ enum Message {
     NativeMenuRun,
     OpenFolder(PathBuf),
     OpenFile(PathBuf),
+    OpenTarget((usize, Place, PathBuf), PathBuf),
+    FollowLink((usize, Place, PathBuf), PathBuf),
+    LinkFailed((usize, Place, PathBuf), String),
     Parent,
     Loaded(u64, PathBuf, Result<Vec<Entry>, String>),
     DirChanged(PathBuf, bool),
@@ -2002,13 +2005,39 @@ impl Component for Explorer {
                 }
             }
             Message::OpenFolder(path) => self.navigate(path, context),
-            Message::OpenFile(path) => {
-                if let Err(error) = shell::open(&path) {
-                    self.status = format!("{}: {error}", path.display());
+            // como Explorer, un acceso directo a carpeta navega en esta ventana en vez de lanzar otra
+            Message::OpenFile(path) if shell::is_link(&path) => {
+                let from = (self.active_tab, self.view, self.path.clone());
+                // en segundo plano: un Drive trabado no puede congelar la ventana
+                let origin = from.clone();
+                let rejected = Message::LinkFailed(from.clone(), format!("{}: {}", path.display(), tr("Could not run")));
+                let _task = context.spawn_background_with_rejection(move |_| match shell::folder_link(&path) {
+                    Ok(Some(folder)) => Message::FollowLink(from, folder),
+                    Ok(None) => Message::OpenTarget(origin, path),
+                    Err(error) => Message::LinkFailed(from, format!("{}: {error}", path.display())),
+                }, rejected);
+            }
+            Message::FollowLink(from, folder) => {
+                // si mientras tanto cambió de pestaña, vista o carpeta, el resultado ya no es para esta
+                if from == (self.active_tab, self.view, self.path.clone()) {
+                    self.navigate(folder, context);
+                }
+            }
+            Message::LinkFailed(from, error) => {
+                if from == (self.active_tab, self.view, self.path.clone()) {
+                    self.status = error;
                     self.has_error = true;
-                } else {
-                    self.has_error = false;
-                    self.refresh_status();
+                }
+            }
+            Message::OpenFile(path) => {
+                let opened = shell::open(&path);
+                self.show_open(&path, opened);
+            }
+            // se abre igual aunque llegue tarde, pero sin tocar el estado de otra vista
+            Message::OpenTarget(from, path) => {
+                let opened = shell::open(&path);
+                if from == (self.active_tab, self.view, self.path.clone()) {
+                    self.show_open(&path, opened);
                 }
             }
             Message::Parent => {
@@ -3355,6 +3384,16 @@ impl Explorer {
             None => entry.name.to_lowercase().contains(needle),
         };
         (self.show_hidden || !entry.hidden) && found
+    }
+
+    fn show_open(&mut self, path: &Path, opened: Result<(), String>) {
+        if let Err(error) = opened {
+            self.status = format!("{}: {error}", path.display());
+            self.has_error = true;
+        } else {
+            self.has_error = false;
+            self.refresh_status();
+        }
     }
 
     fn refresh_status(&mut self) {
