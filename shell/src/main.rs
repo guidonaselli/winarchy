@@ -830,6 +830,16 @@ unsafe fn animations_enabled() -> bool {
     on.as_bool()
 }
 
+// Explorer las oculta al arrancar; sin él Windows las dibuja como recortes de título sobre el escritorio
+unsafe fn hide_minimized_stubs() -> windows::core::Result<()> {
+    let size = std::mem::size_of::<MINIMIZEDMETRICS>() as u32;
+    let mut metrics = MINIMIZEDMETRICS { cbSize: size, ..Default::default() };
+    let none = SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0);
+    SystemParametersInfoW(SPI_GETMINIMIZEDMETRICS, size, Some(&mut metrics as *mut _ as *mut _), none)?;
+    metrics.iArrange = MINIMIZEDMETRICS_ARRANGE(metrics.iArrange.0 | ARW_HIDE);
+    SystemParametersInfoW(SPI_SETMINIMIZEDMETRICS, size, Some(&mut metrics as *mut _ as *mut _), none)
+}
+
 unsafe fn fullscreen_busy() -> bool {
     !desktop::is_host_window(GetForegroundWindow()) && matches!(SHQueryUserNotificationState(), Ok(s) if s == QUNS_BUSY || s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE)
 }
@@ -1650,6 +1660,9 @@ fn main() {
         });
         let uwphost = if session_shell { uwphost::helper(&root) } else { None };
         if session_shell {
+            if let Err(error) = hide_minimized_stubs() {
+                boot_log(&root, &format!("minimized windows stay visible: {error}"));
+            }
             desktop::init(&theme.background, &root, com_initialized, uwphost.is_some());
             wpn::start_relay();
             start::init(&root, &theme);
