@@ -4415,7 +4415,7 @@ Describe 'Session process isolation' {
         $failure = [regex]::Match($quit, '(?ms)^        if !result \{.*?^        \}').Value
 
         $quit | Should -Match '(?s)result := RunShellRecoveryBridge\(\).*if !result'
-        $failure | Should -Match '(?s)ShellLifecycleStopping := false\s+SetTimer\(ShellWatch, 5000\)\s+TrayTip\([^\r\n]+\)\s+return'
+        $failure | Should -Match '(?s)ShellLifecycleStopping := false\s+SetTimer\(ShellWatch, 5000\)\s+Notice\([^\r\n]+\)\s+return'
         $failure | Should -Not -Match 'Komorebic|taskkill|ProcessClose|ExitApp'
         $quit.IndexOf($failure) | Should -BeLessThan $quit.IndexOf("Komorebic('stop')")
     }
