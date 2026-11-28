@@ -30,4 +30,7 @@ $config = New-PesterConfiguration
 $config.Run.Path = $PSScriptRoot
 $config.Run.Throw = $true
 $config.Output.Verbosity = 'Normal'
-Invoke-Pester -Configuration $config
+$priorLog = $env:WINARCHY_LOG
+$env:WINARCHY_LOG = Join-Path ([IO.Path]::GetTempPath()) "winarchy-checks-$PID.log"
+try { Invoke-Pester -Configuration $config }
+finally { $env:WINARCHY_LOG = $priorLog }
