@@ -744,6 +744,13 @@ fn open_tray() {
     }
 }
 
+// El menú abre la misma bandeja que el botón; sin Explorer la nativa no existe.
+pub fn open_tray_from_menu() {
+    if dock_count() == 0 { return crate::cluster::open_tray() }
+    CUR.set(0);
+    open_tray();
+}
+
 pub fn show_tray() {
     if dock_count() == 0 { return }
     unsafe {
