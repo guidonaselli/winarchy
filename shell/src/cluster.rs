@@ -11,9 +11,11 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::UI::Controls::*;
 use windows::Win32::Foundation::*;
+use windows::Win32::Globalization::{GetDateFormatEx, DATE_SHORTDATE};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::Foundation::SYSTEMTIME;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -186,11 +188,12 @@ pub fn clock_text(h: u16, m: u16) -> String {
     format!("{h:02}:{m:02}")
 }
 
-pub fn date_text(d: u16, m: u16, y: u16, lang: Lang) -> String {
-    match lang {
-        Lang::Es => format!("{d:02}/{m:02}/{y}"),
-        Lang::En => format!("{m:02}/{d:02}/{y}"),
-    }
+// la fecha sigue el formato regional de Windows, no el idioma de la interfaz; `locale` nulo es el del usuario
+pub fn date_text(d: u16, m: u16, y: u16, locale: PCWSTR) -> String {
+    let date = SYSTEMTIME { wYear: y, wMonth: m, wDay: d, ..Default::default() };
+    let mut text = [0u16; 64];
+    let n = unsafe { GetDateFormatEx(locale, DATE_SHORTDATE, Some(&date), PCWSTR::null(), Some(&mut text), PCWSTR::null()) };
+    String::from_utf16_lossy(&text[..(n.max(1) as usize - 1)])
 }
 
 pub fn volume_label(v: Option<(u32, bool)>) -> String {
@@ -476,7 +479,7 @@ unsafe fn draw_clock(buf: &mut [u32], w: i32, h: i32, r: R, count: usize, now: (
     let top = R { x: r.x, y: r.y + px(1, scale), w: r.w - bell_w, h: half };
     let bottom = R { y: r.y + half, h: half - px(1, scale), ..top };
     draw_label(buf, w, h, top, &clock_text(hh, mm), &theme.font_family, scale, fg, theme.font_size);
-    draw_label(buf, w, h, bottom, &date_text(dd, mo, yy, lang()), &theme.font_family, scale, dim(fg, 0.7), (theme.font_size - 2).max(10));
+    draw_label(buf, w, h, bottom, &date_text(dd, mo, yy, PCWSTR::null()), &theme.font_family, scale, dim(fg, 0.7), (theme.font_size - 2).max(10));
     if badge {
         let d = px(BADGE_DIP, scale);
         let b = R { x: r.x + r.w - d - px(2, scale), y: r.y + (r.h - d) / 2, w: d, h: d };
@@ -496,7 +499,7 @@ fn publish(snap: &Snapshot, shape: &Shape, height: i32) {
         n
     };
     let (hh, mm, dd, mo, yy) = now();
-    let clock = format!("{} {} {}", t(K::DateTime), clock_text(hh, mm), date_text(dd, mo, yy, lang()));
+    let clock = format!("{} {} {}", t(K::DateTime), clock_text(hh, mm), date_text(dd, mo, yy, PCWSTR::null()));
     let clock = match snap.notifications {
         Some(n) if n > 0 => format!("{clock} · {n}"),
         _ => clock,

@@ -32,10 +32,10 @@ fn the_pill_sits_on_the_dock_edge_at_the_right_and_yields_to_a_wide_dock() {
 }
 
 #[test]
-fn clock_and_date_follow_the_language() {
+fn date_follows_the_regional_format() {
     assert_eq!(clock_text(7, 5), "07:05");
-    assert_eq!(date_text(19, 11, 2026, Lang::Es), "19/11/2026");
-    assert_eq!(date_text(19, 11, 2026, Lang::En), "11/19/2026");
+    assert_eq!(date_text(19, 11, 2026, windows::core::w!("es-AR")), "19/11/2026");
+    assert_eq!(date_text(19, 11, 2026, windows::core::w!("en-US")), "11/19/2026");
 }
 
 #[test]

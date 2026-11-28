@@ -260,7 +260,7 @@ fn spanish() -> bool {
         Err(_) => match choice() {
             "es" => true,
             "en" => false,
-            _ => system_language_is_spanish(),
+            _ => std::env::var("WINARCHY_LANG").map_or_else(|_| system_language_is_spanish(), |lang| lang.to_lowercase().starts_with("es")),
         },
     }
 }

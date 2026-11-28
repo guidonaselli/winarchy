@@ -5315,7 +5315,13 @@ Describe 'Get-WinarchyUiLanguage' {
             Mock Get-UICulture { [cultureinfo]'en-US' }
             $prior = $env:WINARCHY_LANG
             $env:WINARCHY_LANG = ''
-            try { Get-WinarchyUiLanguage | Should -Be 'en' }
+            try {
+                Get-WinarchyUiLanguage | Should -Be 'en'
+                Mock Get-UICulture { [cultureinfo]'es-ES' }
+                Get-WinarchyUiLanguage | Should -Be 'es'
+                $env:WINARCHY_LANG = 'en'
+                Get-WinarchyUiLanguage | Should -Be 'en'
+            }
             finally { $env:WINARCHY_LANG = $prior }
         }
     }
