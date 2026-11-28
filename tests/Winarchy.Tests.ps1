@@ -5232,6 +5232,8 @@ Describe 'Nothing waits forever or breaks on third-party data' {
         InModuleScope Winarchy -Parameters @{ fake = $fake } {
             param($fake)
             Mock Get-Command { [pscustomobject]@{ Source = $fake } } -ParameterFilter { $Name -eq 'komorebic' }
+            $default = $script:WinarchyKomorebicTimeoutMs
+            $default | Should -Be 15000
             $script:WinarchyKomorebicTimeoutMs = 500
             try {
                 $watch = [Diagnostics.Stopwatch]::StartNew()
@@ -5241,7 +5243,7 @@ Describe 'Nothing waits forever or breaks on third-party data' {
                 Set-Content $fake '@echo {"ok":true}'
                 (Get-WinarchyKomorebiJson state).ok | Should -BeTrue
             }
-            finally { $script:WinarchyKomorebicTimeoutMs = $null }
+            finally { $script:WinarchyKomorebicTimeoutMs = $default }
         }
     }
 

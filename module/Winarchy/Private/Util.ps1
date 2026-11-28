@@ -283,6 +283,8 @@ function Get-WinarchyKomorebiJson {
     try { Invoke-WinarchyKomorebic $Query | ConvertFrom-Json -ErrorAction SilentlyContinue } catch { }
 }
 
+$script:WinarchyKomorebicTimeoutMs = 15000
+
 function Invoke-WinarchyKomorebic {
     <#
       Corre komorebic sin abrir una ventana de consola y devuelve su stdout.
@@ -307,7 +309,7 @@ function Invoke-WinarchyKomorebic {
     # leer en paralelo: un stderr lleno no puede trabar a komorebic
     $out = $process.StandardOutput.ReadToEndAsync()
     $errors = $process.StandardError.ReadToEndAsync()
-    $timeout = if ($script:WinarchyKomorebicTimeoutMs) { $script:WinarchyKomorebicTimeoutMs } else { 15000 }
+    $timeout = $script:WinarchyKomorebicTimeoutMs
     if (-not [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($process.WaitForExitAsync(), $out, $errors), $timeout)) {
         # solo el cliente: sin el árbol, que incluiría a un komorebi recién lanzado
         try { $process.Kill() } catch { }
