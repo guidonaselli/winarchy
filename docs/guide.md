@@ -40,7 +40,8 @@ winarchy game-mode add <exe>
 
 `game-mode add` writes to `games.user.toml` (yours, gitignored), so `winarchy update --self`
 never collides with it. The shipped catalog stays in `games.toml`. Names with spaces work
-quoted or not: `winarchy game-mode add The iTero Coach.exe`.
+quoted or not: `winarchy game-mode add The iTero Coach.exe`. `game-mode remove` undoes your
+own additions; games that come from the shipped catalog stay registered.
 
 ## Workspace modes
 
@@ -160,6 +161,8 @@ asc = "GOG Galaxy"            # drop that community entry entirely, by app name
 a separate layer, not the same file.
 
 ```powershell
+winarchy window place zen.exe float   # default | float | ignore: your one placement for that app
+winarchy rules remove ignore exe zen.exe   # drop one of your own rules
 winarchy rules explain zen.exe   # which rules match, and which layer won
 winarchy rules collisions        # community rules a higher layer overrode
 winarchy rules sync              # diff the upstream file (--apply to re-vendor it)

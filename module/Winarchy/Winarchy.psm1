@@ -63,7 +63,7 @@ function Show-WinarchyHelp {
     mode save                 Remember the live mode of every workspace (survives reload and restart)
     mode default [mode]       Show or set the mode of workspaces with no saved mode
     game-mode add <exe>       Register a game (no tiling, excluded from Quick Accent)
-    game-mode remove <exe>    Unregister a game
+    game-mode remove <exe>    Unregister a game you added (catalog games stay)
     accent sync [--force]     Re-sync the dynamic theme with the Windows accent
     accent status             Show system accent vs applied accent
     rules add <cat> <field> <value> [strategy]
@@ -73,7 +73,11 @@ function Show-WinarchyHelp {
                                    tray_and_multi_window|slow_application|
                                    transparency_ignore|disable
                               field: exe|class|title (asc for disable)
+    rules remove <cat> <field> <value>
+                              Drop one of your rules from rules.toml and apply it
     rules explain <text>      Which app rule applies to a window, and which layer won
+    window place <exe> <default|float|ignore>
+                              How an app's windows open (your one placement rule for it)
     rules collisions          ASC rules dropped because a higher layer decided otherwise
     rules sync [--apply]      Refresh the vendored community ASC (shows the diff first;
                               never touches your config/komorebi/rules.toml)
@@ -304,8 +308,17 @@ function Invoke-Winarchy {
                     $coll | Format-Table App, Rule, AscSaid, Winner -AutoSize
                 }
                 'sync' { Sync-WinarchyAsc -Apply:($rest -contains '--apply' -or $rest -contains '-apply') }
-                default { throw "Unknown subcommand: rules $sub (add|explain|collisions|sync)" }
+                'remove' {
+                    if ($rest.Count -lt 4) { throw 'Usage: winarchy rules remove <category> <exe|class|title|asc> <value>' }
+                    Remove-WinarchyUserRule -Category $rest[1].ToLower() -Field $rest[2].ToLower() -Value ($rest[3..($rest.Count - 1)] -join ' ')
+                }
+                default { throw "Unknown subcommand: rules $sub (add|remove|explain|collisions|sync)" }
             }
+        }
+        'window' {
+            $usage = 'Usage: winarchy window place <exe> <default|float|ignore>'
+            if ($rest.Count -lt 3 -or $rest[0] -ne 'place' -or $rest[-1] -notin 'default', 'float', 'ignore') { throw $usage }
+            Set-WinarchyWindowPlacement -Exe ($rest[1..($rest.Count - 2)] -join ' ') -Placement $rest[-1].ToLower()
         }
         'wezterm' {
             $sub = if ($rest.Count -ge 1) { $rest[0].ToLower() } else { '' }

@@ -73,7 +73,9 @@ winarchy webapp list               # list webapps
 winarchy screenshot [region|window|full]   # capture via ShareX (default: region)
 winarchy game-mode on|off|status   # manual game mode
 winarchy game-mode add <exe>       # register a game (no tiling; excluded from Quick Accent)
-winarchy game-mode remove <exe>    # unregister a game
+winarchy game-mode remove <exe>    # unregister a game you added (catalog games stay)
+winarchy window place <exe> float  # how its windows open: default|float|ignore
+winarchy rules remove ignore exe <exe>  # drop one of your own rules.toml rules
 winarchy accent sync [--force]     # re-sync the dynamic theme with the Windows accent
 winarchy accent status             # system accent vs applied accent
 winarchy reload                    # reload komorebi, YASB, AHK and Flow
