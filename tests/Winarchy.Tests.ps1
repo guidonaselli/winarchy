@@ -5249,6 +5249,8 @@ Describe 'Nothing waits forever or breaks on third-party data' {
                 { Invoke-WinarchyKomorebic state } | Should -Throw '*did not answer*'
                 $watch.ElapsedMilliseconds | Should -BeLessThan 3000
                 Get-WinarchyKomorebiJson state | Should -BeNullOrEmpty
+                # la respuesta buena va con el plazo real: en CI arrancar cmd puede pasar los 500 ms
+                $script:WinarchyKomorebicTimeoutMs = $default
                 Set-Content $fake '@echo {"ok":true}'
                 (Get-WinarchyKomorebiJson state).ok | Should -BeTrue
             }
