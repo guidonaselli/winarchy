@@ -47,7 +47,7 @@ function Sync-WinarchyPalette {
         $file = "Winarchy $name.lnk"
         $lnk = $shell.CreateShortcut((Join-Path $dir $file))
         $lnk.TargetPath = $pwsh
-        $lnk.Arguments = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$shim`" $($cmd.Args)"
+        $lnk.Arguments = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$shim`" $($cmd.Args) --notify"
         $lnk.Description = "winarchy $($cmd.Args)"
         $lnk.WindowStyle = 7
         $lnk.IconLocation = "$icon,0"

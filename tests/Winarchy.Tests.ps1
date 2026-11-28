@@ -5369,6 +5369,19 @@ Describe 'Winarchy menu offers only what works' {
         $script:Ahk | Should -Match "Winarchy\('accent sync', false\)"
     }
 
+    It 'warns on a fresh import that never went through the dispatcher' {
+        $module = Join-Path $script:Root 'module\Winarchy\Winarchy.psd1'
+        $log = $env:WINARCHY_TEST_LOG
+        $env:WINARCHY_TEST_LOG = Join-Path $TestDrive 'fresh.log'
+        try {
+            $out = pwsh -NoProfile -Command "Set-StrictMode -Version Latest; Import-Module '$module'; & (Get-Module Winarchy) { Write-WinarchyWarn 'fresh' }; 'done'" 2>&1 | Out-String
+            $out | Should -Match 'fresh'
+            $out | Should -Match 'done'
+            $out | Should -Not -Match 'WinarchyNotify'
+        }
+        finally { $env:WINARCHY_TEST_LOG = $log }
+    }
+
     It 'writes warnings and errors to notice.txt only with --notify' {
         InModuleScope Winarchy -Parameters @{ Dir = "$TestDrive" } {
             param($Dir)

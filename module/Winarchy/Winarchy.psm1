@@ -62,7 +62,7 @@ function Show-WinarchyHelp {
     mode [list]               Show each workspace's mode (tiling, scrolling or floating)
     mode save                 Remember the live mode of every workspace (survives reload and restart)
     mode default [mode]       Show or set the mode of workspaces with no saved mode
-    game-mode add <exe>       Register a game (no tiling/hotkeys, excluded from Quick Accent)
+    game-mode add <exe>       Register a game (no tiling, excluded from Quick Accent)
     game-mode remove <exe>    Unregister a game
     accent sync [--force]     Re-sync the dynamic theme with the Windows accent
     accent status             Show system accent vs applied accent

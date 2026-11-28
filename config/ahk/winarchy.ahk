@@ -914,10 +914,19 @@ TrayNotify(wParam, lParam, *) {
         SetupTray()
 }
 
+; doble clic en el ícono: la paleta, en vez de la primera fila del menú
+OnMessage(0x404, TrayDoubleClick)
+
+TrayDoubleClick(wParam, lParam, *) {
+    if lParam = 0x203 {
+        SetTimer(ShowMainMenu, -1)
+        return 1
+    }
+}
+
 SetupTray() {
     A_TrayMenu.Delete()
     FillNativeMenu(A_TrayMenu, WinarchyMenuItemsWithUser())
-    A_TrayMenu.Default := '1&'
 }
 
 FillNativeMenu(m, items) {
