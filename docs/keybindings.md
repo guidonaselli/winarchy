@@ -25,7 +25,7 @@
 |---|---|
 | `SUPER+Alt+R` | Run dialog (Win+R is retile; works without Explorer) |
 | `SUPER+Alt+Space` | Winarchy menu (System tray/Appearance/Reload/Game mode/Doctor/Update/System/Quit) — same content as right-clicking the tray icon, or the rightmost button on the YASB bar |
-| `SUPER+Esc` | System / power submenu directly (Screensaver/Lock/Sleep/Hibernate/Switch user/Sign out/Restart/Shut down/Project) |
+| `SUPER+Esc` | System / power submenu directly (Lock/Screensaver/Sleep/Hibernate/Switch user/Sign out/Restart/Shut down/Project; Screensaver and Hibernate only when the machine has them) |
 
 Typing `app ` in Flow Launcher scopes it to the `Program` plugin
 (action keyword `app`), and `SUPER+S` opens it pre-scoped to the `Explorer` plugin's
@@ -216,7 +216,7 @@ the `SUPER+K` overlay under "User", or under your own `; --- Section ---` header
 ## Reserved by Windows (not overridden)
 - `Win+L` — lock (not interceptable; design decision).
 - `Win+V` is overridden by universal paste; the native clipboard history moved to `SUPER+Ctrl+V`.
-- Game mode does not suspend hotkeys.
+- Game Bar keeps `Win+G`; game mode does not suspend hotkeys.
 
 ## Elevated windows (known limit)
 AHK runs un-elevated, and Windows (UIPI) does not let it see keys while an elevated

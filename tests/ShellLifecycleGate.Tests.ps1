@@ -481,6 +481,10 @@ RunShellRecoveryBridge() {
     Report('bridge:' ShellLifecycleStopping ':' ShellWatchBusy)
     return false
 }
+Notice(text) {
+    RecordTrayTip(text, 'Winarchy')
+}
+WinarchyText(text) => text
 RecordTrayTip(text, title) {
     Report('notice:' title ':' text)
 }
@@ -549,6 +553,10 @@ ShellLifecycleStopping := false
 ShellRecoveryAttempted := false
 WLog(text) {
 }
+Notice(text) {
+    RecordTrayTip(text, 'Winarchy')
+}
+WinarchyText(text) => text
 RecordTrayTip(text, title) {
     Report('notice:' title ':' text)
 }
@@ -642,6 +650,10 @@ try {
 }
 WLog(text) {
 }
+Notice(text) {
+    RecordTrayTip(text, 'Winarchy')
+}
+WinarchyText(text) => text
 RecordTrayTip(text, title) {
     Report('notice:' title ':' text)
 }

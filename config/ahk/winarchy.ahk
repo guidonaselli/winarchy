@@ -947,6 +947,7 @@ Notice(text) {
         TrayTip(text, 'Winarchy')
 }
 
+; shortcut: quita la isla que haya, aunque otra haya reemplazado al aviso; con un dismiss por título en el pipe se resuelve
 DismissNotice() {
     ShellIsland('island.dismiss')
 }
@@ -957,7 +958,8 @@ MenuWatch() {
         try {
             text := Trim(FileRead(NoticeFile, 'UTF-8'), ' `t`r`n')
             FileDelete(NoticeFile)
-            Notice(text)
+            if text != ''
+                Notice(text)
         }
     }
     ; Win+A y Win+N nativos: lo que manda AHK no dispara los hotkeys propios (#a es Ctrl+A) y abre y cierra el panel como la taskbar.
@@ -1105,7 +1107,7 @@ QuitStack() {
         if !result {
             ShellLifecycleStopping := false
             SetTimer(ShellWatch, 5000)
-            TrayTip('Explorer recovery did not finish; Winarchy services are still running.', 'Winarchy')
+            Notice(WinarchyText('Explorer recovery did not finish; Winarchy services are still running.'))
             return
         }
     }
@@ -1427,7 +1429,7 @@ ShellWatch() {
         SetTimer(ShellWatch, 5000)
         if !result {
             SetTimer(RetryShellRecovery, -300000)
-            TrayTip('Automatic Explorer recovery did not finish; retrying in 5 minutes.', 'Winarchy')
+            Notice(WinarchyText('Automatic Explorer recovery did not finish; retrying in 5 minutes.'))
         }
     }
 }
@@ -1563,9 +1565,9 @@ HealMonitors() {
     }
     code := RunWait('pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "' WinarchyPs1 '" heal-monitors', , 'Hide')
     if (code = 3)
-        TrayTip('komorebi lost track of a monitor and was restarted; windows were regrouped.', 'Winarchy')
+        Notice(WinarchyText('komorebi lost track of a monitor and was restarted; windows were regrouped.'))
     else if (code != 0)
-        TrayTip('komorebi lost track of a monitor and could not be restarted. Run: winarchy doctor', 'Winarchy')
+        Notice(WinarchyText('komorebi lost track of a monitor and could not be restarted. Run: winarchy doctor'))
 }
 
 ; --- Menu items (palette menu and tray share them) ---------------------------------
@@ -1576,7 +1578,7 @@ WinarchyText(text) {
         'Capture', 'Capturas', 'Tiling', 'Mosaico', 'Bar', 'Barra', 'Coding agent', 'Agente de código',
         'Keybindings', 'Atajos de teclado', 'Reload stack', 'Recargar entorno', 'Game mode', 'Modo de juego',
         'Stay awake', 'Mantener activo', 'On', 'Activado', 'Off', 'Desactivado', 'Doctor', 'Diagnóstico',
-        'Update', 'Actualizar', 'Files if installed, else Explorer', 'Files si está instalado; si no, el Explorador', 'move window', 'Mover ventana', 'next theme', 'Siguiente tema', 'open or focus dock app N', 'Abrir o enfocar la app N del dock', 'Run dialog (Win+R is retile)', 'Ejecutar (Win+R es reaplicar mosaico)', 'available', 'disponible', 'ShareX is not installed', 'ShareX no está instalado', 'Obsidian is not installed', 'Obsidian no está instalado', 'System', 'Sistema', 'Quit Winarchy', 'Cerrar Winarchy',
+        'Update', 'Actualizar', 'Explorer recovery did not finish; Winarchy services are still running.', 'La vuelta a Explorer no terminó; los servicios de Winarchy siguen activos.', 'Automatic Explorer recovery did not finish; retrying in 5 minutes.', 'La vuelta automática a Explorer no terminó; reintento en 5 minutos.', 'komorebi lost track of a monitor and was restarted; windows were regrouped.', 'komorebi perdió un monitor y se reinició; las ventanas se reagruparon.', 'komorebi lost track of a monitor and could not be restarted. Run: winarchy doctor', 'komorebi perdió un monitor y no se pudo reiniciar. Ejecutá: winarchy doctor', 'Files if installed, else Explorer', 'Files si está instalado; si no, el Explorador', 'move window', 'Mover ventana', 'next theme', 'Siguiente tema', 'open or focus dock app N', 'Abrir o enfocar la app N del dock', 'Run dialog (Win+R is retile)', 'Ejecutar (Win+R es reaplicar mosaico)', 'available', 'disponible', 'ShareX is not installed', 'ShareX no está instalado', 'Obsidian is not installed', 'Obsidian no está instalado', 'System', 'Sistema', 'Quit Winarchy', 'Cerrar Winarchy',
         'Next theme', 'Siguiente tema', 'Theme gallery', 'Galería de temas', 'Wallpaper gallery', 'Galería de fondos', 'Next background', 'Siguiente fondo',
         'Layout', 'Distribución', 'Manage this window', 'Administrar esta ventana',
         'Unmanage this window', 'Dejar de administrar esta ventana', 'Stop tiling this workspace', 'Desactivar mosaico en este escritorio',

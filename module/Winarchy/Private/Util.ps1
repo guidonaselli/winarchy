@@ -117,6 +117,8 @@ function Write-WinarchyOk   { param([string]$Message) Write-Host "  [OK] $Messag
 function Write-WinarchyWarn { param([string]$Message) Write-Host "  [!!] $Message" -ForegroundColor Yellow; Write-WinarchyLog "WARN $Message"; Send-WinarchyNotice $Message }
 function Write-WinarchyErr  { param([string]$Message) Write-Host "  [XX] $Message" -ForegroundColor Red; Write-WinarchyLog "ERROR $Message"; Send-WinarchyNotice $Message }
 
+$script:WinarchyNotify = $false
+
 function Send-WinarchyNotice {
     param([string]$Message)
     if (-not $script:WinarchyNotify) { return }

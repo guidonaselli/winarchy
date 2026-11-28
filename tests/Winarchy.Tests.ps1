@@ -5378,10 +5378,12 @@ Describe 'Winarchy menu offers only what works' {
             Invoke-Winarchy 'help' 6>$null
             Write-WinarchyWarn 'quiet' 6>$null
             Test-Path $notice | Should -BeFalse
-            Invoke-Winarchy 'help' '--notify' 6>$null
-            Write-WinarchyErr 'theme not found' 6>$null
-            Get-Content $notice -Raw | Should -Be 'theme not found'
-            $script:WinarchyNotify = $false
+            try {
+                Invoke-Winarchy 'help' '--notify' 6>$null
+                Write-WinarchyErr 'theme not found' 6>$null
+                Get-Content $notice -Raw | Should -Be 'theme not found'
+            }
+            finally { $script:WinarchyNotify = $false }
         }
     }
 
