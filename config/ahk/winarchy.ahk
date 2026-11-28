@@ -155,31 +155,35 @@ AltTabStep(dir, cancel := false) {
     }
     if idx < 0 {
         AltTabOpened := true   ; antes de armar la lista: un Esc o una flecha temprana no se escapa a la app
-        list := []
-        AltTabRemember()
-        active := DllCall('user32\GetAncestor', 'ptr', WinExist('A'), 'uint', 3, 'ptr')
-        managed := KomorebiWindows()
-        prev := A_DetectHiddenWindows
-        DetectHiddenWindows(true)
-        away := []
-        for hwnd in WinGetList() {
-            visible := DllCall('user32\IsWindowVisible', 'ptr', hwnd)
-            ; las ocultas solo cuentan si son de otro workspace de komorebi
-            if hwnd = active || ((visible || managed.Has(hwnd)) && AltTabCandidate(hwnd) && !DllCall('user32\GetWindow', 'ptr', hwnd, 'uint', 4, 'ptr'))
-                (visible ? list : away).Push(hwnd)
+        try {
+            list := []
+            AltTabRemember()
+            active := DllCall('user32\GetAncestor', 'ptr', WinExist('A'), 'uint', 3, 'ptr')
+            managed := KomorebiWindows()
+            prev := A_DetectHiddenWindows
+            DetectHiddenWindows(true)
+            away := []
+            for hwnd in WinGetList() {
+                visible := DllCall('user32\IsWindowVisible', 'ptr', hwnd)
+                ; las ocultas solo cuentan si son de otro workspace de komorebi
+                if hwnd = active || ((visible || managed.Has(hwnd)) && AltTabCandidate(hwnd) && !DllCall('user32\GetWindow', 'ptr', hwnd, 'uint', 4, 'ptr'))
+                    (visible ? list : away).Push(hwnd)
+            }
+            DetectHiddenWindows(prev)
+            list.Push(away*)
+            list := AltTabOrder(list, AltTabHistory())
+            if list.Length > 64   ; tope que acepta la shell
+                list.Length := 64
+            ; sin ventana activa en la lista, el primer Tab no saltea la primera
+            current := list.Length && list[1] = active
+            if list.Length < (current ? 2 : 1) {
+                return
+            }
+            idx := current || dir < 0 ? 0 : -1
+        } finally {
+            if idx < 0   ; un error o una lista corta no dejan flechas y Esc capturados
+                AltTabOpened := false
         }
-        DetectHiddenWindows(prev)
-        list.Push(away*)
-        list := AltTabOrder(list, AltTabHistory())
-        if list.Length > 64   ; tope que acepta la shell
-            list.Length := 64
-        ; sin ventana activa en la lista, el primer Tab no saltea la primera
-        current := list.Length && list[1] = active
-        if list.Length < (current ? 2 : 1) {
-            AltTabOpened := false
-            return
-        }
-        idx := current || dir < 0 ? 0 : -1
     }
     idx := Mod(idx + dir + list.Length, list.Length)
     ids := ''
@@ -646,10 +650,10 @@ WLog(text) {
     try FileAppend(FormatTime(, 'yyyy-MM-dd HH:mm:ss') '.' A_MSec ' ahk ' text '`n', path, 'UTF-8-RAW')
 }
 
-; devuelve 1: sin el diálogo de AutoHotkey, que deja trabado el atajo o el timer hasta que alguien lo cierra
+; sin el diálogo de AutoHotkey, que deja trabado el atajo o el timer; -1 deja seguir cuando el error lo permite
 LogAhkError(err, mode) {
     try WLog('ERROR ' (IsObject(err) ? err.Message ' ' err.Extra ' @ ' err.File ':' err.Line : String(err)))
-    return 1
+    return mode = 'Return' ? -1 : 1
 }
 
 ; Dónde quedó el lanzador y dónde estaba el mouse: para diagnosticar una ventana fuera de la vista.

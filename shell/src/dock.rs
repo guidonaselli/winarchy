@@ -2119,7 +2119,8 @@ pub(crate) unsafe fn raise(hwnd: HWND) {
         let fg_thread = if IsHungAppWindow(foreground).as_bool() { 0 } else { GetWindowThreadProcessId(foreground, None) };
         let me = GetCurrentThreadId();
         let attached = fg_thread != 0 && fg_thread != me && AttachThreadInput(me, fg_thread, true).as_bool();
-        let _ = BringWindowToTop(hwnd);
+        // sin esperar a la ventana destino: mientras dura el attach, la app al frente comparte esta cola de entrada
+        let _ = SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
         let _ = SetForegroundWindow(hwnd);
         if attached {
             let _ = AttachThreadInput(me, fg_thread, false);
