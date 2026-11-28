@@ -802,8 +802,16 @@ Describe 'AHK shell watchdog lifecycle contract' {
 Describe 'AHK Start key without Explorer' {
     BeforeAll { $script:StartAhk = Get-Content (Join-Path $PSScriptRoot '..\config\ahk\winarchy.ahk') -Raw }
 
+    It 'a Win plus mouse hotkey never ends up opening Start' {
+        $chords = [regex]::Matches($script:StartAhk, '(?m)^#[!^+]*(?:[LRM]Button|XButton\d|Wheel\w+)::.*$').Value
+        $chords.Count | Should -BeGreaterThan 5
+        $chords | ForEach-Object { $_ | Should -Match '::(MarkWinChord\(\)|WindowDrag\()' }
+        $script:StartAhk | Should -Match '(?s)
+WindowDrag\(move, held := 0\) \{.{0,200}?MarkWinChord\(\)'
+    }
+
     It 'opens the launcher on a lone Win press only while the session shell is active' {
-        $script:StartAhk | Should -Match '(?s)#HotIf SessionShellActive\(\)\s+#d::.*?#n::[^\r\n]*\s+~LWin up::\s*\{\s+if A_PriorKey = ''LWin''\s+OpenStart\(\)'
+        $script:StartAhk | Should -Match '(?s)#HotIf SessionShellActive\(\)\s+#d::.*?#n::[^\r\n]*\s+~LWin up::\s*\{\s+global WinChord\s+if A_PriorKey = ''LWin'' && !WinChord\s+OpenStart\(\)\s+WinChord := false'
     }
 
     It 'routes the dock Start request to the launcher instead of a Win key Explorer would handle' {

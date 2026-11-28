@@ -40,6 +40,19 @@ fn expected(volume: Option<(u32, bool)>, command: Audio) -> Option<(u32, bool)> 
     })
 }
 
+// arrastrar el deslizador encola decenas por segundo: aplicarlos de a uno atrasa el volumen
+fn coalesce(commands: impl IntoIterator<Item = Audio>) -> Vec<Audio> {
+    let mut merged: Vec<Audio> = Vec::new();
+    for command in commands {
+        match (merged.last_mut(), command) {
+            (Some(Audio::Set(last)), Audio::Set(percent)) => *last = percent,
+            (Some(Audio::Adjust(last)), Audio::Adjust(delta)) => *last += delta,
+            _ => merged.push(command),
+        }
+    }
+    merged
+}
+
 // las llamadas de audio son RPC al servicio: se mandan al hilo de muestreo para no frenar la interfaz
 pub fn audio(command: Audio) {
     let mut current = CURRENT.lock().unwrap();
@@ -111,13 +124,18 @@ pub fn spawn(on_change: impl Fn() + Send + 'static) {
                 on_change();
             }
             let deadline = Instant::now() + Duration::from_millis(VOLUME_MS);
-            while let Ok(command) = commands.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                let _ = match command {
-                    Audio::Adjust(delta) => metrics::adjust_volume(delta),
-                    Audio::Set(percent) => metrics::set_volume(percent),
-                    Audio::ToggleMute => metrics::toggle_mute(),
-                };
-                CURRENT.lock().unwrap().volume = metrics::endpoint().as_ref().and_then(metrics::read_volume);
+            while let Ok(first) = commands.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                let device = metrics::endpoint();
+                if let Some(device) = &device {
+                    for command in coalesce(std::iter::once(first).chain(commands.try_iter())) {
+                        let _ = match command {
+                            Audio::Adjust(delta) => metrics::adjust_volume(device, delta),
+                            Audio::Set(percent) => metrics::set_volume(device, percent),
+                            Audio::ToggleMute => metrics::toggle_mute(device),
+                        };
+                    }
+                }
+                CURRENT.lock().unwrap().volume = device.as_ref().and_then(metrics::read_volume);
                 on_change();
             }
         }
@@ -127,6 +145,13 @@ pub fn spawn(on_change: impl Fn() + Send + 'static) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_audio_commands_collapse_without_reordering() {
+        use Audio::{Adjust, Set, ToggleMute};
+        assert_eq!(coalesce([Set(10), Set(20), Set(30)]), [Set(30)]);
+        assert_eq!(coalesce([Adjust(2), Adjust(2), ToggleMute, Adjust(-1), Set(5)]), [Adjust(4), ToggleMute, Adjust(-1), Set(5)]);
+    }
 
     #[test]
     fn an_audio_command_shows_its_result_before_the_service_answers() {

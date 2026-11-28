@@ -104,6 +104,13 @@ ReconcileModifiers() {
 ; false = Win sola es solo modificador (no abre nada)
 WinAloneOpensStart := true
 
+; Win apretada se autorrepite después de un clic o la rueda: A_PriorKey no alcanza para saber que hubo combinación
+WinChord := false
+MarkWinChord() {
+    global WinChord := GetKeyState('LWin', 'P')
+    Send('{Blind}{vkE8}')
+}
+
 #HotIf !WinAloneOpensStart
 ~LWin::Send('{Blind}{vkE8}')    ; traga el key-up de Win sola sin afectar combos
 #HotIf
@@ -123,8 +130,10 @@ Volume_Down::StepVolume('-2')
 Volume_Mute::SoundSetMute(-1)
 #n::ShellIsland('notifications.recent')   ; sin Explorer nadie atiende Win+N: se repiten las últimas notificaciones
 ~LWin up:: {
-    if A_PriorKey = 'LWin'
+    global WinChord
+    if A_PriorKey = 'LWin' && !WinChord
         OpenStart()
+    WinChord := false
 }
 ; Al apretar Win se suelta el confinamiento del mouse que fija un juego, para pasar el cursor a otro monitor antes de que el launcher tome el foco.
 ~LWin::DllCall('ClipCursor', 'ptr', 0)
@@ -497,6 +506,7 @@ CloseWindow() {
 WindowDrag(move, held := 0) {
     global DragReleased
     DragReleased := false   ; antes de todo: una suelta temprana tiene que quedar anotada
+    MarkWinChord()
     ; AHK loses the Win key-up while an elevated or anti-cheat window has focus; without this
     ; every click stays swallowed as Super+drag.
     if !GetKeyState('LWin', 'P') && !GetKeyState('RWin', 'P') {
@@ -2453,8 +2463,8 @@ $#v::Send(InTerminal() ? '^+v' : '^v')           ; paste ($: SUPER+Ctrl+V sends 
 #Tab::CycleOccupied(1)                           ; next occupied workspace
 #+Tab::CycleOccupied(-1)                         ; previous occupied workspace
 #^Tab::Komorebic('focus-last-workspace')         ; back to the workspace you came from
-#WheelDown::CycleOccupied(-1, false)             ; scroll down = previous occupied workspace
-#WheelUp::CycleOccupied(1, false)                ; scroll up = next occupied workspace
+#WheelDown::MarkWinChord(), CycleOccupied(-1, false)             ; scroll down = previous occupied workspace
+#WheelUp::MarkWinChord(), CycleOccupied(1, false)                ; scroll up = next occupied workspace
 #^Enter::Komorebic('promote-focus')              ; focus the largest tile
 #+h::Komorebic('flip-layout horizontal')         ; mirror layout left / right
 #+j::Komorebic('flip-layout vertical')           ; mirror layout up / down
@@ -2499,8 +2509,8 @@ $#v::Send(InTerminal() ? '^+v' : '^v')           ; paste ($: SUPER+Ctrl+V sends 
 #!Tab::Komorebic('cycle-stack next')
 #^Left::Komorebic('cycle-stack previous')
 #^Right::Komorebic('cycle-stack next')
-#!WheelUp::Komorebic('cycle-stack previous')
-#!WheelDown::Komorebic('cycle-stack next')
+#!WheelUp::MarkWinChord(), Komorebic('cycle-stack previous')
+#!WheelDown::MarkWinChord(), Komorebic('cycle-stack next')
 #!1::Komorebic('focus-stack-window 0')           ; go to tab N of the stack
 #!2::Komorebic('focus-stack-window 1')
 #!3::Komorebic('focus-stack-window 2')

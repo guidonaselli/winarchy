@@ -171,25 +171,29 @@ pub fn read_volume(vol: &IAudioEndpointVolume) -> Option<(u32, bool)> {
     unsafe { Some(((vol.GetMasterVolumeLevelScalar().ok()? * 100.0).round() as u32, vol.GetMute().ok()?.as_bool())) }
 }
 
-pub fn adjust_volume(delta_percent: i32) -> Option<()> {
-    let vol = endpoint()?;
+unsafe fn unmute(vol: &IAudioEndpointVolume) -> Option<()> {
+    if vol.GetMute().ok()?.as_bool() {
+        vol.SetMute(windows::Win32::Foundation::BOOL::from(false), std::ptr::null()).ok()?;
+    }
+    Some(())
+}
+
+pub fn adjust_volume(vol: &IAudioEndpointVolume, delta_percent: i32) -> Option<()> {
     unsafe {
         let level = (vol.GetMasterVolumeLevelScalar().ok()? + delta_percent as f32 / 100.0).clamp(0.0, 1.0);
-        vol.SetMute(windows::Win32::Foundation::BOOL::from(false), std::ptr::null()).ok()?;
+        unmute(vol)?;
         vol.SetMasterVolumeLevelScalar(level, std::ptr::null()).ok()
     }
 }
 
-pub fn set_volume(percent: u32) -> Option<()> {
-    let vol = endpoint()?;
+pub fn set_volume(vol: &IAudioEndpointVolume, percent: u32) -> Option<()> {
     unsafe {
-        vol.SetMute(windows::Win32::Foundation::BOOL::from(false), std::ptr::null()).ok()?;
+        unmute(vol)?;
         vol.SetMasterVolumeLevelScalar(percent.min(100) as f32 / 100.0, std::ptr::null()).ok()
     }
 }
 
-pub fn toggle_mute() -> Option<()> {
-    let vol = endpoint()?;
+pub fn toggle_mute(vol: &IAudioEndpointVolume) -> Option<()> {
     unsafe {
         let muted = vol.GetMute().ok()?.as_bool();
         vol.SetMute(windows::Win32::Foundation::BOOL::from(!muted), std::ptr::null()).ok()
