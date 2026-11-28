@@ -1568,6 +1568,21 @@ Describe 'Game registration round-trip' {
         }
     }
 
+    It 'removes a user game written without .exe, with comments or single quotes' {
+        InModuleScope Winarchy {
+            $user = Join-Path $TestDrive 'games.user.toml'
+            Remove-Item (Join-Path $TestDrive 'games.toml') -ErrorAction SilentlyContinue
+            Mock Get-WinarchyRoot { Split-Path $user -Parent }
+            Mock Update-WinarchyKomorebiRules { }
+            Mock Update-WinarchyQuickAccentExclusion { }
+            foreach ($entry in "exe = `"foo`"", "# mine`nexe = `"foo.exe`"", "exe = 'Foo.exe'") {
+                Set-Content -Path $user -Value "[[games]]`n$entry`n`n[[games]]`nexe = `"Keep.exe`"`n" -Encoding UTF8 -NoNewline
+                Remove-WinarchyGame -Exe 'foo' | Out-Null
+                @(Get-WinarchyGames) | Should -Be @('Keep.exe') -Because $entry
+            }
+        }
+    }
+
     It 'never rewrites the shipped catalog and says the game comes from it' {
         InModuleScope Winarchy {
             $toml = Join-Path $TestDrive 'games.toml'
@@ -2066,6 +2081,39 @@ Describe 'Window placement choices (rules.toml)' {
         }
     }
 
+    It 'removes every block shape the parser accepts' {
+        InModuleScope Winarchy {
+            foreach ($text in "[[floating]]`r`n`r`nexe = `"foo.exe`"`r`n", "[[ floating ]]`nexe = `"foo.exe`"`n", "  [[floating]] # mine`n  # why`n  exe = 'foo.exe'`n") {
+                Set-Content -Path $script:rules -Value $text -Encoding UTF8 -NoNewline
+                Set-WinarchyWindowPlacement -Exe 'foo.exe' -Placement 'default'
+                (Import-WinarchyToml -Path $script:rules).ContainsKey('floating') | Should -BeFalse -Because $text
+            }
+        }
+    }
+
+    It 'never hands a key of the removed block to the block above' {
+        InModuleScope Winarchy {
+            Set-Content -Path $script:rules -Value "[[ignore]]`nexe = `"Other.exe`"`n`n[[floating]]`nexe = `"foo.exe`"`n`nmatching_strategy = `"Contains`"`n" -Encoding UTF8 -NoNewline
+            Set-WinarchyWindowPlacement -Exe 'foo.exe' -Placement 'default'
+            Get-Content $script:rules -Raw | Should -Be "[[ignore]]`nexe = `"Other.exe`"`n"
+        }
+    }
+
+    It 'can remove the only rule of the file' {
+        InModuleScope Winarchy {
+            Set-Content -Path $script:rules -Value "[[floating]]`nexe = `"foo.exe`"`n" -Encoding UTF8 -NoNewline
+            Set-WinarchyWindowPlacement -Exe 'foo.exe' -Placement 'default'
+            [string](Get-Content $script:rules -Raw) | Should -BeNullOrEmpty
+        }
+    }
+
+    It 'matches class and title with their capitalization' {
+        InModuleScope Winarchy {
+            Remove-WinarchyUserRule -Category 'floating' -Field 'class' -Value 'dialog'
+            (Get-FileHash $script:rules).Hash | Should -Be $script:original
+        }
+    }
+
     It 'rejects an exe name that would break the toml' {
         InModuleScope Winarchy {
             { Set-WinarchyWindowPlacement -Exe 'a"b' -Placement 'float' } | Should -Throw '*Invalid exe name*'
@@ -2100,19 +2148,24 @@ Describe 'Placement index for the menu' {
             $json = @{
                 floating_applications = @(@{ kind = 'Exe'; id = 'Mine.exe'; matching_strategy = 'Equals' })
                 ignore_rules          = @(
-                    @{ kind = 'Exe'; id = 'Flow.Launcher.exe' }
-                    @{ kind = 'Title'; id = 'Control Panel' }
+                    @{ kind = 'Exe'; id = 'Flow.Launcher.exe'; matching_strategy = 'Legacy' }
+                    @{ kind = 'Title'; id = 'Control Panel'; matching_strategy = 'Equals' }
                     @{ kind = 'Exe'; id = 'partial'; matching_strategy = 'Contains' }
+                    @{ kind = 'Exe'; id = 'Both.exe'; matching_strategy = 'Equals' }
+                    @{ kind = 'Exe'; id = 'Community.exe'; matching_strategy = 'Equals' }
                 )
-                manage_rules          = @(, @(@{ kind = 'Exe'; id = 'zen.exe' }, @{ kind = 'Class'; id = 'Moz' }))
+                manage_rules          = @(, @(@{ kind = 'Exe'; id = 'zen.exe'; matching_strategy = 'Equals' }, @{ kind = 'Class'; id = 'Moz'; matching_strategy = 'Equals' }))
             } | ConvertTo-Json -Depth 6
             Set-Content (Join-Path $dir 'komorebi.json') $json -Encoding UTF8
-            Mock Get-WinarchyAscLayer { }
+            Mock Get-WinarchyAscLayer {
+                foreach ($id in 'Both.exe', 'Community.exe') { @{ Category = 'ignore_rules'; Rule = [pscustomobject]@{ kind = 'Exe'; id = $id; matching_strategy = 'Equals' } } }
+            }
+            $null = Add-WinarchyAppRulesToKomorebiJson -Json (@{ ignore_rules = @(@{ kind = 'Exe'; id = 'Both.exe'; matching_strategy = 'Equals' }) } | ConvertTo-Json -Depth 6)
 
             Write-WinarchyPlacementIndex
 
             $lines = @(Get-Content (Join-Path $TestDrive 'state\placement-index.tsv'))
-            ($lines | Sort-Object) | Should -Be @("Flow.Launcher.exe`tignore`twinarchy", "Mine.exe`tfloating`tuser")
+            ($lines | Sort-Object) | Should -Be @("Both.exe`tignore`twinarchy", "Community.exe`tignore`tasc", "Flow.Launcher.exe`tignore`twinarchy", "Mine.exe`tfloating`tuser")
         }
     }
 }

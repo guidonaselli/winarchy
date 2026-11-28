@@ -66,6 +66,37 @@ function ConvertFrom-WinarchyToml {
     $root
 }
 
+function Remove-WinarchyTomlBlock {
+    <# Quita los bloques [[Name]] para los que Where da verdadero y deja el resto byte por byte. #>
+    param(
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Content,
+        [Parameter(Mandatory)][string[]]$Name,
+        [Parameter(Mandatory)][scriptblock]$Where
+    )
+    $lines = [regex]::Split($Content, '(?<=\n)')
+    $out = [System.Collections.Generic.List[string]]::new()
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        if ($lines[$i].Trim() -notmatch '^\[\[\s*([^\]]+?)\s*\]\]\s*(#.*)?$' -or $Matches[1] -notin $Name) {
+            $out.Add($lines[$i])
+            continue
+        }
+        $section = $Matches[1]
+        # el bloque termina en su última clave: los comentarios y líneas en blanco de después son del siguiente
+        $last = $i
+        for ($j = $i + 1; $j -lt $lines.Count -and -not $lines[$j].Trim().StartsWith('['); $j++) {
+            $text = $lines[$j].Trim()
+            if ($text -and -not $text.StartsWith('#')) { $last = $j }
+        }
+        $block = $lines[$i..$last]
+        if (& $Where (ConvertFrom-WinarchyToml -Content (-join $block))[$section][0]) {
+            if ($out.Count -and -not $out[$out.Count - 1].Trim()) { $out.RemoveAt($out.Count - 1) }
+        }
+        else { $out.AddRange([string[]]$block) }
+        $i = $last
+    }
+    -join $out
+}
+
 function Import-WinarchyToml {
     param([Parameter(Mandatory)][string]$Path)
     if (-not (Test-Path $Path)) { throw "TOML file not found: $Path" }

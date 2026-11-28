@@ -78,9 +78,9 @@ function Get-WinarchyGames {
     <# Exes de games.toml + games.user.toml, normalizados con .exe y sin duplicados. Incluye
        [[launchers]]: para komorebi y AHK las dos secciones significan lo mismo (no tilear +
        estado de game-mode), la separación es solo documental. #>
-    $paths = Get-WinarchyGamesPaths
+    param([string[]]$Paths = @((Get-WinarchyGamesPaths).Shipped, (Get-WinarchyGamesPaths).User))
     $list = @(
-        foreach ($path in $paths.Shipped, $paths.User) {
+        foreach ($path in $Paths) {
             if (-not (Test-Path $path)) { continue }
             $data = Import-WinarchyToml -Path $path
             foreach ($section in @('games', 'launchers')) {
@@ -222,16 +222,18 @@ function Remove-WinarchyGame {
     <# Solo toca games.user.toml: editar el catálogo versionado ensucia el árbol y rompe `update --self`. #>
     param([Parameter(Mandatory)][string]$Exe)
     if ($Exe -notlike '*.exe') { $Exe = "$Exe.exe" }
-    $user = (Get-WinarchyGamesPaths).User
-    $pattern = "(?ims)(\r?\n)?^\[\[(?:games|launchers)\]\]\s*\r?\nexe\s*=\s*`"$([regex]::Escape($Exe))`"[ \t]*(?:#[^\r\n]*)?(\r?\n)?"
-    $content = if (Test-Path $user) { Get-Content $user -Raw -Encoding UTF8 } else { '' }
-    $updated = [regex]::Replace([string]$content, $pattern, '')
-    $removed = $updated -ne [string]$content
+    $paths = Get-WinarchyGamesPaths
+    $content = if (Test-Path $paths.User) { [string](Get-Content $paths.User -Raw -Encoding UTF8) } else { '' }
+    $updated = Remove-WinarchyTomlBlock -Content $content -Name 'games', 'launchers' -Where {
+        param($entry)
+        ([string]$entry['exe'] -replace '(?i)\.exe$') -eq ($Exe -replace '(?i)\.exe$')
+    }
+    $removed = $updated -cne $content
     if ($removed) {
-        Set-Content -Path $user -Value $updated -Encoding UTF8 -NoNewline
+        Set-Content -Path $paths.User -Value $updated -Encoding UTF8 -NoNewline
         Update-WinarchyKomorebiRules
     }
-    if (@(Get-WinarchyGames) -contains $Exe) {
+    if (@(Get-WinarchyGames -Paths $paths.Shipped) -contains $Exe) {
         Write-WinarchyWarn "'$Exe' comes from the Winarchy catalog (games.toml), so it stays registered."
         return
     }

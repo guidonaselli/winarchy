@@ -17,6 +17,7 @@
 
 # Categorías de "ubicación": decidir dónde va una ventana es excluyente, así que la capa
 # más alta que opina sobre un identificador reemplaza lo que dijeron las de abajo.
+$script:BaseAppRules = @()
 $script:AscCache = $null
 $script:AscCachePath = $null
 
@@ -247,6 +248,8 @@ function Add-WinarchyAppRulesToKomorebiJson {
     <# Compila ASC + rules.toml dentro del komorebi.json renderizado. #>
     param([Parameter(Mandatory)][string]$Json)
     $config = $Json | ConvertFrom-Json
+    # después de compilar ya no se distingue qué reglas traía Winarchy; el índice de ubicación lo necesita
+    $script:BaseAppRules = @(Get-WinarchyJsonRuleLayer -Config $config)
     $merged = Merge-WinarchyAppRules -Layers (Get-WinarchyAppRuleLayers -Config $config)
     foreach ($category in $merged.Keys) {
         $rules = @($merged[$category])
@@ -468,12 +471,12 @@ function Remove-WinarchyUserRuleBlock {
     $path = Get-WinarchyUserRulesPath
     if (-not (Test-Path $path)) { return $false }
     $content = [string](Get-Content $path -Raw -Encoding UTF8)
-    $block = "(?m)(?:^[ \t]*\r?\n)?^\[\[$([regex]::Escape($Category))\]\][ \t]*(?:#[^\r\n]*)?\r?\n(?:(?:^[ \t]*#[^\n]*\n)*^[ \t]*[\w-]+[ \t]*=[^\n]*(?:\n|\z))+"
-    $updated = [regex]::Replace($content, $block, [System.Text.RegularExpressions.MatchEvaluator] {
-            param($match)
-            $entry = (ConvertFrom-WinarchyToml -Content $match.Value)[$Category][0]
-            if ($entry.ContainsKey($Field) -and [string]$entry[$Field] -eq $Value) { '' } else { $match.Value }
-        })
+    $updated = Remove-WinarchyTomlBlock -Content $content -Name $Category -Where {
+        param($entry)
+        if (-not $entry.ContainsKey($Field)) { return $false }
+        # nombres de exe y de apps ASC no distinguen mayúsculas; clases y títulos sí
+        if ($Field -in 'exe', 'asc') { [string]$entry[$Field] -eq $Value } else { [string]$entry[$Field] -ceq $Value }
+    }
     if ($updated -ceq $content) { return $false }
     Set-WinarchyFileAtomic -Path $path -Value $updated
     $true
@@ -534,8 +537,9 @@ function Write-WinarchyPlacementIndex {
         $userPath = Get-WinarchyUserRulesPath
         $userRules = if (Test-Path $userPath) { Import-WinarchyToml -Path $userPath } else { $null }
         $layers = [ordered]@{
-            user = @(Get-WinarchyUserRuleLayer -UserRules $userRules)
-            asc  = @(Get-WinarchyAscLayer -Disabled (Get-WinarchyDisabledAscApps -UserRules $userRules))
+            user     = @(Get-WinarchyUserRuleLayer -UserRules $userRules)
+            winarchy = $script:BaseAppRules
+            asc      = @(Get-WinarchyAscLayer -Disabled (Get-WinarchyDisabledAscApps -UserRules $userRules))
         }
         $owners = @{}
         foreach ($layer in $layers.Keys) {
