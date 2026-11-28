@@ -21,7 +21,7 @@ if (-not (Stop-WinarchyShell)) { throw 'Explorer could not be restored; rollback
 
 # 1. Parar Winarchy y sacar su autostart
 if (Get-Process -Name komorebi -ErrorAction SilentlyContinue) {
-    try { & (Get-Module Winarchy) { $null = Invoke-WinarchyKomorebic stop } }
+    try { $null = Invoke-WinarchyKomorebic stop }
     catch { Write-Warning $_.Exception.Message }
 }
 Stop-Process -Name yasb -Force -ErrorAction SilentlyContinue

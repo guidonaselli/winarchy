@@ -1913,13 +1913,12 @@ Describe 'App rules (community ASC + user layer)' {
             New-Item -ItemType Directory -Path $dir -Force | Out-Null
             Mock Update-WinarchyKomorebiRules { }
             Mock Test-WinarchyProcess { $true }
-            if (-not (Get-Command komorebic -ErrorAction SilentlyContinue)) { function komorebic { } }
-            Mock komorebic { }
+            Mock Invoke-WinarchyKomorebic { }
 
             Add-WinarchyUserRule -Category 'floating' -Field 'exe' -Value 'PicView.exe'
 
             Should -Invoke Update-WinarchyKomorebiRules -Times 1
-            Should -Invoke komorebic -Times 1 -ParameterFilter { $args[0] -eq 'retile' }
+            Should -Invoke Invoke-WinarchyKomorebic -Times 1 -ParameterFilter { $Arguments[0] -eq 'retile' }
         }
     }
 
@@ -4986,7 +4985,7 @@ Describe 'Custom shell policy maintenance caller order' -Tag 'CustomShellPolicyM
     It 'checks policy before destructive commands in <File>' -TestCases @(
         @{ File = 'install.ps1'; Function = $null; Mutations = @('New-WinarchySnapshot', 'Set-Content', 'winget', 'Initialize-WinarchyBar') }
         @{ File = 'uninstall.ps1'; Function = $null; Mutations = @('Stop-WinarchyShell', 'Stop-WinarchyWindowSlots', 'Stop-Process', 'Unregister-WinarchyAutostart') }
-        @{ File = 'scripts\rollback-to-seelen.ps1'; Function = $null; Mutations = @('Stop-WinarchyShell', 'komorebic', 'Stop-Process', 'Remove-Item', 'Set-ItemProperty', 'Unregister-WinarchyAutostart') }
+        @{ File = 'scripts\rollback-to-seelen.ps1'; Function = $null; Mutations = @('Stop-WinarchyShell', 'Invoke-WinarchyKomorebic', 'Stop-Process', 'Remove-Item', 'Set-ItemProperty', 'Unregister-WinarchyAutostart') }
         @{ File = 'module\Winarchy\Private\SelfUpdate.ps1'; Function = 'Invoke-WinarchySelfUpdate'; Mutations = @('git', 'pwsh') }
         @{ File = 'module\Winarchy\Private\Shell.ps1'; Function = 'Install-WinarchyShellBinary'; Mutations = @('Copy-WinarchyRunningBinary') }
     ) {

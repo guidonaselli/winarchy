@@ -167,7 +167,7 @@ if ($initialTheme) {
 Set-WinarchyTheme -Name $initialTheme
 # la recarga del config deja vivas las ventanas de borde anteriores; solo este comando las destruye
 if (Get-Process komorebi -ErrorAction SilentlyContinue) {
-    try { & (Get-Module Winarchy) { $null = Invoke-WinarchyKomorebic border-implementation windows } }
+    try { $null = Invoke-WinarchyKomorebic border-implementation windows }
     catch { Write-WinarchyWarn $_.Exception.Message }
 }
 
