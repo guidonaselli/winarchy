@@ -119,9 +119,32 @@ public static class WinarchyExplorerShellReadiness {
     [WinarchyExplorerShellReadiness]::IsResponsive([Diagnostics.Process]::GetCurrentProcess().SessionId)
 }
 
+# Explorer no puede registrar su ventana de tareas mientras la tenga una shell colgada
+function Clear-WinarchyShellTaskmanWindow {
+    param([string]$ProcessName = 'winarchy-shell')
+    if (-not ('WinarchyTaskman' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class WinarchyTaskman {
+    [DllImport("user32.dll")] public static extern IntPtr GetTaskmanWindow();
+    [DllImport("user32.dll")] public static extern bool SetTaskmanWindow(IntPtr window);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+}
+'@
+    }
+    $window = [WinarchyTaskman]::GetTaskmanWindow()
+    if ($window -eq [IntPtr]::Zero) { return }
+    $owner = [uint32]0
+    $null = [WinarchyTaskman]::GetWindowThreadProcessId($window, [ref]$owner)
+    if ((Get-Process -Id $owner -ErrorAction Ignore).ProcessName -ne $ProcessName) { return }
+    $null = [WinarchyTaskman]::SetTaskmanWindow([IntPtr]::Zero)
+}
+
 function Start-WinarchyExplorer {
     $explorer = Join-Path $env:WINDIR 'explorer.exe'
     if (-not (Test-Path -LiteralPath $explorer)) { throw 'Windows Explorer executable is missing.' }
+    try { Clear-WinarchyShellTaskmanWindow } catch { Write-WinarchyWarn "The taskman window could not be released: $($_.Exception.Message)" }
     Start-Process -FilePath $explorer -ErrorAction Stop | Out-Null
 }
 
