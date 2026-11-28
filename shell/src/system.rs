@@ -2,7 +2,9 @@
 // las llamadas a COM y a WinRT pueden bloquear y la UI solo lee la última foto.
 use crate::i18n::{t, K};
 use crate::metrics;
-use std::sync::Mutex;
+use std::sync::mpsc::Sender;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub struct Snapshot {
@@ -18,6 +20,34 @@ static CURRENT: Mutex<Snapshot> = Mutex::new(Snapshot { volume: None, online: No
 
 pub fn snapshot() -> Snapshot {
     *CURRENT.lock().unwrap()
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Audio {
+    Adjust(i32),
+    Set(u32),
+    ToggleMute,
+}
+
+static AUDIO: OnceLock<Sender<Audio>> = OnceLock::new();
+
+// lo que va a quedar, para que la interfaz lo pinte sin esperar al servicio de audio
+fn expected(volume: Option<(u32, bool)>, command: Audio) -> Option<(u32, bool)> {
+    volume.map(|(level, muted)| match command {
+        Audio::Adjust(delta) => ((level as i32 + delta).clamp(0, 100) as u32, false),
+        Audio::Set(percent) => (percent.min(100), false),
+        Audio::ToggleMute => (level, !muted),
+    })
+}
+
+// las llamadas de audio son RPC al servicio: se mandan al hilo de muestreo para no frenar la interfaz
+pub fn audio(command: Audio) {
+    let mut current = CURRENT.lock().unwrap();
+    current.volume = expected(current.volume, command);
+    drop(current);
+    if let Some(sender) = AUDIO.get() {
+        let _ = sender.send(command);
+    }
 }
 
 const VOLUME_MS: u64 = 250;
@@ -41,6 +71,8 @@ fn battery_alert(battery: Option<(u8, bool)>, levels: impl FnOnce() -> (u8, u8),
 
 // El volumen se lee 4 veces por segundo para que el OSD siga a las teclas; lo demás, una vez por segundo.
 pub fn spawn(on_change: impl Fn() + Send + 'static) {
+    let (sender, commands) = std::sync::mpsc::channel();
+    let _ = AUDIO.set(sender);
     std::thread::spawn(move || {
         unsafe {
             let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
@@ -78,7 +110,16 @@ pub fn spawn(on_change: impl Fn() + Send + 'static) {
             if changed {
                 on_change();
             }
-            std::thread::sleep(std::time::Duration::from_millis(VOLUME_MS));
+            let deadline = Instant::now() + Duration::from_millis(VOLUME_MS);
+            while let Ok(command) = commands.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                let _ = match command {
+                    Audio::Adjust(delta) => metrics::adjust_volume(delta),
+                    Audio::Set(percent) => metrics::set_volume(percent),
+                    Audio::ToggleMute => metrics::toggle_mute(),
+                };
+                CURRENT.lock().unwrap().volume = metrics::endpoint().as_ref().and_then(metrics::read_volume);
+                on_change();
+            }
         }
     });
 }
@@ -86,6 +127,15 @@ pub fn spawn(on_change: impl Fn() + Send + 'static) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_audio_command_shows_its_result_before_the_service_answers() {
+        assert_eq!(expected(Some((50, true)), Audio::Adjust(2)), Some((52, false)));
+        assert_eq!(expected(Some((1, false)), Audio::Adjust(-5)), Some((0, false)));
+        assert_eq!(expected(Some((10, true)), Audio::Set(130)), Some((100, false)));
+        assert_eq!(expected(Some((10, false)), Audio::ToggleMute), Some((10, true)));
+        assert_eq!(expected(None, Audio::ToggleMute), None);
+    }
 
     #[test]
     fn low_battery_warns_once_per_threshold_and_rearms_on_power() {

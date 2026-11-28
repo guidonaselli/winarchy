@@ -525,12 +525,12 @@ unsafe fn status_panel(h: HWND, x: i32) {
     let status = with(|c| status_part(&c.shape, c.scale, x)).unwrap_or(StatusPart::Volume);
     let (header, on_slide): (Header, Option<fn(f32)>) = match status {
         StatusPart::Volume => {
-            let v = crate::metrics::volume().map_or(0.0, |(p, muted)| if muted { 0.0 } else { p as f32 / 100.0 });
+            let v = system::snapshot().volume.map_or(0.0, |(p, muted)| if muted { 0.0 } else { p as f32 / 100.0 });
             (Header::Slider(t(K::VolumeTitle).to_string(), v), Some(|v| {
-                let _ = crate::metrics::set_volume((v * 100.0).round() as u32);
+                system::audio(system::Audio::Set((v * 100.0).round() as u32));
             }))
         }
-        StatusPart::Network => (Header::Text(if crate::metrics::online().unwrap_or(false) { t(K::Online) } else { t(K::Offline) }.to_string()), None),
+        StatusPart::Network => (Header::Text(if system::snapshot().online.unwrap_or(false) { t(K::Online) } else { t(K::Offline) }.to_string()), None),
         StatusPart::Input => return,
         StatusPart::Battery => (crate::metrics::battery().map_or(Header::None, |(p, charging)| Header::Text(format!("{p}%{}", if charging { format!(" · {}", t(K::Charging)) } else { String::new() }))), None),
     };
@@ -570,9 +570,7 @@ unsafe fn menu_with(h: HWND, entries: &[(K, MenuEntry)], header: crate::menu::He
     }
     match chosen.and_then(|i| i.checked_sub(extra)).and_then(|i| entries.get(i)) {
         Some((_, MenuEntry::Open(target))) => crate::dock_menu::launch(target, ""),
-        Some((_, MenuEntry::Mute)) => {
-            let _ = crate::metrics::toggle_mute();
-        }
+        Some((_, MenuEntry::Mute)) => system::audio(system::Audio::ToggleMute),
         None => {}
     }
 }
@@ -814,9 +812,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         WM_MBUTTONUP => {
             let (x, y) = client(lp);
             match hit_at(x, y) {
-                Some(Part::Status) => {
-                    let _ = crate::metrics::toggle_mute();
-                }
+                Some(Part::Status) => system::audio(system::Audio::ToggleMute),
                 Some(Part::Tray(i)) => send_tray(i, crate::tray::Gesture::Middle),
                 _ => {}
             }
@@ -841,7 +837,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             let _ = ScreenToClient(h, &mut p);
             if hit_at(p.x, p.y) == Some(Part::Status) {
                 let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as i32;
-                let _ = crate::metrics::adjust_volume(wheel_step(delta));
+                system::audio(system::Audio::Adjust(wheel_step(delta)));
             }
             return LRESULT(0);
         }
