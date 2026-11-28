@@ -23,6 +23,9 @@ if (-not (Stop-WinarchyShell)) { throw 'Explorer could not be restored; rollback
 if (Get-Process -Name komorebi -ErrorAction SilentlyContinue) {
     try { $null = Invoke-WinarchyKomorebic stop }
     catch { Write-Warning $_.Exception.Message }
+    $deadline = (Get-Date).AddSeconds(10)
+    while ((Get-Process -Name komorebi -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+    if (Get-Process -Name komorebi -ErrorAction SilentlyContinue) { throw 'komorebi did not stop; run: komorebic stop, then run the rollback again.' }
 }
 Stop-Process -Name yasb -Force -ErrorAction SilentlyContinue
 Get-Process -Name 'AutoHotkey*' -ErrorAction SilentlyContinue |

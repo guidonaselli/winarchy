@@ -276,18 +276,14 @@ function Invoke-WinarchySlotReconcile {
     }
     $restore = Get-WinarchySlotRestore -State $state -Move $moves
     $steps = 0
-    try {
-        foreach ($move in $moves) {
-            foreach ($command in (Get-WinarchySlotCommands -Move $move)) {
-                $null = Invoke-WinarchyKomorebic @command
-                if ($command[0] -eq 'cycle-move') { $steps++ }
-            }
+    foreach ($move in $moves) {
+        foreach ($command in (Get-WinarchySlotCommands -Move $move)) {
+            $null = Invoke-WinarchyKomorebic @command
+            if ($command[0] -eq 'cycle-move') { $steps++ }
         }
     }
-    finally {
-        if ($restore) {
-            foreach ($command in (Get-WinarchyFocusCommands -Location $restore)) { $null = Invoke-WinarchyKomorebic @command }
-        }
+    if ($restore) {
+        foreach ($command in (Get-WinarchyFocusCommands -Location $restore)) { $null = Invoke-WinarchyKomorebic @command }
     }
     if (-not $Quiet) { Write-WinarchyOk "$($moves.Count) window(s) moved to their slot." }
     # Devuelve los eventos de movimiento que este reordenamiento va a generar: el daemon los

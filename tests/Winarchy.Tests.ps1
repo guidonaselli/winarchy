@@ -5207,6 +5207,10 @@ out := 'closed=' AltTabCandidate(0x7FFFFFF0)
 start := A_TickCount
 out .= ' bounded=' (!RunBounded(A_ComSpec ' /c ping -n 20 127.0.0.1 >nul', 1)) ' fast=' (A_TickCount - start < 5000) ' ok=' RunBounded(A_ComSpec ' /c exit 0', 5)
 OnError(LogAhkError)
+AhkStarted := false
+atStartup := Map()['missing']
+out .= ' startup-went-on'
+AhkStarted := true
 SetTimer(() => Throw1(), -10)
 SetTimer(() => ReadMissing(), -20)
 Sleep(500)
@@ -5226,7 +5230,7 @@ $functions
 "@
         $process = Start-Process $exe -ArgumentList '/ErrorStdOut', "`"$script`"" -PassThru
         if (-not $process.WaitForExit(15000)) { $process.Kill(); throw 'AutoHotkey did not finish (a dialog or an unbounded wait)' }
-        Get-Content $out -Raw | Should -Be 'closed=0 bounded=1 fast=1 ok=1 after-error=1'
+        Get-Content $out -Raw | Should -Be 'closed=0 bounded=1 fast=1 ok=1 startup-went-on after-error=1'
     }
 }
 
