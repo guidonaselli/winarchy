@@ -30,6 +30,7 @@ mod pipe;
 mod spirit;
 mod system;
 mod theme;
+mod tune;
 mod tray;
 mod start;
 mod switcher;
@@ -439,7 +440,7 @@ fn tint(base: (u8, u8, u8), over: (u8, u8, u8), amount: f32) -> (u8, u8, u8) {
 
 // Rectángulo redondeado antialiased sobre un fondo plano conocido (`base`).
 fn fill_round(pixels: &mut [u32], stride: i32, rows: i32, r: R, rad: i32, col: (u8, u8, u8), base: (u8, u8, u8)) {
-    let rad = (rad as f32).min(r.w as f32 / 2.0).min(r.h as f32 / 2.0);
+    let rad = (tune::corner(rad, r.w.min(r.h)) as f32).min(r.w as f32 / 2.0).min(r.h as f32 / 2.0);
     for y in r.y.max(0)..(r.y + r.h).min(rows) {
         for x in r.x.max(0)..(r.x + r.w).min(stride) {
             let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
@@ -778,11 +779,11 @@ unsafe fn render_pill(pill: HWND) {
 // Resorte críticamente amortiguado sobre el ancho y el alto de la isla; dt real para no depender de la resolución del timer.
 // Solución exacta: estable para cualquier dt, aunque el hilo se atrase. Devuelve si ya asentó.
 fn spring(cur: &mut f32, vel: &mut f32, target: f32, dt: f32) -> bool {
-    const OMEGA: f32 = 30.0;
-    let (d, e) = (*cur - target, (-OMEGA * dt).exp());
-    let k = *vel + OMEGA * d;
+    let omega = 30.0 * tune::speed();
+    let (d, e) = (*cur - target, (-omega * dt).exp());
+    let k = *vel + omega * d;
     *cur = target + (d + k * dt) * e;
-    *vel = (*vel - OMEGA * k * dt) * e;
+    *vel = (*vel - omega * k * dt) * e;
     if (*cur - target).abs() < 0.5 && vel.abs() < 1.0 {
         *cur = target;
         *vel = 0.0;
@@ -798,7 +799,7 @@ unsafe fn spring_step(strip: HWND) {
         s.anim_last = Some(now);
         let w = spring(&mut s.cur_w, &mut s.vel, s.target_w, dt);
         let h = spring(&mut s.cur_h, &mut s.vel_h, s.target_h, dt);
-        s.fade = (s.fade + dt / FADE_SECS).min(1.0);
+        s.fade = (s.fade + dt * tune::speed() / FADE_SECS).min(1.0);
         if let (Some(c), Some(t)) = (s.osd_p.as_mut(), s.target_p) {
             *c = dock::approach(*c, t, dt * 1000.0, 90.0);
         }
@@ -1030,6 +1031,7 @@ unsafe fn tick_inner() {
         if m != s.theme_mtime {
             s.theme_mtime = m;
             if let Some(t) = Theme::load(&s.theme_path) {
+                tune::apply(&t);
                 let was_dock = s.theme.dock;
                 s.theme = t;
                 return Some((was_dock, s.theme.dock, s.theme.clone(), s.state_dir.clone()));
@@ -1702,6 +1704,7 @@ fn main() {
         // SetTimer de 8 ms rinde ~15 ms con la resolución por defecto: 1 ms hace real la animación.
         windows::Win32::Media::timeBeginPeriod(1);
         let theme = Theme::load(&theme_path).unwrap_or_default();
+        tune::apply(&theme);
 
         let arrow = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
         let strip_class = WNDCLASSW { lpfnWndProc: Some(strip_proc), hInstance: inst.into(), hCursor: arrow, lpszClassName: w!("WinarchyShellStrip"), ..Default::default() };

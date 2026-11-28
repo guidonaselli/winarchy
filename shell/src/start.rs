@@ -54,6 +54,7 @@ struct Menu {
     theme: Theme,
     scale: f32,
     pos: (i32, i32),
+    anchor: R,
     mon: (i32, i32, i32, i32),
     bottom: bool,
     open: bool,
@@ -128,7 +129,7 @@ pub fn init(root: &std::path::Path, theme: &Theme) {
         crate::accessibility::create(hwnd, "Winarchy start", accesskit::Role::Menu);
         HWND_ATOMIC.store(hwnd.0 as isize, Ordering::Relaxed);
         let m = Menu {
-            hwnd, theme: theme.clone(), scale: 1.0, pos: (0, 0), mon: (0, 0, 0, 0), bottom: true, open: false, opened_at: std::time::Instant::now(), vis: 0.0, all: false, search: Default::default(),
+            hwnd, theme: theme.clone(), scale: 1.0, pos: (0, 0), mon: (0, 0, 0, 0), anchor: Default::default(), bottom: true, open: false, opened_at: std::time::Instant::now(), vis: 0.0, all: false, search: Default::default(),
             sel: None, scroll: 0, hover: None, hover_t: 0.0, last: None, anim_on: false, in_menu: false, pins_path: root.join("state").join("start-pins.json"),
         };
         MENU.with(|c| *c.borrow_mut() = Some(m));
@@ -273,10 +274,17 @@ pub fn is_open() -> bool {
 pub fn set_theme(theme: &Theme) {
     if with(|m| {
         m.theme = theme.clone();
+        // la densidad cambia el alto: se vuelve a apoyar sobre el dock
+        m.pos = position(m.anchor, m.mon, m.bottom, m.scale);
         m.open
     }) == Some(true) {
         paint();
     }
+}
+
+fn position(anchor: R, mon: (i32, i32, i32, i32), bottom: bool, scale: f32) -> (i32, i32) {
+    let size = model::layout(scale).size;
+    (mon.0 + (mon.2 - mon.0 - size.0) / 2, crate::tray_flyout::place(anchor, mon, bottom, size, scale).1)
 }
 
 // Abre el menú sobre el dock (centrado en el monitor) o lo cierra si ya estaba abierto.
@@ -288,13 +296,12 @@ pub fn toggle(anchor: R, mon: (i32, i32, i32, i32), bottom: bool, scale: f32, th
     if stale {
         refresh();
     }
-    let l = model::layout(scale);
-    let (_, y) = crate::tray_flyout::place(anchor, mon, bottom, l.size, scale);
-    let x = mon.0 + (mon.2 - mon.0 - l.size.0) / 2;
+    let (x, y) = position(anchor, mon, bottom, scale);
     let Some(h) = with(|m| {
         m.theme = theme.clone();
         m.scale = scale;
         m.mon = mon;
+        m.anchor = anchor;
         m.bottom = bottom;
         m.pos = (x, y);
         m.open = true;

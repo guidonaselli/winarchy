@@ -49,6 +49,7 @@ const ENTRY_MS: f32 = 220.0;
 const FADE_MS: f32 = 160.0;
 
 pub fn approach(cur: f32, target: f32, dt_ms: f32, dur_ms: f32) -> f32 {
+    let dur_ms = crate::tune::ms(dur_ms);
     let s = dt_ms / dur_ms;
     if target > cur {
         (cur + s).min(target)
@@ -1017,7 +1018,7 @@ fn glide_step(d: &mut Dock, dt: f32) -> bool {
     if !d.motion {
         return false;
     }
-    let k = 1.0 - (-dt / GLIDE_TAU_MS).exp();
+    let k = 1.0 - (-dt / crate::tune::ms(GLIDE_TAU_MS)).exp();
     let (tg, bx, bw) = glide_targets(d);
     let mut busy = false;
     let mut go = |cur: &mut f32, to: f32| {
@@ -1455,7 +1456,7 @@ fn signature(d: &Dock) -> u64 {
     for i in &d.items {
         d.glide.get(&i.key).map(|v| v.to_bits()).hash(&mut h);
     }
-    (d.theme.dock_icon, d.theme.dock_radius, d.theme.dock_gap, d.theme.dock_opacity.map(f32::to_bits), d.motion).hash(&mut h);
+    (d.theme.dock_icon, d.theme.dock_radius, d.theme.dock_gap, d.theme.dock_opacity.map(f32::to_bits), d.theme.ui_radius.to_bits(), d.motion).hash(&mut h);
     for i in &d.items {
         (d.hov.get(&i.key).map(|v| v.to_bits()), d.born.get(&i.key).map(|v| v.to_bits())).hash(&mut h);
     }
@@ -1480,6 +1481,7 @@ pub(crate) fn premul(col: (u8, u8, u8), alpha: f32) -> u32 {
 }
 
 pub(crate) fn fill_round_a(buf: &mut [u32], stride: i32, rows: i32, r: R, rad: i32, col: (u8, u8, u8), alpha: f32) {
+    let rad = crate::tune::corner(rad, r.w.min(r.h));
     let rad = (rad as f32).min(r.w as f32 / 2.0).min(r.h as f32 / 2.0);
     for y in r.y.max(0)..(r.y + r.h).min(rows) {
         for x in r.x.max(0)..(r.x + r.w).min(stride) {
@@ -2779,7 +2781,7 @@ unsafe fn tip_tick(h: HWND) {
         let _ = KillTimer(h, T_TIP);
         return;
     };
-    let t = (born.elapsed().as_millis() as f32 / TIP_FADE_MS as f32).min(1.0);
+    let t = (born.elapsed().as_millis() as f32 / crate::tune::ms(TIP_FADE_MS as f32)).min(1.0);
     let bf = BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: (ease(t) * 255.0).round() as u8, AlphaFormat: 1 };
     let _ = UpdateLayeredWindow(tip, None, None, None, None, None, COLORREF(0), Some(&bf), ULW_ALPHA);
     if t >= 1.0 {

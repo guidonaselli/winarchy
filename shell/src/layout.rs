@@ -187,21 +187,21 @@ pub fn bar_width(scale: f32, orb: bool, temp_w: i32, dots: &[(usize, bool)], lab
 
 pub fn panel_height(scale: f32, shape: PanelShape) -> i32 {
     if shape.cal_rows > 0 {
-        let fixed = CAL_HEAD_DIP + 2 + CAL_WEEK_DIP + 2 + SECTION_GAP_DIP + PANEL_TOP_DIP + PANEL_BOTTOM_DIP;
-        let world = if shape.world { px(AGENDA_LINE_DIP + SECTION_GAP_DIP, scale) } else { 0 };
-        let notifs = if shape.notifs > 0 { px((shape.notifs as i32 + 1) * AGENDA_LINE_DIP + SECTION_GAP_DIP, scale) } else { 0 };
+        let fixed = CAL_HEAD_DIP + 2 + CAL_WEEK_DIP + 2 + crate::tune::space(SECTION_GAP_DIP) + PANEL_TOP_DIP + PANEL_BOTTOM_DIP;
+        let world = if shape.world { px(AGENDA_LINE_DIP + crate::tune::space(SECTION_GAP_DIP), scale) } else { 0 };
+        let notifs = if shape.notifs > 0 { px((shape.notifs as i32 + 1) * AGENDA_LINE_DIP + crate::tune::space(SECTION_GAP_DIP), scale) } else { 0 };
         return px(fixed, scale) + shape.cal_rows as i32 * px(CAL_CELL_DIP, scale) + shape.agenda as i32 * px(AGENDA_LINE_DIP, scale) + world + notifs;
     }
-    let gap = px(SECTION_GAP_DIP, scale);
+    let gap = px(crate::tune::space(SECTION_GAP_DIP), scale);
     let media = if shape.media { px(MEDIA_DIP, scale) + gap } else { 0 };
     let weather = if shape.weather { px(WEATHER_DIP, scale) + gap } else { 0 };
-    let meters = if shape.meters > 0 { shape.meters as i32 * px(METER_DIP, scale) + (shape.meters as i32 - 1) * px(METER_GAP_DIP, scale) + gap } else { 0 };
+    let meters = if shape.meters > 0 { shape.meters as i32 * px(METER_DIP, scale) + (shape.meters as i32 - 1) * px(crate::tune::space(METER_GAP_DIP), scale) + gap } else { 0 };
     px(PANEL_TOP_DIP, scale) + media + weather + meters + px(CHIP_H_DIP, scale) + px(PANEL_BOTTOM_DIP, scale)
 }
 
 // Radio de las esquinas de abajo; nunca mayor que la mitad de la altura.
 pub fn corner(scale: f32, height: i32) -> i32 {
-    px(CORNER_DIP, scale).min(height / 2)
+    px(crate::tune::radius(CORNER_DIP), scale).min(height / 2)
 }
 
 // Suavizado de entrada/salida (smoothstep) para el fade del contenido.
@@ -259,7 +259,7 @@ impl Layout {
     }
 
     fn calendar_rects(s: f32, i: &Inputs, shape: PanelShape, bar: i32) -> PanelRects {
-        let (pad, gap) = (px(PAD_DIP, s), px(SECTION_GAP_DIP, s));
+        let (pad, gap) = (px(PAD_DIP, s), px(crate::tune::space(SECTION_GAP_DIP), s));
         let right = i.width - pad;
         let (head, week, cell, line, btn) = (px(CAL_HEAD_DIP, s), px(CAL_WEEK_DIP, s), px(CAL_CELL_DIP, s), px(AGENDA_LINE_DIP, s), px(BTN_DIP, s));
         let col = ((right - pad) / 7).max(0);
@@ -294,7 +294,7 @@ impl Layout {
         if shape.cal_rows > 0 {
             return Self::calendar_rects(s, i, shape, bar);
         }
-        let (pad, gap) = (px(PAD_DIP, s), px(SECTION_GAP_DIP, s));
+        let (pad, gap) = (px(PAD_DIP, s), px(crate::tune::space(SECTION_GAP_DIP), s));
         let right = i.width - pad;
         let mut y = bar + px(PANEL_TOP_DIP, s);
         let mut p = PanelRects::default();
@@ -325,7 +325,7 @@ impl Layout {
             }
             y += wh + gap;
         }
-        let (mh, label_w, g) = (px(METER_DIP, s), px(34, s), px(METER_GAP_DIP, s));
+        let (mh, label_w, g) = (px(METER_DIP, s), px(34, s), px(crate::tune::space(METER_GAP_DIP), s));
         for _ in 0..shape.meters {
             let track_h = px(4, s);
             p.meters.push(Meter {

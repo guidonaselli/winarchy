@@ -271,9 +271,9 @@ pub fn layout(scale: f32) -> Layout {
     let header = R { x: pad, y: search.y + search.h + px(12, scale), w: inner, h: px(HEADER_DIP, scale) };
     let all_button = R { x: header.x + header.w - px(170, scale), y: header.y, w: px(170, scale), h: header.h };
     let top = header.y + header.h;
-    let (cw, ch) = (inner / PIN_COLS as i32, px(CELL_H_DIP, scale));
+    let (cw, ch) = (inner / PIN_COLS as i32, px(crate::tune::space(CELL_H_DIP), scale));
     let cells = (0..PIN_COLS * PIN_ROWS).map(|i| R { x: pad + (i % PIN_COLS) as i32 * cw, y: top + (i / PIN_COLS) as i32 * ch, w: cw, h: ch }).collect();
-    let rh = px(ROW_DIP, scale);
+    let rh = px(crate::tune::space(ROW_DIP), scale);
     let rows = (0..LIST_ROWS).map(|i| R { x: pad, y: top + i as i32 * rh, w: inner, h: rh }).collect();
     let (ph, pt) = (px(PLACE_H_DIP, scale), top + PIN_ROWS as i32 * ch + px(8, scale));
     let pw = inner / PLACE_COLS as i32;

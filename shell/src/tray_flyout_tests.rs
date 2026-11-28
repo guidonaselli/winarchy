@@ -53,6 +53,7 @@ fn render_cache_key_tracks_every_theme_token_used_by_the_flyout() {
     assert_theme_change(|t| t.font_family.push('x'));
     assert_theme_change(|t| t.font_size += 1);
     assert_theme_change(|t| t.dock_radius += 1);
+    assert_theme_change(|t| t.ui_radius += 0.5);
     assert_theme_change(|t| t.opacity = 0.5);
     assert_theme_change(|t| t.dock_opacity = Some(0.5));
 }

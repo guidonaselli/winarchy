@@ -302,7 +302,7 @@ unsafe fn paint(s: &mut Switcher, sel: usize, rebuild: bool) {
             let _ = DwmUpdateThumbnailProperties(handle, &props);
             s.thumbs.push(handle);
         }
-        let _ = SetWindowRgn(s.hwnd, CreateRoundRectRgn(0, 0, w + 1, h + 1, radius, radius), true);
+        let _ = SetWindowRgn(s.hwnd, CreateRoundRectRgn(0, 0, w + 1, h + 1, crate::tune::radius(radius), crate::tune::radius(radius)), true);
         let _ = SetWindowPos(s.hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     } else {
         let _ = SetWindowPos(s.hwnd, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);

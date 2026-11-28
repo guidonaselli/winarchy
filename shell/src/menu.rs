@@ -52,7 +52,7 @@ thread_local! {
 }
 
 fn row_h(scale: f32) -> i32 {
-    px(30, scale)
+    px(crate::tune::space(30), scale)
 }
 
 fn pad(scale: f32) -> i32 {
@@ -183,7 +183,7 @@ fn set_hover(i: Option<usize>) {
 }
 
 fn progress(s: &St) -> f32 {
-    if s.animate { (s.born.elapsed().as_secs_f32() * 1000.0 / OPEN_MS).min(1.0) } else { 1.0 }
+    if s.animate { (s.born.elapsed().as_secs_f32() * 1000.0 / crate::tune::ms(OPEN_MS)).min(1.0) } else { 1.0 }
 }
 
 unsafe fn compose(buf: &mut [u32], w: i32, h: i32, header: &Header, labels: &[String], hover: Option<usize>, theme: &Theme, scale: f32) {
