@@ -15,6 +15,7 @@ EnvSet('NO_COLOR')
 ; --- Rutas (el script vive en <repo>\config\ahk) -----------------------------
 RepoRoot := RegExReplace(A_ScriptDir, "\\config\\ahk$")
 StateDir := RepoRoot "\state"
+AhkStarted := false
 OnError(LogAhkError)
 sessionId := 0
 ShellStatusFile := DllCall('ProcessIdToSessionId', 'uint', DllCall('GetCurrentProcessId'), 'uint*', &sessionId, 'int') ? StateDir "\shell-session-" sessionId : ""
@@ -570,7 +571,12 @@ DragMove(hwnd, x0, y0, held) {
     } finally DllCall('winmm\timeEndPeriod', 'uint', 1)
     if DragIsFree(hwnd)
         return
-    DllCall('user32\SetWindowPos', 'ptr', hwnd, 'ptr', 0, 'int', wx, 'int', wy, 'int', 0, 'int', 0, 'uint', 0x15)
+    DllCall('user32\SetWindowPos', 'ptr', hwnd, 'ptr', 0, 'int', wx, 'int', wy, 'int', 0, 'int', 0, 'uint', 0x4015)
+    back := A_TickCount + 500   ; es asíncrono: sin esperar, la propia ventana sigue bajo el cursor y no hay intercambio
+    loop {
+        Sleep(10)
+        WinGetPos(&cx, &cy, , , hwnd)
+    } until (cx = wx && cy = wy) || A_TickCount > back
     MouseGetPos(&x, &y, &under)                  ; what is visible under the cursor once the window is back
     t := DllCall('user32\GetAncestor', 'ptr', under, 'uint', 2, 'ptr')
     while t && ProcessNameOf(t) = 'komorebi.exe' {   ; focus borders overhang the tile; look through them
@@ -624,7 +630,7 @@ DragResize(hwnd, x0, y0, held) {
     }
     K('resize-delta 50')
     if !committed
-        DllCall('user32\SetWindowPos', 'ptr', hwnd, 'ptr', 0, 'int', wx, 'int', wy, 'int', ww, 'int', wh, 'uint', 0x14)
+        DllCall('user32\SetWindowPos', 'ptr', hwnd, 'ptr', 0, 'int', wx, 'int', wy, 'int', ww, 'int', wh, 'uint', 0x4014)
 }
 
 ; ShareX directo: como Komorebic(), evita el spawn de pwsh + Import-Module completo del
@@ -660,10 +666,10 @@ WLog(text) {
     try FileAppend(FormatTime(, 'yyyy-MM-dd HH:mm:ss') '.' A_MSec ' ahk ' text '`n', path, 'UTF-8-RAW')
 }
 
-; sin el diálogo de AutoHotkey, que deja trabado el atajo o el timer; -1 deja seguir cuando el error lo permite
+; sin diálogo, que deja trabado el atajo o el timer; durante el arranque se sigue, o quedarían sin registrar timers y menús
 LogAhkError(err, mode) {
     try WLog('ERROR ' (IsObject(err) ? err.Message ' ' err.Extra ' @ ' err.File ':' err.Line : String(err)))
-    return mode = 'Return' ? -1 : 1
+    return mode = 'ExitApp' ? 0 : mode = 'Return' && !AhkStarted ? -1 : 1
 }
 
 ; Dónde quedó el lanzador y dónde estaba el mouse: para diagnosticar una ventana fuera de la vista.
@@ -2624,3 +2630,5 @@ OpenFiles() {
     exe := EnvGet('LOCALAPPDATA') '\Programs\winarchy-files\winarchy-files.exe'
     Run(FileExist(exe) ? '"' exe '"' : 'explorer.exe')
 }
+
+AhkStarted := true   ; fin del arranque

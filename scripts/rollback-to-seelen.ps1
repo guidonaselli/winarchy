@@ -20,7 +20,13 @@ Remove-WinarchySessionShellPolicy
 if (-not (Stop-WinarchyShell)) { throw 'Explorer could not be restored; rollback stopped before Winarchy services were removed.' }
 
 # 1. Parar Winarchy y sacar su autostart
-if (Get-Process -Name komorebi -ErrorAction SilentlyContinue) { komorebic stop 2>$null | Out-Null }
+if (Get-Process -Name komorebi -ErrorAction SilentlyContinue) {
+    try { $null = Invoke-WinarchyKomorebic stop }
+    catch { Write-Warning $_.Exception.Message }
+    $deadline = (Get-Date).AddSeconds(10)
+    while ((Get-Process -Name komorebi -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+    if (Get-Process -Name komorebi -ErrorAction SilentlyContinue) { throw 'komorebi did not stop; run: komorebic stop, then run the rollback again.' }
+}
 Stop-Process -Name yasb -Force -ErrorAction SilentlyContinue
 Get-Process -Name 'AutoHotkey*' -ErrorAction SilentlyContinue |
     Where-Object { $_.CommandLine -like '*winarchy.ahk*' } |

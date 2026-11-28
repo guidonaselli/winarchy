@@ -138,8 +138,14 @@ while ((Get-Date) -lt $overallDeadline) {
         # el socket ya bindeado, por eso va tras la ventana de supervivencia.
         $komorebic = Join-Path (Split-Path $exe) 'komorebic.exe'
         if (Test-Path $komorebic) {
+            # el módulo que consulta el estado busca komorebic en PATH, que puede venir viejo
+            $env:PATH = "$(Split-Path $komorebic);$env:PATH"
+            function Invoke-Bounded {
+                $client = Start-Process -FilePath $komorebic -ArgumentList ($args | ForEach-Object { "`"$_`"" }) -WindowStyle Hidden -PassThru
+                if (-not $client.WaitForExit(15000)) { $client.Kill(); throw "komorebic $args did not answer in 15 s." }
+            }
             try {
-                & $komorebic focus-monitor-workspace 0 0 *> $null
+                Invoke-Bounded focus-monitor-workspace 0 0
                 Write-Log 'monitor principal reenfocado a workspace 0.'
             }
             catch { Write-Log "no pude reenfocar workspace 0: $($_.Exception.Message)" }
@@ -154,6 +160,7 @@ while ((Get-Date) -lt $overallDeadline) {
                 $games = @(& $pwsh.Source -NoProfile -Command "Import-Module '$module' -Force; Get-WinarchyGames")
                 # la consulta va por el modulo, que le pone plazo: un komorebi trabado no deja colgado el arranque
                 $stateJson = & $pwsh.Source -NoProfile -Command "Import-Module '$module' -Force; & (Get-Module Winarchy) { Invoke-WinarchyKomorebic state }" | ConvertFrom-Json
+                if (-not $stateJson) { throw 'komorebi state came back empty' }
                 $tiledExes = @(
                     foreach ($m in $stateJson.monitors.elements) {
                         foreach ($ws in $m.workspaces.elements) {
@@ -165,11 +172,11 @@ while ((Get-Date) -lt $overallDeadline) {
                 ) | Sort-Object -Unique
                 $toFree = @($tiledExes | Where-Object { $games -contains $_ })
                 foreach ($gameExe in $toFree) {
-                    & $komorebic eager-focus $gameExe *> $null
-                    & $komorebic unmanage *> $null
+                    Invoke-Bounded eager-focus $gameExe
+                    Invoke-Bounded unmanage
                 }
                 if ($toFree.Count -gt 0) {
-                    & $komorebic retile *> $null
+                    Invoke-Bounded retile
                     Write-Log "desmanageadas $($toFree.Count) ventana(s) de games.toml que ya estaban tileadas ($($toFree -join ', ')) + retile."
                 }
             }

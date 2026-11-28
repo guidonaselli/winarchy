@@ -15,6 +15,14 @@ jobs:
         shell: pwsh
         run: Install-Module Pester -MinimumVersion 5.5.0 -Scope CurrentUser -Force -SkipPublisherCheck
 
+      - name: Install AutoHotkey (sin él los tests de AHK se saltean)
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'ahk.zip'
+          Invoke-WebRequest https://github.com/AutoHotkey/AutoHotkey/releases/download/v2.0.28/AutoHotkey_2.0.28.zip -OutFile $zip -TimeoutSec 120
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'b63be7548792b4ad0dfe424d91cc69376694ed2f758245b7a75a0c77d693b478') { throw 'AutoHotkey zip hash mismatch' }
+          Expand-Archive $zip -DestinationPath "$env:LOCALAPPDATA\Programs\AutoHotkey\v2"
+
       - name: Syntax + tests
         shell: pwsh
         run: .\tests\Invoke-WinarchyChecks.ps1

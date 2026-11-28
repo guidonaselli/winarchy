@@ -1913,13 +1913,12 @@ Describe 'App rules (community ASC + user layer)' {
             New-Item -ItemType Directory -Path $dir -Force | Out-Null
             Mock Update-WinarchyKomorebiRules { }
             Mock Test-WinarchyProcess { $true }
-            if (-not (Get-Command komorebic -ErrorAction SilentlyContinue)) { function komorebic { } }
-            Mock komorebic { }
+            Mock Invoke-WinarchyKomorebic { }
 
             Add-WinarchyUserRule -Category 'floating' -Field 'exe' -Value 'PicView.exe'
 
             Should -Invoke Update-WinarchyKomorebiRules -Times 1
-            Should -Invoke komorebic -Times 1 -ParameterFilter { $args[0] -eq 'retile' }
+            Should -Invoke Invoke-WinarchyKomorebic -Times 1 -ParameterFilter { $Arguments[0] -eq 'retile' }
         }
     }
 
@@ -4986,7 +4985,7 @@ Describe 'Custom shell policy maintenance caller order' -Tag 'CustomShellPolicyM
     It 'checks policy before destructive commands in <File>' -TestCases @(
         @{ File = 'install.ps1'; Function = $null; Mutations = @('New-WinarchySnapshot', 'Set-Content', 'winget', 'Initialize-WinarchyBar') }
         @{ File = 'uninstall.ps1'; Function = $null; Mutations = @('Stop-WinarchyShell', 'Stop-WinarchyWindowSlots', 'Stop-Process', 'Unregister-WinarchyAutostart') }
-        @{ File = 'scripts\rollback-to-seelen.ps1'; Function = $null; Mutations = @('Stop-WinarchyShell', 'komorebic', 'Stop-Process', 'Remove-Item', 'Set-ItemProperty', 'Unregister-WinarchyAutostart') }
+        @{ File = 'scripts\rollback-to-seelen.ps1'; Function = $null; Mutations = @('Stop-WinarchyShell', 'Invoke-WinarchyKomorebic', 'Stop-Process', 'Remove-Item', 'Set-ItemProperty', 'Unregister-WinarchyAutostart') }
         @{ File = 'module\Winarchy\Private\SelfUpdate.ps1'; Function = 'Invoke-WinarchySelfUpdate'; Mutations = @('git', 'pwsh') }
         @{ File = 'module\Winarchy\Private\Shell.ps1'; Function = 'Install-WinarchyShellBinary'; Mutations = @('Copy-WinarchyRunningBinary') }
     ) {
@@ -5057,7 +5056,7 @@ Describe 'Shell stop callers' {
         $script:Uninstall.IndexOf('if (-not $DryRun -and -not (Stop-WinarchyShell))') | Should -BeGreaterThan -1
         $script:Uninstall.IndexOf('if (-not $DryRun -and -not (Stop-WinarchyShell))') | Should -BeLessThan $script:Uninstall.IndexOf("Invoke-Step 'Stop komorebi")
         $script:Rollback.IndexOf('if (-not (Stop-WinarchyShell))') | Should -BeGreaterThan -1
-        $script:Rollback.IndexOf('if (-not (Stop-WinarchyShell))') | Should -BeLessThan $script:Rollback.IndexOf('komorebic stop')
+        $script:Rollback.IndexOf('if (-not (Stop-WinarchyShell))') | Should -BeLessThan $script:Rollback.IndexOf('Invoke-WinarchyKomorebic stop')
         $script:Rollback.IndexOf('if (-not (Stop-WinarchyShell))') | Should -BeLessThan $script:Rollback.IndexOf('Stop-Process -Name yasb')
     }
 
@@ -5208,12 +5207,22 @@ out := 'closed=' AltTabCandidate(0x7FFFFFF0)
 start := A_TickCount
 out .= ' bounded=' (!RunBounded(A_ComSpec ' /c ping -n 20 127.0.0.1 >nul', 1)) ' fast=' (A_TickCount - start < 5000) ' ok=' RunBounded(A_ComSpec ' /c exit 0', 5)
 OnError(LogAhkError)
+AhkStarted := false
+atStartup := Map()['missing']
+out .= ' startup-went-on'
+AhkStarted := true
 SetTimer(() => Throw1(), -10)
+SetTimer(() => ReadMissing(), -20)
 Sleep(500)
 FileAppend(out ' after-error=1', '$out')
 ExitApp
 Throw1() {
     throw Error('boom')
+}
+ReadMissing() {
+    global out
+    value := Map()['missing']
+    out .= ' resumed'
 }
 WLog(text) {
 }
@@ -5221,7 +5230,7 @@ $functions
 "@
         $process = Start-Process $exe -ArgumentList '/ErrorStdOut', "`"$script`"" -PassThru
         if (-not $process.WaitForExit(15000)) { $process.Kill(); throw 'AutoHotkey did not finish (a dialog or an unbounded wait)' }
-        Get-Content $out -Raw | Should -Be 'closed=0 bounded=1 fast=1 ok=1 after-error=1'
+        Get-Content $out -Raw | Should -Be 'closed=0 bounded=1 fast=1 ok=1 startup-went-on after-error=1'
     }
 }
 
@@ -5263,8 +5272,9 @@ Describe 'Nothing waits forever or breaks on third-party data' {
     }
 
     It 'has no wait without a time limit in the product' {
-        $found = Get-ChildItem (Join-Path $script:Root 'module'), (Join-Path $script:Root 'scripts') -Recurse -Include *.ps1, *.psm1 |
-            Select-String -Pattern '\.WaitForExit\(\)', '\.Wait\(\)', '\.WaitForConnection\(\)', 'Start-Process\b.*\s-Wait\b', '^[^#]*\bkomorebic (state|global-state)\b.*\|' |
+        $files = @(Get-ChildItem (Join-Path $script:Root 'module'), (Join-Path $script:Root 'scripts') -Recurse -Include *.ps1, *.psm1) + @(Get-Item (Join-Path $script:Root 'install.ps1'))
+        $found = $files |
+            Select-String -Pattern '\.WaitForExit\(\)', '\.Wait\(\)', '\.WaitForConnection\(\)', 'Start-Process\b.*\s-Wait\b', '^[^#]*\bkomorebic (state|global-state)\b.*\|', '^[^#`]*&\s+\$komorebic\b', '^[^#`]*[{;]\s*komorebic [a-z]' |
             ForEach-Object { "$($_.Filename):$($_.LineNumber)" }
         $found | Should -BeNullOrEmpty
     }

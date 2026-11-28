@@ -301,11 +301,11 @@ function Restore-WinarchyFloatingApps {
     $exes = @(Get-WinarchyTiledFloatingExes -State $state -Config $config)
     if (-not $exes) { return }
     $fg = [Winarchy.Native.Fg]::GetForegroundWindow()
-    foreach ($exe in $exes) {
+    :apps foreach ($exe in $exes) {
         for ($n = 0; $n -lt 8; $n++) {
-            try { $null = Invoke-WinarchyKomorebic eager-focus $exe } catch { return }
+            try { $null = Invoke-WinarchyKomorebic eager-focus $exe } catch { break apps }
             Start-Sleep -Milliseconds 250
-            try { $null = Invoke-WinarchyKomorebic toggle-float } catch { return }
+            try { $null = Invoke-WinarchyKomorebic toggle-float } catch { break apps }
             Start-Sleep -Milliseconds 250
             $state = Get-WinarchyKomorebiJson state
             if (-not $state -or $exe -notin @(Get-WinarchyTiledFloatingExes -State $state -Config $config)) { break }
@@ -449,7 +449,9 @@ function Add-WinarchyUserRule {
     Add-Content -Path $path -Value ($lines -join "`n") -Encoding UTF8
     Write-WinarchyOk "Added [[$Category]] $Field = `"$Value`" to $path"
     Update-WinarchyKomorebiRules
-    if (Test-WinarchyProcess 'komorebi') { komorebic retile 2>$null | Out-Null }
+    if (Test-WinarchyProcess 'komorebi') {
+        try { $null = Invoke-WinarchyKomorebic retile } catch { Write-WinarchyWarn $_.Exception.Message }
+    }
 }
 
 function Sync-WinarchyAsc {
