@@ -36,8 +36,8 @@ WinarchyPs1 := RepoRoot "\bin\winarchy.ps1"
 DirCreate(StateDir)
 WinarchyLocale := EnvGet('WINARCHY_LANG')
 if (WinarchyLocale = '') {
-    locale := Buffer(170, 0)
-    WinarchyLocale := DllCall('GetUserDefaultLocaleName', 'Ptr', locale, 'Int', 85, 'Int') ? StrGet(locale, 'UTF-16') : 'en'
+    ; idioma de pantalla, no el formato regional; 0x0A es español
+    WinarchyLocale := (DllCall('GetUserDefaultUILanguage', 'UShort') & 0x3FF) = 0x0A ? 'es' : 'en'
 }
 WinarchyLocale := StrLower(WinarchyLocale)
 try FileDelete(AwakeFlag)   ; the execution state dies with this process, so a surviving flag would lie

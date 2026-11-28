@@ -32,8 +32,8 @@ function Install-WinarchyAssistantRelease {
 }
 
 function Get-WinarchyAssistantVoice {
-    <# Voz local de respaldo según el idioma del asistente (WINARCHY_LANG o el regional de Windows; solo es/en). #>
-    $lang = if ($env:WINARCHY_LANG) { $env:WINARCHY_LANG } else { (Get-Culture).TwoLetterISOLanguageName }
+    <# Voz local de respaldo según el idioma del asistente (WINARCHY_LANG o el de pantalla de Windows; solo es/en). #>
+    $lang = if ($env:WINARCHY_LANG) { $env:WINARCHY_LANG } else { (Get-UICulture).TwoLetterISOLanguageName }
     if ($lang -like 'es*') { 'es_AR-daniela-high' } else { 'en_US-lessac-high' }
 }
 

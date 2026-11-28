@@ -1,7 +1,7 @@
 // Todo texto visible de la shell vive en esta tabla, en inglés y español: agregar un idioma o un texto sin
-// completar ambas columnas no compila. El idioma sale de WINARCHY_LANG o del regional de Windows (como el asistente) y se lee al arrancar.
+// completar ambas columnas no compila. El idioma sale de WINARCHY_LANG o del de pantalla de Windows (como el asistente) y se lee al arrancar.
 use std::sync::OnceLock;
-use windows::Win32::Globalization::GetUserDefaultLocaleName;
+use windows::Win32::Globalization::GetUserDefaultUILanguage;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Lang {
@@ -151,20 +151,19 @@ pub fn weekday_initial(wd: usize, lang: Lang) -> &'static str {
     WEEKDAYS[lang as usize][wd]
 }
 
-// `es` solo si el idioma pedido (o el regional de Windows) es español; cualquier otro cae en inglés.
+// `es` solo si el idioma pedido (o el de pantalla de Windows) es español; cualquier otro cae en inglés.
 pub fn lang_of(locale: &str) -> Lang {
     if locale.to_lowercase().starts_with("es") { Lang::Es } else { Lang::En }
 }
 
-fn system_locale() -> String {
-    let mut b = [0u16; 85];
-    let n = unsafe { GetUserDefaultLocaleName(&mut b) };
-    String::from_utf16_lossy(&b[..(n.max(1) as usize - 1)])
+// el idioma de pantalla, no el formato regional; 0x0A es español en los 10 bits bajos del LANGID
+fn display_locale(langid: u16) -> &'static str {
+    if langid & 0x3ff == 0x0a { "es" } else { "en" }
 }
 
 pub fn lang() -> Lang {
     static LANG: OnceLock<Lang> = OnceLock::new();
-    *LANG.get_or_init(|| lang_of(&std::env::var("WINARCHY_LANG").unwrap_or_else(|_| system_locale())))
+    *LANG.get_or_init(|| lang_of(&std::env::var("WINARCHY_LANG").unwrap_or_else(|_| display_locale(unsafe { GetUserDefaultUILanguage() }).into())))
 }
 
 pub fn t_in(k: K, lang: Lang) -> &'static str {
@@ -178,6 +177,13 @@ pub fn t(k: K) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_language_is_spanish_for_any_spanish_region() {
+        assert_eq!(display_locale(0x2c0a), "es");
+        assert_eq!(display_locale(0x0c0a), "es");
+        assert_eq!(display_locale(0x0409), "en");
+    }
 
     #[test]
     fn spanish_only_for_spanish_locales() {

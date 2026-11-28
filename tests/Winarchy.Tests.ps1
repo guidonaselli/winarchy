@@ -5307,3 +5307,16 @@ Describe 'Nothing waits forever or breaks on third-party data' {
     }
 }
 
+
+Describe 'Get-WinarchyUiLanguage' {
+    It 'follows the display language, not the regional format' {
+        InModuleScope Winarchy {
+            Mock Get-Culture { [cultureinfo]'es-AR' }
+            Mock Get-UICulture { [cultureinfo]'en-US' }
+            $prior = $env:WINARCHY_LANG
+            $env:WINARCHY_LANG = ''
+            try { Get-WinarchyUiLanguage | Should -Be 'en' }
+            finally { $env:WINARCHY_LANG = $prior }
+        }
+    }
+}

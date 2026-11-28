@@ -266,10 +266,12 @@ fn spanish() -> bool {
 }
 
 fn system_language_is_spanish() -> bool {
-    use windows::Win32::Globalization::GetUserDefaultLocaleName;
-    let mut buffer = [0u16; 85];
-    let length = unsafe { GetUserDefaultLocaleName(&mut buffer) };
-    length > 2 && String::from_utf16_lossy(&buffer[..2]).eq_ignore_ascii_case("es")
+    is_spanish(unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() })
+}
+
+// Display language, not the regional format; 0x0A is Spanish in the low 10 bits of a LANGID.
+fn is_spanish(langid: u16) -> bool {
+    langid & 0x3ff == 0x0a
 }
 
 // Unknown text falls back to the English original, so a missing entry is never blank.
@@ -306,6 +308,12 @@ mod tests {
         let total = keys.len();
         keys.dedup();
         assert_eq!(keys.len(), total);
+    }
+
+    #[test]
+    fn display_language_is_spanish_for_any_spanish_region() {
+        assert!(is_spanish(0x2c0a) && is_spanish(0x0c0a));
+        assert!(!is_spanish(0x0409));
     }
 
     #[test]
