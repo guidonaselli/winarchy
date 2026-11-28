@@ -26,7 +26,8 @@ function Read-WinarchyCustomShellRecovery {
     if (-not (Test-Path -LiteralPath $Path)) { return $null }
     try {
         $raw = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
-        [pscustomobject]@{ Prior = (ConvertFrom-WinarchyCustomShellRecord $raw.prior); Installed = (ConvertFrom-WinarchyCustomShellRecord $raw.installed); Command = [string]$raw.command; Owner = [string]$raw.owner }
+        $owner = if ($raw.PSObject.Properties['owner']) { [string]$raw.owner } else { '' }   # los registros anteriores no lo traen
+        [pscustomobject]@{ Prior = (ConvertFrom-WinarchyCustomShellRecord $raw.prior); Installed = (ConvertFrom-WinarchyCustomShellRecord $raw.installed); Command = [string]$raw.command; Owner = $owner }
     }
     catch { throw "The CustomShell recovery record is unreadable ($($_.Exception.Message)); not touching the policy. Restore it by hand (docs/custom-shell-policy.md)." }
 }
