@@ -121,7 +121,8 @@ function Write-WinarchyLog {
     <# Una línea de evento en state\winarchy.log (la comparten CLI y AHK). Nunca falla al llamador. #>
     param([string]$Message)
     try {
-        $path = Join-Path (Get-WinarchyStateDir) 'winarchy.log'
+        # los tests apuntan acá para no ensuciar el log de la máquina
+        $path = if ($env:WINARCHY_TEST_LOG) { $env:WINARCHY_TEST_LOG } else { Join-Path (Get-WinarchyStateDir) 'winarchy.log' }
         if ((Test-Path $path) -and (Get-Item $path).Length -gt 512KB) { Move-Item $path "$path.1" -Force }
         Add-Content -Path $path -Value "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss.fff') cli[$PID] $($Message -replace '\r?\n', ' | ')" -Encoding UTF8
     }
