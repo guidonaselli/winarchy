@@ -15,6 +15,7 @@ Winarchy tiene que sentirse **otra cosa** que Windows de fábrica: una sola supe
 - **Radios (DIP):** isla 14, menús y paneles 12, celdas y filas 8–10, riel de deslizador 3. El dock usa `dock_radius` (16, rango 0–24).
 - **Espaciado (DIP):** relleno de panel 6, relleno horizontal de fila 14, fila de menú 30, celda de dock 40, separación de dock 4 (0–12), ancho de panel de la isla 300. Constantes en `layout.rs`, `dock.rs`, `start.rs`, `tray_flyout.rs`, `menu.rs`.
 - **Escala:** todo pasa por `layout::px(dip, scale)`; nada de píxeles sueltos.
+- **Ajustes del usuario** (`config/shell/user.json`, `shell/src/tune.rs`): `ui_density`, `ui_radius` y `ui_motion` son factores sobre las medidas de arriba. Una fila o separación nueva pasa por `tune::space`, un radio por `fill_round_a` o `tune::corner`, y una duración por `dock::approach` o `tune::ms`.
 
 ## Superficies
 | Superficie | Qué es | Archivo |

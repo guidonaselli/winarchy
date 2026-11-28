@@ -376,7 +376,7 @@ pub(crate) unsafe fn show(c: Ctx) {
             other => label(*other, c.wins.len()).to_string(),
         })
         .collect();
-    let (row, pad, padx) = (px(32, c.scale), px(6, c.scale), px(14, c.scale));
+    let (row, pad, padx) = (px(crate::tune::space(32), c.scale), px(6, c.scale), px(14, c.scale));
     let close_button = if c.picker && !c.closeable_wins.is_empty() { px(26, c.scale) } else { 0 };
     let screen = GetDC(None);
     let mem = CreateCompatibleDC(screen);
@@ -523,7 +523,7 @@ fn keyboard_row(current: Option<usize>, n: usize, first: usize, visible: usize, 
 }
 
 fn open_progress(m: &Menu) -> f32 {
-    if m.animate { (m.born.elapsed().as_secs_f32() * 1000.0 / OPEN_MS).min(1.0) } else { 1.0 }
+    if m.animate { (m.born.elapsed().as_secs_f32() * 1000.0 / crate::tune::ms(OPEN_MS)).min(1.0) } else { 1.0 }
 }
 
 // Texto sobre negro y la luminancia pasa a alfa: GDI no escribe alfa propio en un DIB de 32 bits.

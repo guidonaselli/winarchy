@@ -21,6 +21,11 @@
 - all island text is translated (English/Spanish): it follows `WINARCHY_LANG=es|en` or the Windows display language; new texts go in `shell/src/i18n.rs`
 - Espectro, the assistant's spirit (a dark, glowing-eyed creature tinted with your theme's accent), shows in the pill only while the assistant listens, thinks or speaks; its eyes follow the mouse and its face changes with each state; `{"pet": false}` in
   `config/shell/user.json` hides it (that file survives `theme set` and updates)
+- sizing and motion without recompiling, same file, each a factor over the built-in value (`1` leaves it as is):
+  `ui_density` (0.9–1.3: menu and Start rows, spacing in the island panel), `ui_radius` (0–2: rounded corners; pills and
+  circles keep their shape) and `ui_motion` (0.5–2: animation speed; to turn animations off use `{"dock_motion": false}`
+  or the Windows setting). Example: `{"ui_density": 1.1, "ui_radius": 0.5}`. It applies to the shell only, not to the
+  AHK palette or Files, and a change is picked up within a second
 - the voice assistant (`winarchy assistant on`) speaks Spanish or English, taken from your Windows display
   language or `WINARCHY_LANG=es|en`; it can run PowerShell and look at your screen when you ask. Speech uses
   Microsoft's Edge neural voices (the text is sent to Microsoft) with a local Piper voice as fallback;

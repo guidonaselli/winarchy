@@ -268,7 +268,7 @@ fn theme_render_key(theme: &Theme) -> u64 {
     use std::hash::{Hash, Hasher};
     let visual = style(theme);
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (&theme.background, &theme.foreground, &theme.accent, &theme.muted, &theme.font_family, theme.font_size, visual.radius, visual.opacity.to_bits()).hash(&mut h);
+    (&theme.background, &theme.foreground, &theme.accent, &theme.muted, &theme.font_family, theme.font_size, visual.radius, visual.opacity.to_bits(), theme.ui_radius.to_bits()).hash(&mut h);
     h.finish()
 }
 

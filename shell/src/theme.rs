@@ -37,6 +37,12 @@ pub struct Theme {
     pub dock_motion: bool,
     #[serde(default = "on")]
     pub pet: bool,
+    #[serde(default = "one", deserialize_with = "factor")]
+    pub ui_density: f32,
+    #[serde(default = "one", deserialize_with = "factor")]
+    pub ui_radius: f32,
+    #[serde(default = "one", deserialize_with = "factor")]
+    pub ui_motion: f32,
     #[serde(default)]
     pub location: Option<Location>,
     #[serde(default, deserialize_with = "urls")]
@@ -72,6 +78,15 @@ fn urls<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error>
         serde_json::Value::Array(a) => a.into_iter().filter_map(|v| v.as_str().map(String::from)).collect(),
         _ => Vec::new(),
     })
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+// un tipo equivocado deja el valor de fábrica en vez de invalidar todo el theme
+fn factor<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?.as_f64().map_or(1.0, |v| v as f32))
 }
 
 fn on() -> bool {
@@ -139,6 +154,9 @@ impl Theme {
             dock_opacity: None,
             dock_motion: true,
             pet: true,
+            ui_density: 1.0,
+            ui_radius: 1.0,
+            ui_motion: 1.0,
             location: None,
             calendar: Vec::new(),
             clocks: Vec::new(),
@@ -240,6 +258,13 @@ mod tests {
             let t: Theme = serde_json::from_str(&base.replace("CAL", cal)).unwrap();
             assert_eq!(t.calendar.len(), want, "{cal}");
         }
+    }
+
+    #[test]
+    fn a_mistyped_ui_factor_keeps_the_theme() {
+        let json = r##"{"background":"#000000","opacity":1.0,"foreground":"#ffffff","accent":"#ff0000","muted":"#111111","font_family":"A","font_size":12,"position":"top","ui_density":"big","ui_radius":0.5}"##;
+        let t: Theme = serde_json::from_str(json).unwrap();
+        assert_eq!((t.ui_density, t.ui_radius, t.ui_motion), (1.0, 0.5, 1.0));
     }
 
     #[test]

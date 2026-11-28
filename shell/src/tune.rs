@@ -1,0 +1,57 @@
+// Ajustes del usuario (`config/shell/user.json`): factores sobre las medidas del código, que un update no toca.
+use crate::theme::Theme;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+static DENSITY: AtomicU32 = AtomicU32::new(100);
+static RADIUS: AtomicU32 = AtomicU32::new(100);
+static MOTION: AtomicU32 = AtomicU32::new(100);
+
+// fuera de rango (o NaN) cae en el límite: un valor mal escrito no deja la interfaz inusable
+fn percent(factor: f32, min: u32, max: u32) -> u32 {
+    ((factor * 100.0).round() as u32).clamp(min, max)
+}
+
+fn scaled(value: i32, percent: u32) -> i32 {
+    (value as f32 * percent as f32 / 100.0).round() as i32
+}
+
+// pastillas y círculos no cambian de forma: solo se escala un radio menor que la mitad del lado
+fn rounded(radius: i32, side: i32, percent: u32) -> i32 {
+    if radius * 2 >= side { radius } else { scaled(radius, percent).min(side / 2) }
+}
+
+pub fn apply(theme: &Theme) {
+    DENSITY.store(percent(theme.ui_density, 90, 130), Relaxed);
+    RADIUS.store(percent(theme.ui_radius, 0, 200), Relaxed);
+    MOTION.store(percent(theme.ui_motion, 50, 200), Relaxed);
+}
+
+// alto de filas y separación entre bloques, en DIP
+pub fn space(dip: i32) -> i32 {
+    scaled(dip, DENSITY.load(Relaxed))
+}
+
+pub fn corner(radius: i32, side: i32) -> i32 {
+    rounded(radius, side, RADIUS.load(Relaxed))
+}
+
+pub fn speed() -> f32 {
+    MOTION.load(Relaxed) as f32 / 100.0
+}
+
+pub fn ms(duration: f32) -> f32 {
+    duration / speed()
+}
+
+// sin `apply`: los factores son globales y los demás tests miden con los de fábrica
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn factors_are_clamped_and_pills_keep_their_shape() {
+        assert_eq!((percent(1.0, 90, 130), percent(9.0, 90, 130), percent(-1.0, 90, 130), percent(f32::NAN, 90, 130)), (100, 130, 90, 90));
+        assert_eq!(scaled(30, 130), 39);
+        assert_eq!((rounded(8, 40, 0), rounded(8, 40, 200), rounded(12, 24, 0), rounded(18, 40, 200)), (0, 16, 12, 20));
+    }
+}
