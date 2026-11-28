@@ -746,8 +746,10 @@ fn open_tray() {
 
 // El menú abre la misma bandeja que el botón; sin Explorer la nativa no existe.
 pub fn open_tray_from_menu() {
-    if dock_count() == 0 { return crate::cluster::open_tray() }
-    CUR.set(0);
+    // sin dock no hay botón ni cluster donde apoyarla
+    if dock_count() == 0 { return }
+    let at = monitor_at_cursor();
+    CUR.set(DOCKS.with(|v| v.borrow().iter().position(|d| d.mon == at).unwrap_or(0)));
     open_tray();
 }
 
@@ -879,19 +881,23 @@ pub fn open_start() {
 }
 
 // Dock del monitor del cursor (el primero si ninguno coincide): ancla del logo, monitor, posición, escala y tema.
-fn dock_at_cursor() -> Option<(R, (i32, i32, i32, i32), bool, f32, Theme)> {
+fn monitor_at_cursor() -> (i32, i32, i32, i32) {
     unsafe {
         let mut p = POINT::default();
         let _ = GetCursorPos(&mut p);
         let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         let _ = GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mut info);
-        let at = (info.rcMonitor.left, info.rcMonitor.top, info.rcMonitor.right, info.rcMonitor.bottom);
-        DOCKS.with(|v| {
-            let v = v.borrow();
-            let d = v.iter().find(|d| d.mon == at).or_else(|| v.first())?;
-            Some((R { x: d.layout.bar.x + d.layout.brand.x, y: d.layout.bar.y + d.layout.brand.y, w: d.layout.brand.w, h: d.layout.brand.h }, d.mon, d.theme.position != "bottom", d.scale, d.theme.clone()))
-        })
+        (info.rcMonitor.left, info.rcMonitor.top, info.rcMonitor.right, info.rcMonitor.bottom)
     }
+}
+
+fn dock_at_cursor() -> Option<(R, (i32, i32, i32, i32), bool, f32, Theme)> {
+    let at = monitor_at_cursor();
+    DOCKS.with(|v| {
+        let v = v.borrow();
+        let d = v.iter().find(|d| d.mon == at).or_else(|| v.first())?;
+        Some((R { x: d.layout.bar.x + d.layout.brand.x, y: d.layout.bar.y + d.layout.brand.y, w: d.layout.brand.w, h: d.layout.brand.h }, d.mon, d.theme.position != "bottom", d.scale, d.theme.clone()))
+    })
 }
 
 pub fn show_switcher() {
