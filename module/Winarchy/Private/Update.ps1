@@ -168,8 +168,8 @@ function Update-WinarchyFlowPlugins {
     $installed = @(Get-ChildItem $pluginsDir -Directory | ForEach-Object {
         $json = Join-Path $_.FullName 'plugin.json'
         if (Test-Path $json) {
-            $j = Get-Content $json -Raw | ConvertFrom-Json
-            [pscustomobject]@{ ID = $j.ID; Name = $j.Name; Version = $j.Version; Dir = $_.FullName }
+            $j = Read-WinarchyFlowPlugin $json
+            if ($j) { [pscustomobject]@{ ID = $j.ID; Name = $j.Name; Version = $j.Version; Dir = $_.FullName } }
         }
     })
     try { $manifest = Invoke-RestMethod -Uri $script:WinarchyFlowPluginsManifestUrl -TimeoutSec 30 }

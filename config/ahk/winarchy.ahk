@@ -20,7 +20,10 @@ sessionId := 0
 ShellStatusFile := DllCall('ProcessIdToSessionId', 'uint', DllCall('GetCurrentProcessId'), 'uint*', &sessionId, 'int') ? StateDir "\shell-session-" sessionId : ""
 ShellSessionMarker := sessionId ? StateDir "\session-shell-" sessionId : ""
 AssistantPidFile := sessionId ? StateDir "\assistant-session-" sessionId : ""
-ShellLogonIdentity := GetShellLogonIdentity()
+ShellLogonIdentity := ''
+try ShellLogonIdentity := GetShellLogonIdentity()   ; un fallo acá no puede dejar sin registrar timers y menús
+catch as identityError
+    LogAhkError(identityError, 'Exit')
 GameFlag := StateDir "\game-mode.flag"
 MenuFlag := StateDir "\show-menu.flag"
 StartFlag := StateDir "\show-start.flag"
@@ -146,47 +149,54 @@ AltTabStep(dir, cancel := false) {
         SetTimer(AltTabRelease, 0)
         if shown
             ShellIsland('switcher.hide')
-        if idx >= 0 && !cancel
-            AltTabActivate(list[idx + 1])
+        chosen := idx >= 0 && !cancel ? list[idx + 1] : 0
         shown := false
         idx := -1
         AltTabOpened := false
+        if chosen   ; con el estado ya limpio: si activar falla, no quedan teclas capturadas
+            AltTabActivate(chosen)
         return
     }
     if idx < 0 {
         AltTabOpened := true   ; antes de armar la lista: un Esc o una flecha temprana no se escapa a la app
-        list := []
-        AltTabRemember()
-        active := DllCall('user32\GetAncestor', 'ptr', WinExist('A'), 'uint', 3, 'ptr')
-        managed := KomorebiWindows()
-        prev := A_DetectHiddenWindows
-        DetectHiddenWindows(true)
-        away := []
-        for hwnd in WinGetList() {
-            visible := DllCall('user32\IsWindowVisible', 'ptr', hwnd)
-            ; las ocultas solo cuentan si son de otro workspace de komorebi
-            if hwnd = active || ((visible || managed.Has(hwnd)) && AltTabCandidate(hwnd) && !DllCall('user32\GetWindow', 'ptr', hwnd, 'uint', 4, 'ptr'))
-                (visible ? list : away).Push(hwnd)
+        built := false
+        try {
+            list := []
+            AltTabRemember()
+            active := DllCall('user32\GetAncestor', 'ptr', WinExist('A'), 'uint', 3, 'ptr')
+            managed := KomorebiWindows()
+            prev := A_DetectHiddenWindows
+            DetectHiddenWindows(true)
+            away := []
+            for hwnd in WinGetList() {
+                visible := DllCall('user32\IsWindowVisible', 'ptr', hwnd)
+                ; las ocultas solo cuentan si son de otro workspace de komorebi
+                if hwnd = active || ((visible || managed.Has(hwnd)) && AltTabCandidate(hwnd) && !DllCall('user32\GetWindow', 'ptr', hwnd, 'uint', 4, 'ptr'))
+                    (visible ? list : away).Push(hwnd)
+            }
+            DetectHiddenWindows(prev)
+            list.Push(away*)
+            list := AltTabOrder(list, AltTabHistory())
+            if list.Length > 64   ; tope que acepta la shell
+                list.Length := 64
+            ; sin ventana activa en la lista, el primer Tab no saltea la primera
+            current := list.Length && list[1] = active
+            if list.Length < (current ? 2 : 1) {
+                return
+            }
+            idx := current || dir < 0 ? 0 : -1   ; -1 vale: el primer paso lo lleva a 0
+            built := true
+        } finally {
+            if !built   ; un error o una lista corta no dejan flechas y Esc capturados
+                AltTabOpened := false
         }
-        DetectHiddenWindows(prev)
-        list.Push(away*)
-        list := AltTabOrder(list, AltTabHistory())
-        if list.Length > 64   ; tope que acepta la shell
-            list.Length := 64
-        ; sin ventana activa en la lista, el primer Tab no saltea la primera
-        current := list.Length && list[1] = active
-        if list.Length < (current ? 2 : 1) {
-            AltTabOpened := false
-            return
-        }
-        idx := current || dir < 0 ? 0 : -1
     }
     idx := Mod(idx + dir + list.Length, list.Length)
     ids := ''
     for hwnd in list
         ids .= (ids ? ',' : '') hwnd
+    SetTimer(AltTabRelease, 30)   ; antes de dibujar: si la shell falla, soltar Alt cierra igual
     shown := ShellIsland('switcher.show', ',"params":{"windows":[' ids '],"index":' idx '}')
-    SetTimer(AltTabRelease, 30)
 }
 
 ; hwnds de la usada más recientemente a la más vieja
@@ -247,11 +257,8 @@ KomorebiWindows() {
     found := Map()
     try {
         tmp := A_Temp '\winarchy-alttab.json'
-        Run(A_ComSpec ' /c ""' KomorebicExe '" state > "' tmp '""', , 'Hide', &pid)
-        if ProcessWaitClose(pid, 1) {   ; acotado: un komorebi colgado no puede congelar Alt+Tab
-            Run('taskkill /T /F /PID ' pid, , 'Hide')   ; con /T cae también el komorebic que sigue esperando
+        if !RunBounded(A_ComSpec ' /c ""' KomorebicExe '" state > "' tmp '""', 1)
             return found
-        }
         json := FileRead(tmp), pos := 1
         while pos := RegExMatch(json, '"hwnd":\s*(\d+)', &m, pos)
             found[Integer(m[1])] := true, pos += m.Len
@@ -260,10 +267,13 @@ KomorebiWindows() {
 }
 
 AltTabCandidate(hwnd) {
-    if WinGetTitle(hwnd) = '' || (WinGetExStyle(hwnd) & 0x80) && !(WinGetExStyle(hwnd) & 0x40000)
-        return false
-    DllCall('dwmapi\DwmGetWindowAttribute', 'ptr', hwnd, 'uint', 14, 'int*', &cloaked := 0, 'uint', 4)
-    return !cloaked && ProcessNameOf(hwnd) != 'winarchy-shell.exe'
+    try {   ; la ventana puede cerrarse mientras se arma la lista
+        if WinGetTitle(hwnd) = '' || (WinGetExStyle(hwnd) & 0x80) && !(WinGetExStyle(hwnd) & 0x40000)
+            return false
+        DllCall('dwmapi\DwmGetWindowAttribute', 'ptr', hwnd, 'uint', 14, 'int*', &cloaked := 0, 'uint', 4)
+        return !cloaked && ProcessNameOf(hwnd) != 'winarchy-shell.exe'
+    }
+    return false
 }
 
 ; Una ventana protegida (anti-cheat, otro usuario) niega el nombre de su proceso: nunca es de Winarchy.
@@ -301,6 +311,15 @@ Wezterm(args := '') {
     }
 }
 
+; false: venció el plazo y se mató el árbol; un komorebi colgado no puede congelar un atajo
+RunBounded(command, seconds) {
+    Run(command, , 'Hide', &pid)
+    if !ProcessWaitClose(pid, seconds)
+        return true
+    Run('taskkill /T /F /PID ' pid, , 'Hide')   ; con /T cae también el komorebic que sigue esperando
+    return false
+}
+
 Komorebic(cmd) {
     Run('"' KomorebicExe '" ' cmd, , 'Hide')
 }
@@ -308,19 +327,24 @@ Komorebic(cmd) {
 ; komorebi no sigue al mouse en un escritorio vacío: sin esto SUPER+N cae en el monitor del
 ; último foco y no en el que se está mirando.
 FocusWorkspace(index) {
-    Run('"' KomorebicExe '" focus-monitor-at-cursor', , 'Hide', &pid)
-    ProcessWaitClose(pid, 1)   ; acotado: un komorebi colgado no puede congelar el hotkey
+    RunBounded('"' KomorebicExe '" focus-monitor-at-cursor', 1)
     Komorebic('focus-workspace ' index)
 }
 
 ; Estado vivo de komorebi como objeto JS; `first` es un comando de komorebic a correr antes.
 KomorebiState(first := '') {
     global KomorebicExe
-    tmp := A_Temp '\winarchy-state.json'
-    RunWait(A_ComSpec ' /c "' (first ? '"' KomorebicExe '" ' first ' & ' : '') '"' KomorebicExe '" state > "' tmp '""', , 'Hide')
-    doc := ComObject('htmlfile')
-    doc.write('<meta http-equiv="X-UA-Compatible" content="IE=edge">')
-    return doc.parentWindow.JSON.parse(FileRead(tmp))
+    static calls := 0
+    tmp := A_Temp '\winarchy-state-' (++calls) '.json'   ; un atajo puede interrumpir a otro que está leyendo
+    try {
+        if !RunBounded(A_ComSpec ' /c "' (first ? '"' KomorebicExe '" ' first ' & ' : '') '"' KomorebicExe '" state > "' tmp '""', 2)
+            throw Error('komorebi did not answer')
+        doc := ComObject('htmlfile')
+        doc.write('<meta http-equiv="X-UA-Compatible" content="IE=edge">')
+        return doc.parentWindow.JSON.parse(FileRead(tmp))
+    } finally {
+        try FileDelete(tmp)
+    }
 }
 
 ; Como Hyprland `l/r/u/d`: corre `cmd <índice>` sobre el monitor más cercano de ese lado del
@@ -353,7 +377,7 @@ MonitorToward(dir, cmd) {
 ResizeStep(args, delta) {
     global KomorebicExe
     for cmd in ['resize-delta ' delta, 'resize-axis ' args, 'resize-delta 50']
-        RunWait('"' KomorebicExe '" ' cmd, , 'Hide')
+        RunBounded('"' KomorebicExe '" ' cmd, 2)
 }
 
 ; Como Hyprland `e+1`: salta los workspaces vacios. wrap=false (la rueda) se detiene en los extremos.
@@ -436,11 +460,11 @@ SetWorkspaceMode(mode, layout := '', m := '', w := '') {
         FocusedWorkspace(&m, &w)
     k := '"' KomorebicExe '" '
     if (mode = 'floating') {
-        RunWait(k 'workspace-tiling ' m ' ' w ' disable', , 'Hide')
+        RunBounded(k 'workspace-tiling ' m ' ' w ' disable', 2)
     } else {
-        RunWait(k 'workspace-layout ' m ' ' w ' ' (layout ? layout : mode = 'scrolling' ? 'scrolling' : 'bsp'), , 'Hide')
-        RunWait(k 'workspace-tiling ' m ' ' w ' enable', , 'Hide')
-        RunWait(k 'retile', , 'Hide')
+        for cmd in ['workspace-layout ' m ' ' w ' ' (layout ? layout : mode = 'scrolling' ? 'scrolling' : 'bsp'), 'workspace-tiling ' m ' ' w ' enable', 'retile']
+            if !RunBounded(k cmd, 2)
+                return
     }
     SetTimer(PersistWorkspaceModes, -600)   ; una ráfaga de ciclos guarda una sola vez
 }
@@ -471,16 +495,18 @@ CloseWindow() {
 ; Resize: grab near an edge or corner, the drop distance becomes a resize-edge.
 WindowDrag(move, held := 0) {
     global DragReleased
+    DragReleased := false   ; antes de todo: una suelta temprana tiene que quedar anotada
     ; AHK loses the Win key-up while an elevated or anti-cheat window has focus; without this
     ; every click stays swallowed as Super+drag.
     if !GetKeyState('LWin', 'P') && !GetKeyState('RWin', 'P') {
-        Send('{Blind}{LWin up}{RWin up}' (move ? '{LButton down}' : '{RButton down}'))
+        button := move ? 'LButton' : 'RButton'
+        ; ya soltado: un down solo dejaría el botón apretado hasta el próximo clic
+        Send('{Blind}{vkE8}{LWin up}{RWin up}' (DragReleased ? '{' button '}' : '{' button ' down}'))
         return
     }
     CoordMode('Mouse', 'Screen')
     MouseGetPos(&x, &y, &under)
     hwnd := DllCall('user32\GetAncestor', 'ptr', under, 'uint', 2, 'ptr')
-    DragReleased := false
     t0 := A_TickCount
     held := held || (() => !DragReleased && A_TickCount - t0 < 30000)
     if !hwnd || WinGetMinMax(hwnd) = 1 || !DragTarget(hwnd) {
@@ -534,15 +560,14 @@ DragMove(hwnd, x0, y0, held) {
     SetWinDelay(-1)
     DllCall('winmm\timeBeginPeriod', 'uint', 1)    ; Sleep(1) otherwise rounds up to ~15 ms
     px := x0, py := y0
-    while held() {
+    try while held() {
         MouseGetPos(&x, &y)
         if (x != px || y != py) {
             px := x, py := y
-            DllCall('user32\SetWindowPos', 'ptr', hwnd, 'ptr', 0, 'int', wx + x - x0, 'int', wy + y - y0, 'int', 0, 'int', 0, 'uint', 0x15)   ; NOSIZE | NOZORDER | NOACTIVATE
+            DllCall('user32\SetWindowPos', 'ptr', hwnd, 'ptr', 0, 'int', wx + x - x0, 'int', wy + y - y0, 'int', 0, 'int', 0, 'uint', 0x4015)   ; NOSIZE | NOZORDER | NOACTIVATE | ASYNCWINDOWPOS
         }
         Sleep(1)
-    }
-    DllCall('winmm\timeEndPeriod', 'uint', 1)
+    } finally DllCall('winmm\timeEndPeriod', 'uint', 1)
     if DragIsFree(hwnd)
         return
     DllCall('user32\SetWindowPos', 'ptr', hwnd, 'ptr', 0, 'int', wx, 'int', wy, 'int', 0, 'int', 0, 'uint', 0x15)
@@ -571,23 +596,22 @@ DragResize(hwnd, x0, y0, held) {
     skipX := col = 1 && row != 1, skipY := row = 1 && col != 1
     DllCall('winmm\timeBeginPeriod', 'uint', 1)
     px := x0, py := y0
-    while held() {                                  ; live preview: the window follows the grabbed edge
+    try while held() {                              ; live preview: the window follows the grabbed edge
         MouseGetPos(&x, &y)
         if (x != px || y != py) {
             px := x, py := y
             dx := skipX ? 0 : x - x0, dy := skipY ? 0 : y - y0
             nx := col = 0 ? wx + dx : wx, nw := Max(col = 0 ? ww - dx : ww + dx, 200)
             ny := row = 0 ? wy + dy : wy, nh := Max(row = 0 ? wh - dy : wh + dy, 150)
-            DllCall('user32\SetWindowPos', 'ptr', hwnd, 'ptr', 0, 'int', nx, 'int', ny, 'int', nw, 'int', nh, 'uint', 0x14)   ; NOZORDER | NOACTIVATE
+            DllCall('user32\SetWindowPos', 'ptr', hwnd, 'ptr', 0, 'int', nx, 'int', ny, 'int', nw, 'int', nh, 'uint', 0x4014)   ; NOZORDER | NOACTIVATE | ASYNCWINDOWPOS
         }
         Sleep(1)
-    }
-    DllCall('winmm\timeEndPeriod', 'uint', 1)
+    } finally DllCall('winmm\timeEndPeriod', 'uint', 1)
     if DragIsFree(hwnd)
         return
     MouseGetPos(&x, &y)
     dx := x - x0, dy := y - y0
-    K := (cmd) => RunWait('"' KomorebicExe '" ' cmd, , 'Hide')
+    K := (cmd) => RunBounded('"' KomorebicExe '" ' cmd, 2)
     committed := false
     for axis in [[dx, col = 0 ? 'left' : 'right', skipX], [dy, row = 0 ? 'up' : 'down', skipY]] {
         d := axis[1], edge := axis[2]
@@ -636,10 +660,10 @@ WLog(text) {
     try FileAppend(FormatTime(, 'yyyy-MM-dd HH:mm:ss') '.' A_MSec ' ahk ' text '`n', path, 'UTF-8-RAW')
 }
 
-; devuelve 0: queda además el aviso normal de AutoHotkey
+; sin el diálogo de AutoHotkey, que deja trabado el atajo o el timer; -1 deja seguir cuando el error lo permite
 LogAhkError(err, mode) {
     try WLog('ERROR ' (IsObject(err) ? err.Message ' ' err.Extra ' @ ' err.File ':' err.Line : String(err)))
-    return 0
+    return mode = 'Return' ? -1 : 1
 }
 
 ; Dónde quedó el lanzador y dónde estaba el mouse: para diagnosticar una ventana fuera de la vista.
@@ -971,7 +995,10 @@ QuitStack() {
         ShellLifecycleStopping := true
         ShellWatchBusy := true
         SetTimer(ShellWatch, 0)
-        result := RunShellRecoveryBridge()
+        result := false
+        try result := RunShellRecoveryBridge()
+        catch as bridgeError
+            LogAhkError(bridgeError, 'Exit')
         ShellWatchBusy := false
         if !result {
             ShellLifecycleStopping := false
@@ -1289,7 +1316,10 @@ ShellWatch() {
         ShellLifecycleStopping := true
         ShellWatchBusy := true
         SetTimer(ShellWatch, 0)
-        result := RunShellRecoveryBridge()
+        result := false
+        try result := RunShellRecoveryBridge()
+        catch as bridgeError   ; sin esto el vigilante queda apagado
+            LogAhkError(bridgeError, 'Exit')
         ShellLifecycleStopping := false
         ShellWatchBusy := false
         SetTimer(ShellWatch, 5000)
@@ -2236,7 +2266,9 @@ LoadGames() {
     for file in GamesTomls {
         if !FileExist(file)
             continue
-        for line in StrSplit(FileRead(file, 'UTF-8'), '`n') {
+        text := ''
+        try text := FileRead(file, 'UTF-8')
+        for line in StrSplit(text, '`n') {
             if RegExMatch(line, 'i)^\s*exe\s*=\s*"([^"]+)"', &m) {
                 exe := StrLower(m[1])
                 if !InStr(exe, '*')                 ; los placeholders con * se ignoran

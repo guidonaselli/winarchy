@@ -296,18 +296,18 @@ function Restore-WinarchyFloatingApps {
 '@
     if (-not (Test-Path -LiteralPath $ConfigPath)) { return }
     $config = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json -ErrorAction SilentlyContinue
-    $state = komorebic state 2>$null | ConvertFrom-Json -ErrorAction SilentlyContinue
+    $state = Get-WinarchyKomorebiJson state
     if (-not $config -or -not $state) { return }
     $exes = @(Get-WinarchyTiledFloatingExes -State $state -Config $config)
     if (-not $exes) { return }
     $fg = [Winarchy.Native.Fg]::GetForegroundWindow()
     foreach ($exe in $exes) {
         for ($n = 0; $n -lt 8; $n++) {
-            komorebic eager-focus $exe 2>$null | Out-Null
+            try { $null = Invoke-WinarchyKomorebic eager-focus $exe } catch { return }
             Start-Sleep -Milliseconds 250
-            komorebic toggle-float 2>$null | Out-Null
+            try { $null = Invoke-WinarchyKomorebic toggle-float } catch { return }
             Start-Sleep -Milliseconds 250
-            $state = komorebic state 2>$null | ConvertFrom-Json -ErrorAction SilentlyContinue
+            $state = Get-WinarchyKomorebiJson state
             if (-not $state -or $exe -notin @(Get-WinarchyTiledFloatingExes -State $state -Config $config)) { break }
         }
     }
@@ -316,9 +316,13 @@ function Restore-WinarchyFloatingApps {
 
 function Write-WinarchyStaleIgnoreWarning {
     param([Parameter(Mandatory)][string]$ConfigPath)
-    $live = komorebic global-state 2>$null | ConvertFrom-Json -ErrorAction SilentlyContinue
-    if (-not $live) { return }
-    $stale = @(Get-WinarchyStaleIgnores -Live $live.ignore_identifiers -Config (Get-Content -Raw $ConfigPath | ConvertFrom-Json).ignore_rules)
+    # es solo un aviso: con komorebi.json ya escrito, un fallo acá no puede hacer fallar el comando
+    try {
+        $live = Get-WinarchyKomorebiJson global-state
+        if (-not $live) { return }
+        $stale = @(Get-WinarchyStaleIgnores -Live $live.ignore_identifiers -Config (Get-Content -Raw $ConfigPath | ConvertFrom-Json).ignore_rules)
+    }
+    catch { return }
     if ($stale.Count -eq 0) { return }
     Write-WinarchyWarn "komorebi still ignores $($stale -join ', ') until it restarts: komorebic stop; winarchy reload (open windows of those apps may stay hidden)."
 }

@@ -235,7 +235,7 @@ function Set-WinarchyFlowKeywords {
 
     $legacyDirs = @(Get-ChildItem (Join-Path "$env:APPDATA\FlowLauncher" 'Plugins') -Directory -ErrorAction SilentlyContinue | Where-Object {
         $manifest = Join-Path $_.FullName 'plugin.json'
-        (Test-Path $manifest) -and ((Get-Content $manifest -Raw | ConvertFrom-Json).ID -eq $script:WinarchyFlowLegacyEverythingPluginId)
+        (Test-Path $manifest) -and ((Read-WinarchyFlowPlugin $manifest)?.ID -eq $script:WinarchyFlowLegacyEverythingPluginId)
     })
     if (-not $files.Count -and -not $legacyDirs) {
         Write-WinarchyOk "Flow scoped keywords already applied: $settingsPath"

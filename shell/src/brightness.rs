@@ -62,12 +62,17 @@ fn parse_levels(json: &str) -> Vec<(u32, u32)> {
 fn run(args: &[String]) -> Option<String> {
     use std::io::Read;
     let mut child = std::process::Command::new(exe()?).arg("--json").args(args).stdout(std::process::Stdio::piped()).creation_flags(CREATE_NO_WINDOW).spawn().ok()?;
+    // se lee mientras corre: una respuesta más grande que el buffer del pipe trabaría al CLI hasta vencer el plazo
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut out = String::new();
+        stdout.read_to_string(&mut out).ok().map(|_| out)
+    });
     let deadline = Instant::now() + TIMEOUT;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let mut out = String::new();
-                child.stdout.take()?.read_to_string(&mut out).ok()?;
+                let out = reader.join().ok()??;
                 return status.success().then_some(out);
             }
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),

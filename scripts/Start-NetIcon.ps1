@@ -17,7 +17,8 @@ $flag = Join-Path $stateDir 'net-icon.flag'
 
 # Instancia única: el mutex es el candado, mismo rol que el named pipe en window-slots.
 $mutex = New-Object System.Threading.Mutex($false, 'Global\WinarchyNetIcon')
-if (-not $mutex.WaitOne(0)) { return }
+# un mutex abandonado por un proceso muerto igual queda tomado por este
+try { if (-not $mutex.WaitOne(0)) { return } } catch [System.Threading.AbandonedMutexException] { }
 
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 

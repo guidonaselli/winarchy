@@ -67,7 +67,8 @@ impl Sampler {
             if size == 0 {
                 return None;
             }
-            let mut buf = vec![0u8; size as usize];
+            // u64: los ítems llevan punteros y doubles, un Vec<u8> no garantiza esa alineación
+            let mut buf = vec![0u64; (size as usize).div_ceil(8)];
             let items = buf.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
             if PdhGetFormattedCounterArrayW(c, PDH_FMT_DOUBLE, &mut size, &mut count, Some(items)) != 0 {
                 return None;
@@ -165,11 +166,7 @@ pub fn endpoint() -> Option<IAudioEndpointVolume> {
     }
 }
 
-// Requiere COM inicializado en el hilo que llama (igual que `adjust_volume` y `toggle_mute`).
-pub fn volume() -> Option<(u32, bool)> {
-    read_volume(&endpoint()?)
-}
-
+// Requieren COM inicializado en el hilo que llama; la interfaz los pide por `system::audio`.
 pub fn read_volume(vol: &IAudioEndpointVolume) -> Option<(u32, bool)> {
     unsafe { Some(((vol.GetMasterVolumeLevelScalar().ok()? * 100.0).round() as u32, vol.GetMute().ok()?.as_bool())) }
 }
