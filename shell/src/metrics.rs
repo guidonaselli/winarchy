@@ -158,21 +158,23 @@ pub fn battery() -> Option<(u8, bool)> {
     (p.BatteryFlag & 128 == 0 && p.BatteryLifePercent <= 100).then_some((p.BatteryLifePercent, p.ACLineStatus == 1))
 }
 
-pub fn endpoint() -> Option<IAudioEndpointVolume> {
-    unsafe {
-        let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
-        let dev = en.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
-        dev.Activate(CLSCTX_ALL, None).ok()
-    }
+unsafe fn default_device() -> Option<windows::Win32::Media::Audio::IMMDevice> {
+    let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+    en.GetDefaultAudioEndpoint(eRender, eConsole).ok()
 }
 
-pub fn default_output_id() -> Option<String> {
+pub fn endpoint() -> Option<IAudioEndpointVolume> {
+    unsafe { default_device()?.Activate(CLSCTX_ALL, None).ok() }
+}
+
+// id y control del mismo dispositivo: pedidos por separado, un cambio en el medio los cruza
+pub fn default_output() -> Option<(String, IAudioEndpointVolume)> {
     unsafe {
-        let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
-        let raw = en.GetDefaultAudioEndpoint(eRender, eConsole).ok()?.GetId().ok()?;
+        let device = default_device()?;
+        let raw = device.GetId().ok()?;
         let id = raw.to_string().ok();
         windows::Win32::System::Com::CoTaskMemFree(Some(raw.0 as *const _));
-        id
+        Some((id?, device.Activate(CLSCTX_ALL, None).ok()?))
     }
 }
 
