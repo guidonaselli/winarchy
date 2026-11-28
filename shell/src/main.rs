@@ -1151,11 +1151,12 @@ unsafe extern "system" fn strip_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
             LRESULT(0)
         }
         WM_CMD_TRAY => {
-            dock::show_tray();
+            dock::open_tray_from_menu();
             LRESULT(0)
         }
         WM_CMD_TRAY_DISMISS => {
             dock::dismiss_tray();
+            tray_flyout::close();
             LRESULT(0)
         }
         WM_CMD_TOGGLE_DESKTOP => {

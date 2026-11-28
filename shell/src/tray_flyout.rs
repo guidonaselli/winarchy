@@ -171,10 +171,8 @@ pub fn toggle(anchor: R, mon: (i32, i32, i32, i32), bottom: bool, scale: f32, th
 }
 
 pub fn close() {
-    if let Some(h) = with(|f| {
-        f.open = false;
-        f.hwnd
-    }) {
+    // cada Esc del sistema llega acá: cerrada, no se vuelve a animar
+    if let Some(h) = with(|f| std::mem::replace(&mut f.open, false).then_some(f.hwnd)).flatten() {
         unsafe {
             let _ = KillTimer(h, T_WATCH);
             start_anim(h);
