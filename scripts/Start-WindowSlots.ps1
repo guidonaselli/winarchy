@@ -36,7 +36,8 @@ if ((Test-Path $log) -and (Get-Item $log).Length -gt 1MB) { Move-Item $log "$log
 function Write-Log {
     param([string]$Message)
     if ((Test-Path $log) -and (Get-Item $log).Length -gt 1MB) { Move-Item $log "$log.1" -Force -ErrorAction SilentlyContinue }
-    "{0:yyyy-MM-dd HH:mm:ss} {1}" -f (Get-Date), $Message | Add-Content -Path $log -Encoding UTF8
+    # un log bloqueado no puede terminar el reconciliador
+    try { "{0:yyyy-MM-dd HH:mm:ss} {1}" -f (Get-Date), $Message | Add-Content -Path $log -Encoding UTF8 } catch { }
 }
 
 $debounceMs = 800
@@ -70,7 +71,7 @@ while ($true) {
             $pipeName, [System.IO.Pipes.PipeDirection]::In, 1,
             [System.IO.Pipes.PipeTransmissionMode]::Byte, [System.IO.Pipes.PipeOptions]::Asynchronous)
         $null = Invoke-WinarchyKomorebic subscribe-pipe $pipeName
-        $server.WaitForConnection()
+        if (-not $server.WaitForConnectionAsync().Wait(10000)) { throw 'komorebi did not connect to the pipe' }
         $reader = New-Object System.IO.StreamReader($server)
 
         # Hilo que sólo drena el pipe: mantiene a komorebi desbloqueado mientras el hilo

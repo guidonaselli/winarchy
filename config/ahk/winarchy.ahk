@@ -247,11 +247,8 @@ KomorebiWindows() {
     found := Map()
     try {
         tmp := A_Temp '\winarchy-alttab.json'
-        Run(A_ComSpec ' /c ""' KomorebicExe '" state > "' tmp '""', , 'Hide', &pid)
-        if ProcessWaitClose(pid, 1) {   ; acotado: un komorebi colgado no puede congelar Alt+Tab
-            Run('taskkill /T /F /PID ' pid, , 'Hide')   ; con /T cae también el komorebic que sigue esperando
+        if !RunBounded(A_ComSpec ' /c ""' KomorebicExe '" state > "' tmp '""', 1)
             return found
-        }
         json := FileRead(tmp), pos := 1
         while pos := RegExMatch(json, '"hwnd":\s*(\d+)', &m, pos)
             found[Integer(m[1])] := true, pos += m.Len
@@ -260,10 +257,13 @@ KomorebiWindows() {
 }
 
 AltTabCandidate(hwnd) {
-    if WinGetTitle(hwnd) = '' || (WinGetExStyle(hwnd) & 0x80) && !(WinGetExStyle(hwnd) & 0x40000)
-        return false
-    DllCall('dwmapi\DwmGetWindowAttribute', 'ptr', hwnd, 'uint', 14, 'int*', &cloaked := 0, 'uint', 4)
-    return !cloaked && ProcessNameOf(hwnd) != 'winarchy-shell.exe'
+    try {   ; la ventana puede cerrarse mientras se arma la lista
+        if WinGetTitle(hwnd) = '' || (WinGetExStyle(hwnd) & 0x80) && !(WinGetExStyle(hwnd) & 0x40000)
+            return false
+        DllCall('dwmapi\DwmGetWindowAttribute', 'ptr', hwnd, 'uint', 14, 'int*', &cloaked := 0, 'uint', 4)
+        return !cloaked && ProcessNameOf(hwnd) != 'winarchy-shell.exe'
+    }
+    return false
 }
 
 ; Una ventana protegida (anti-cheat, otro usuario) niega el nombre de su proceso: nunca es de Winarchy.
@@ -301,6 +301,15 @@ Wezterm(args := '') {
     }
 }
 
+; false: venció el plazo y se mató el árbol; un komorebi colgado no puede congelar un atajo
+RunBounded(command, seconds) {
+    Run(command, , 'Hide', &pid)
+    if !ProcessWaitClose(pid, seconds)
+        return true
+    Run('taskkill /T /F /PID ' pid, , 'Hide')   ; con /T cae también el komorebic que sigue esperando
+    return false
+}
+
 Komorebic(cmd) {
     Run('"' KomorebicExe '" ' cmd, , 'Hide')
 }
@@ -317,7 +326,8 @@ FocusWorkspace(index) {
 KomorebiState(first := '') {
     global KomorebicExe
     tmp := A_Temp '\winarchy-state.json'
-    RunWait(A_ComSpec ' /c "' (first ? '"' KomorebicExe '" ' first ' & ' : '') '"' KomorebicExe '" state > "' tmp '""', , 'Hide')
+    if !RunBounded(A_ComSpec ' /c "' (first ? '"' KomorebicExe '" ' first ' & ' : '') '"' KomorebicExe '" state > "' tmp '""', 2)
+        throw Error('komorebi did not answer')
     doc := ComObject('htmlfile')
     doc.write('<meta http-equiv="X-UA-Compatible" content="IE=edge">')
     return doc.parentWindow.JSON.parse(FileRead(tmp))
@@ -636,10 +646,10 @@ WLog(text) {
     try FileAppend(FormatTime(, 'yyyy-MM-dd HH:mm:ss') '.' A_MSec ' ahk ' text '`n', path, 'UTF-8-RAW')
 }
 
-; devuelve 0: queda además el aviso normal de AutoHotkey
+; devuelve 1: sin el diálogo de AutoHotkey, que deja trabado el atajo o el timer hasta que alguien lo cierra
 LogAhkError(err, mode) {
     try WLog('ERROR ' (IsObject(err) ? err.Message ' ' err.Extra ' @ ' err.File ':' err.Line : String(err)))
-    return 0
+    return 1
 }
 
 ; Dónde quedó el lanzador y dónde estaba el mouse: para diagnosticar una ventana fuera de la vista.

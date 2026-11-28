@@ -2108,15 +2108,23 @@ pub(crate) unsafe fn raise(hwnd: HWND) {
     if SetForegroundWindow(hwnd).as_bool() || IsHungAppWindow(hwnd).as_bool() {
         return;
     }
-    let foreground = GetForegroundWindow();
-    let fg_thread = if IsHungAppWindow(foreground).as_bool() { 0 } else { GetWindowThreadProcessId(foreground, None) };
-    let me = GetCurrentThreadId();
-    let attached = fg_thread != 0 && fg_thread != me && AttachThreadInput(me, fg_thread, true).as_bool();
-    let _ = BringWindowToTop(hwnd);
-    let _ = SetForegroundWindow(hwnd);
-    if attached {
-        let _ = AttachThreadInput(me, fg_thread, false);
-    }
+    // en hilo aparte: una app ocupada hace menos de 5 s no figura colgada y BringWindowToTop la espera
+    let target = hwnd.0 as isize;
+    std::thread::spawn(move || unsafe {
+        let hwnd = HWND(target as *mut _);
+        // AttachThreadInput exige que el hilo ya tenga cola de mensajes
+        let mut msg = MSG::default();
+        let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+        let foreground = GetForegroundWindow();
+        let fg_thread = if IsHungAppWindow(foreground).as_bool() { 0 } else { GetWindowThreadProcessId(foreground, None) };
+        let me = GetCurrentThreadId();
+        let attached = fg_thread != 0 && fg_thread != me && AttachThreadInput(me, fg_thread, true).as_bool();
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+        if attached {
+            let _ = AttachThreadInput(me, fg_thread, false);
+        }
+    });
 }
 
 unsafe fn set_activatable(h: HWND, on: bool) {
