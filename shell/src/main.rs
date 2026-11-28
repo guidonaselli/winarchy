@@ -830,6 +830,31 @@ unsafe fn animations_enabled() -> bool {
     on.as_bool()
 }
 
+// Explorer las oculta al arrancar; sin él Windows las dibuja como recortes de título sobre el escritorio
+unsafe fn hide_minimized_stubs() -> windows::core::Result<()> {
+    let size = std::mem::size_of::<MINIMIZEDMETRICS>() as u32;
+    let mut metrics = MINIMIZEDMETRICS { cbSize: size, ..Default::default() };
+    let none = SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0);
+    SystemParametersInfoW(SPI_GETMINIMIZEDMETRICS, size, Some(&mut metrics as *mut _ as *mut _), none)?;
+    metrics.iArrange = MINIMIZEDMETRICS_ARRANGE(metrics.iArrange.0 | ARW_HIDE);
+    SystemParametersInfoW(SPI_SETMINIMIZEDMETRICS, size, Some(&mut metrics as *mut _ as *mut _), none)
+}
+
+// Windows solo oculta las minimizadas si además hay una ventana de tareas; user32!{Get,Set}TaskmanWindow no están en la crate `windows`
+unsafe fn set_taskman(strip: HWND, claim: bool) -> bool {
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    let Ok(user32) = GetModuleHandleW(w!("user32.dll")) else { return false };
+    let (Some(get), Some(set)) = (GetProcAddress(user32, windows::core::s!("GetTaskmanWindow")), GetProcAddress(user32, windows::core::s!("SetTaskmanWindow"))) else { return false };
+    let get: unsafe extern "system" fn() -> HWND = std::mem::transmute(get);
+    let set: unsafe extern "system" fn(HWND) -> BOOL = std::mem::transmute(set);
+    if claim {
+        set(strip).as_bool()
+    } else {
+        // Explorer registra la suya al volver: solo se suelta si todavía es la nuestra
+        get() != strip || set(HWND::default()).as_bool()
+    }
+}
+
 unsafe fn fullscreen_busy() -> bool {
     !desktop::is_host_window(GetForegroundWindow()) && matches!(SHQueryUserNotificationState(), Ok(s) if s == QUNS_BUSY || s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE)
 }
@@ -1216,12 +1241,14 @@ unsafe extern "system" fn strip_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
         }
         WM_CMD_RETURN_FAILED => {
             RETURN_TO_EXPLORER_PENDING.store(false, std::sync::atomic::Ordering::Release);
+            set_taskman(h, true);
             LRESULT(0)
         }
         WM_DESTROY => {
             if with(|s| s.strip) == h {
                 exit_log("main window destroyed");
                 desktop::shutdown();
+                set_taskman(h, false);
                 dock::restore_native_taskbar();
                 PostQuitMessage(0);
             }
@@ -1241,6 +1268,7 @@ fn request_explorer_return(hwnd: HWND) {
     if RETURN_TO_EXPLORER_PENDING.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
         return;
     }
+    unsafe { set_taskman(hwnd, false) };
     let target = hwnd.0 as isize;
     if std::thread::Builder::new().name("explorer-return".into()).spawn(move || {
         let message = if dock::start_system_explorer() { WM_CMD_RETURN_READY } else { WM_CMD_RETURN_FAILED };
@@ -1249,6 +1277,7 @@ fn request_explorer_return(hwnd: HWND) {
             RETURN_TO_EXPLORER_PENDING.store(false, Ordering::Release);
         }
     }).is_err() {
+        unsafe { set_taskman(hwnd, true) };
         RETURN_TO_EXPLORER_PENDING.store(false, Ordering::Release);
     }
 }
@@ -1650,6 +1679,12 @@ fn main() {
         });
         let uwphost = if session_shell { uwphost::helper(&root) } else { None };
         if session_shell {
+            if let Err(error) = hide_minimized_stubs() {
+                boot_log(&root, &format!("minimized windows stay visible: {error}"));
+            }
+            if !set_taskman(strip, true) {
+                boot_log(&root, "minimized windows stay visible: taskman window not registered");
+            }
             desktop::init(&theme.background, &root, com_initialized, uwphost.is_some());
             wpn::start_relay();
             start::init(&root, &theme);
