@@ -22,7 +22,7 @@ games and Windows-only software. It is not a clone or a Linux layer.
 - **[Themes](docs/themes.md)** applied atomically, with rollback, to the shell, komorebi, WezTerm, Windows Terminal,
   Flow Launcher, Neovim, btop and optional editors; `auto-accent` follows the Windows accent.
 - **A themed terminal**: WezTerm plus starship, fzf, zoxide, eza and bat on PowerShell 7.
-- **Game mode**: games are never tiled and hotkeys step aside in fullscreen.
+- **Game mode**: games are never tiled and the launcher stays closed over fullscreen.
 - **Files**, a native file manager in Rust (build it from `files/` until a release ships it), and an optional
   voice assistant.
 - **One update channel** and a `doctor` that says what is wrong and how to fix it.

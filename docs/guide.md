@@ -28,7 +28,8 @@ Your own customization goes in `config/pwsh/user.ps1` (gitignored), loaded last 
 Winarchy treats gaming as a real requirement, not an afterthought.
 
 - registered games are never tiled
-- fullscreen game windows suspend SUPER hotkeys automatically
+- SUPER hotkeys stay live in games, except that `SUPER+Space` / `SUPER+S` do not open Flow over a
+  fullscreen game or video (Flow's own `Alt+Space` still does)
 - manual overrides are available when needed
 
 ```powershell

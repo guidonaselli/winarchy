@@ -740,6 +740,12 @@ ToggleFlow() {
     flow := EnvGet('LOCALAPPDATA') '\FlowLauncher\Flow.Launcher.exe'
     if !FileExist(flow)
         return 0
+    ; no se abre sobre un juego o video a pantalla completa; si ya está abierto, sí se puede cerrar
+    ; con borde redimensionable es una app maximizada, no un juego
+    if !WinExist(FlowWindow) && CoversMonitor(front := WinExist('A')) && !(WinGetStyle(front) & 0x40000) {
+        WLog('flow skipped: fullscreen window in front')
+        return 0
+    }
     if ProcessExist('Flow.Launcher.exe') {
         wasVisible := WinExist(FlowWindow)
         Send('!{Space}')   ; sin {Blind}: un Win-up crudo con Win apretada abre el menú Inicio
@@ -2344,6 +2350,24 @@ GamesStamp() {
 }
 GamesSeen := GamesStamp()
 
+; sin WS_CAPTION y del tamaño de su monitor; el escritorio y la shell no cuentan
+CoversMonitor(hwnd) {
+    try {
+        if WinGetStyle(hwnd) & 0xC00000
+            return false
+        exe := StrLower(WinGetProcessName(hwnd))
+        if exe = 'explorer.exe' || exe = 'searchhost.exe' || exe = 'yasb.exe' || exe = 'winarchy-shell.exe'
+            return false
+        WinGetPos(&x, &y, &w, &h, hwnd)
+        loop MonitorGetCount() {
+            MonitorGet(A_Index, &l, &t, &r, &b)
+            if (x <= l && y <= t && x + w >= r && y + h >= b)
+                return true
+        }
+    }
+    return false
+}
+
 ; --- Game-mode watcher (≥1 s, costo CPU despreciable) --------------------------
 GameModeActive := false
 SetTimer(GameWatch, 1000)
@@ -2371,27 +2395,9 @@ GameWatch() {
         }
     }
 
-    ; 3) Red de seguridad: fullscreen-exclusive (sin caption, tamaño = monitor)
-    if !active {
-        try {
-            hwnd := WinGetID('A')
-            style := WinGetStyle(hwnd)
-            if !(style & 0xC00000) {            ; sin WS_CAPTION
-                WinGetPos(&x, &y, &w, &h, hwnd)
-                ; cubre el monitor donde está (chequeo sobre todos los monitores)
-                loop MonitorGetCount() {
-                    MonitorGet(A_Index, &l, &t, &r, &b)
-                    if (x <= l && y <= t && x + w >= r && y + h >= b) {
-                        exe := StrLower(WinGetProcessName(hwnd))
-                        ; nunca tratar shell/escritorio como juego
-                        if exe != 'explorer.exe' && exe != 'searchhost.exe' && exe != 'yasb.exe' && exe != 'winarchy-shell.exe'
-                            active := true
-                        break
-                    }
-                }
-            }
-        }
-    }
+    ; 3) Red de seguridad: fullscreen-exclusive
+    if !active
+        active := CoversMonitor(WinExist('A'))
 
     ; NO se suspenden los hotkeys en game-mode: igual que la tecla Windows, siguen
     ; vivos durante el juego. game-mode NO pausa komorebi (solo flota la ventana del
