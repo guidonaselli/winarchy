@@ -149,15 +149,17 @@ AltTabStep(dir, cancel := false) {
         SetTimer(AltTabRelease, 0)
         if shown
             ShellIsland('switcher.hide')
-        if idx >= 0 && !cancel
-            AltTabActivate(list[idx + 1])
+        chosen := idx >= 0 && !cancel ? list[idx + 1] : 0
         shown := false
         idx := -1
         AltTabOpened := false
+        if chosen   ; con el estado ya limpio: si activar falla, no quedan teclas capturadas
+            AltTabActivate(chosen)
         return
     }
     if idx < 0 {
         AltTabOpened := true   ; antes de armar la lista: un Esc o una flecha temprana no se escapa a la app
+        built := false
         try {
             list := []
             AltTabRemember()
@@ -182,9 +184,10 @@ AltTabStep(dir, cancel := false) {
             if list.Length < (current ? 2 : 1) {
                 return
             }
-            idx := current || dir < 0 ? 0 : -1
+            idx := current || dir < 0 ? 0 : -1   ; -1 vale: el primer paso lo lleva a 0
+            built := true
         } finally {
-            if idx < 0   ; un error o una lista corta no dejan flechas y Esc capturados
+            if !built   ; un error o una lista corta no dejan flechas y Esc capturados
                 AltTabOpened := false
         }
     }
