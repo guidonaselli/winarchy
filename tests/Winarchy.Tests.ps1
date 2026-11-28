@@ -3,41 +3,43 @@
 BeforeAll {
     $script:Root = Split-Path $PSScriptRoot -Parent
     Import-Module (Join-Path $script:Root 'module\Winarchy\Winarchy.psd1') -Force
-    $script:PriorLog = $env:WINARCHY_LOG
-    $env:WINARCHY_LOG = Join-Path ([IO.Path]::GetTempPath()) "winarchy-tests-$PID.log"
+    $script:PriorLog = $env:WINARCHY_TEST_LOG
+    $env:WINARCHY_TEST_LOG = Join-Path ([IO.Path]::GetTempPath()) "winarchy-tests-$PID.log"
 }
 
 AfterAll {
-    Remove-Item $env:WINARCHY_LOG, "$env:WINARCHY_LOG.1" -ErrorAction SilentlyContinue
-    $env:WINARCHY_LOG = $script:PriorLog
+    Remove-Item $env:WINARCHY_TEST_LOG, "$env:WINARCHY_TEST_LOG.1" -ErrorAction SilentlyContinue
+    $env:WINARCHY_TEST_LOG = $script:PriorLog
 }
 
 Describe 'Write-WinarchyLog' {
-    It 'writes where WINARCHY_LOG points' {
+    It 'writes where WINARCHY_TEST_LOG points' {
         InModuleScope Winarchy {
             Mock Get-WinarchyStateDir { throw 'the machine log must not be touched' }
-            $prior = $env:WINARCHY_LOG
-            $env:WINARCHY_LOG = Join-Path $TestDrive 'elsewhere.log'
+            $prior = $env:WINARCHY_TEST_LOG
+            $env:WINARCHY_TEST_LOG = Join-Path $TestDrive 'elsewhere.log'
             try {
                 Write-WinarchyLog 'x'
-                Get-Content $env:WINARCHY_LOG | Should -Match 'x$'
+                Get-Content $env:WINARCHY_TEST_LOG | Should -Match 'x$'
             }
-            finally { $env:WINARCHY_LOG = $prior }
+            finally { $env:WINARCHY_TEST_LOG = $prior }
         }
     }
 
     It 'writes one line per event and rotates past 512 KB' {
         InModuleScope Winarchy {
-            $prior = $env:WINARCHY_LOG
-            $env:WINARCHY_LOG = $null
-            Mock Get-WinarchyStateDir { "$TestDrive" }
-            $log = Join-Path $TestDrive 'winarchy.log'
-            Set-Content $log ('x' * 600KB)
-            Write-WinarchyLog "a`r`nb"
-            Test-Path "$log.1" | Should -BeTrue
-            @(Get-Content $log).Count | Should -Be 1
-            Get-Content $log | Should -Match 'cli\[\d+\] a \| b$'
-            $env:WINARCHY_LOG = $prior
+            $prior = $env:WINARCHY_TEST_LOG
+            $env:WINARCHY_TEST_LOG = $null
+            try {
+                Mock Get-WinarchyStateDir { "$TestDrive" }
+                $log = Join-Path $TestDrive 'winarchy.log'
+                Set-Content $log ('x' * 600KB)
+                Write-WinarchyLog "a`r`nb"
+                Test-Path "$log.1" | Should -BeTrue
+                @(Get-Content $log).Count | Should -Be 1
+                Get-Content $log | Should -Match 'cli\[\d+\] a \| b$'
+            }
+            finally { $env:WINARCHY_TEST_LOG = $prior }
         }
     }
 }
