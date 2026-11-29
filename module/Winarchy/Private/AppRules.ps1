@@ -505,11 +505,12 @@ function Set-WinarchyWindowPlacement {
     <# Una sola ubicación del usuario por app; `default` la quita y rigen las reglas heredadas. #>
     param(
         [Parameter(Mandatory)][string]$Exe,
-        [Parameter(Mandatory)][ValidateSet('default', 'float', 'ignore')][string]$Placement
+        [Parameter(Mandatory)][ValidateSet('default', 'tile', 'float', 'ignore')][string]$Placement
     )
     if ($Exe -notlike '*.exe') { $Exe = "$Exe.exe" }
     if ($Exe -match '["\\/]') { throw "Invalid exe name '$Exe': pass the process file name only (e.g. `"My Game.exe`")." }
-    $wanted = @{ default = ''; float = 'floating'; ignore = 'ignore' }[$Placement]
+    # `tile` es `manage`: la única forma de tilear una app que una capa de abajo flota o ignora
+    $wanted = @{ default = ''; tile = 'manage'; float = 'floating'; ignore = 'ignore' }[$Placement]
     $path = Get-WinarchyUserRulesPath
     $rules = if (Test-Path $path) { Import-WinarchyToml -Path $path } else { $null }
     $current = @(foreach ($category in $script:AppRulePlacement.Keys) {
@@ -534,11 +535,9 @@ function Set-WinarchyWindowPlacement {
 }
 
 function Write-WinarchyPlacementIndex {
-    <# El menú lo lee al abrir: `exe<TAB>categoría<TAB>capa` de las reglas por exe que komorebi.json trae. #>
+    <# El menú lo lee al abrir: `exe<TAB>categoría<TAB>capa`. Por exe van la regla del usuario y la heredada
+       (la de Winarchy o, si no tiene, la de la comunidad), que es la que rige sin la suya. #>
     try {
-        $jsonPath = Join-Path (Get-WinarchyRoot) 'config\komorebi\komorebi.json'
-        if (-not (Test-Path $jsonPath)) { return }
-        $config = Get-Content $jsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
         $userPath = Get-WinarchyUserRulesPath
         $userRules = if (Test-Path $userPath) { Import-WinarchyToml -Path $userPath } else { $null }
         $layers = [ordered]@{
@@ -546,25 +545,20 @@ function Write-WinarchyPlacementIndex {
             winarchy = $script:BaseAppRules
             asc      = @(Get-WinarchyAscLayer -Disabled (Get-WinarchyDisabledAscApps -UserRules $userRules))
         }
-        $owners = @{}
-        foreach ($layer in $layers.Keys) {
-            foreach ($entry in $layers[$layer]) {
-                if (-not $entry -or $entry.Rule -is [array]) { continue }
-                $key = "$($entry.Category)|$($entry.Rule.id)"
-                if (-not $owners.ContainsKey($key)) { $owners[$key] = $layer }
-            }
-        }
-        $lines = @(foreach ($category in $script:AppRulePlacement.Keys) {
-                $property = $script:AppRulePlacement[$category]
-                if (-not $config.PSObject.Properties[$property]) { continue }
-                foreach ($rule in @($config.$property)) {
-                    if ($null -eq $rule -or $rule -is [array] -or $rule.kind -ne 'Exe') { continue }
-                    if ($rule.PSObject.Properties['matching_strategy']?.Value -notin $null, 'Equals', 'Legacy') { continue }
-                    $owner = $owners["$property|$($rule.id)"] ?? 'winarchy'
-                    "$($rule.id)`t$category`t$owner"
+        $names = @{}
+        foreach ($category in $script:AppRulePlacement.Keys) { $names[$script:AppRulePlacement[$category]] = $category }
+        $owner = @{}
+        $lines = @(foreach ($layer in $layers.Keys) {
+                foreach ($entry in $layers[$layer]) {
+                    if (-not $entry -or $entry.Rule -is [array] -or -not $names.ContainsKey($entry.Category)) { continue }
+                    $rule = $entry.Rule
+                    if ($rule.kind -ne 'Exe' -or $rule.PSObject.Properties['matching_strategy']?.Value -notin $null, 'Equals', 'Legacy') { continue }
+                    $key = "$($layer -eq 'user')|$($rule.id)".ToLowerInvariant()
+                    if (-not $owner.ContainsKey($key)) { $owner[$key] = $layer }
+                    if ($owner[$key] -eq $layer) { "$($rule.id)`t$($names[$entry.Category])`t$layer" }
                 }
             })
-        Set-WinarchyFileAtomic -Path (Join-Path (Get-WinarchyStateDir) 'placement-index.tsv') -Value (($lines -join "`n") + "`n")
+        Set-WinarchyFileAtomic -Path (Join-Path (Get-WinarchyStateDir) 'placement-index.tsv') -Value ((@($lines | Select-Object -Unique) -join "`n") + "`n")
     }
     catch { Write-WinarchyWarn "Could not write the placement index: $($_.Exception.Message)" }
 }

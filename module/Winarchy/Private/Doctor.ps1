@@ -152,7 +152,7 @@ function Invoke-WinarchyDoctor {
 
     # game-mode.flag es estado de sesión: si sobrevive a un crash/reboot, AHK arranca
     # creyéndose en juego y deja el AccentWatch inerte sin ninguna señal visible.
-    $gameFlag = Test-Path (Get-WinarchyGameModeFlag)
+    $gameFlag = (Test-Path (Get-WinarchyGameModeFlag)) -and -not (Test-WinarchyAutoGameFlag)
     $anyGameRunning = $false
     if ($gameFlag) {
         $running = (Get-Process -ErrorAction SilentlyContinue).ProcessName

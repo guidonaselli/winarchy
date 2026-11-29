@@ -74,7 +74,7 @@ winarchy screenshot [region|window|full]   # capture via ShareX (default: region
 winarchy game-mode on|off|status   # manual game mode
 winarchy game-mode add <exe>       # register a game (no tiling; excluded from Quick Accent)
 winarchy game-mode remove <exe>    # unregister a game you added (catalog games stay)
-winarchy window place <exe> float  # how its windows open: default|float|ignore
+winarchy window place <exe> float  # how its windows open: default|tile|float|ignore
 winarchy rules remove ignore exe <exe>  # drop one of your own rules.toml rules
 winarchy accent sync [--force]     # re-sync the dynamic theme with the Windows accent
 winarchy accent status             # system accent vs applied accent
@@ -103,7 +103,7 @@ Keep the axes separate; never auto-apply a self-update.
 ## Unified tray
 The whole stack presents **one** Winarchy tray icon, hosted by `winarchy.ahk`
 (icon = `assets\logo\winarchy.ico`). Its menu dispatches to the CLI (themes,
-reload, game mode, doctor, update, quit). When adding stack-level UX, extend this
+reload, this window, doctor, update, quit). When adding stack-level UX, extend this
 tray menu rather than introducing a second tray icon.
 
 ## Safe edit targets

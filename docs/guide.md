@@ -64,6 +64,7 @@ lets you capture the arrangement instead of declaring it:
 ```powershell
 winarchy layout save      # remember where every app currently lives (monitor, workspace, tile)
 winarchy layout list      # review what was captured
+winarchy layout save <exe>   # only that app, in effect right away (menu: This window)
 winarchy layout forget <exe>
 ```
 
@@ -161,12 +162,15 @@ asc = "GOG Galaxy"            # drop that community entry entirely, by app name
 a separate layer, not the same file.
 
 ```powershell
-winarchy window place zen.exe float   # default | float | ignore: your one placement for that app
+winarchy window place zen.exe float   # default | tile | float | ignore: your one placement for that app
 winarchy rules remove ignore exe zen.exe   # drop one of your own rules
 winarchy rules explain zen.exe   # which rules match, and which layer won
 winarchy rules collisions        # community rules a higher layer overrode
 winarchy rules sync              # diff the upstream file (--apply to re-vendor it)
 ```
+
+komorebi only adds rules when it reloads: after dropping an `ignore` or `float` rule, new windows follow
+the change once komorebi restarts.
 
 `winarchy rules sync` shows the per-app diff before changing anything and flags which of
 those apps you have disabled locally. `winarchy doctor` reports the pinned revision and the

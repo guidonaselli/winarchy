@@ -2,12 +2,17 @@
 # El game-mode.flag lo vigila AHK para el estado/indicador; el accent-watcher queda inerte.
 
 function Get-WinarchyGameModeFlag { Join-Path (Get-WinarchyStateDir) 'game-mode.flag' }
+# AHK escribe `auto` mientras un juego registrado está al frente: no es un modo que el usuario haya activado
+function Test-WinarchyAutoGameFlag {
+    $flag = Get-WinarchyGameModeFlag
+    (Test-Path $flag) -and ([string](Get-Content $flag -Raw)).Trim() -eq 'auto'
+}
 function Get-WinarchyFloatedMarker { Join-Path (Get-WinarchyStateDir) 'game-mode-floated' }
 
 function Enable-WinarchyGameMode {
     param([int]$Delay)
     $flag = Get-WinarchyGameModeFlag
-    if (Test-Path $flag) { Write-WinarchyInfo 'Game-mode was already active.'; return }
+    if ((Test-Path $flag) -and -not (Test-WinarchyAutoGameFlag)) { Write-WinarchyInfo 'Game-mode was already active.'; return }
     if ($Delay -gt 0) {
         Write-WinarchyInfo "Switch to the game now; enabling game mode in $Delay s..."
         Start-Sleep -Seconds $Delay
