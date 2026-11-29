@@ -198,6 +198,7 @@ struct Menu {
     hl_a: f32,
     tick_at: std::time::Instant,
     tracking: bool,
+    cursor: (i32, i32),
 }
 
 const OPEN_MS: f32 = 150.0;
@@ -487,7 +488,7 @@ pub(crate) unsafe fn show(c: Ctx) {
     let owners = c.wins.iter().map(|id| { let mut pid = 0; GetWindowThreadProcessId(HWND(*id as *mut _), Some(&mut pid)); (*id, pid) }).collect();
     let closeable_wins = if c.picker { c.closeable_wins } else { Vec::new() };
     let anchor = crate::dock::PopupAnchor { owner: c.owner, cx: c.cx, bar: c.bar, bottom: c.bottom, mon: c.mon, scale: c.scale };
-    let menu = Menu { hwnd, acts: list, labels, target, close_all, owners, groups: c.groups, anchor, wins: c.wins, closeable_wins, launch: c.launch, recents: c.recents, key: c.key, hover: None, keyboard_selected: None, keyboard_close: false, close_hover: None, close_x, pos: POINT { x, y }, size: (w, h), row, pad, first: 0, visible, wheel_remainder: 0, animate: crate::dock::motion_enabled(&c.theme), theme: c.theme, scale: c.scale, born: std::time::Instant::now(), bottom: c.bottom, hl_y: 0.0, hl_a: 0.0, tick_at: std::time::Instant::now(), tracking: false };
+    let menu = Menu { hwnd, acts: list, labels, target, close_all, owners, groups: c.groups, anchor, wins: c.wins, closeable_wins, launch: c.launch, recents: c.recents, key: c.key, hover: None, keyboard_selected: None, keyboard_close: false, close_hover: None, close_x, pos: POINT { x, y }, size: (w, h), row, pad, first: 0, visible, wheel_remainder: 0, animate: crate::dock::motion_enabled(&c.theme), theme: c.theme, scale: c.scale, born: std::time::Instant::now(), bottom: c.bottom, hl_y: 0.0, hl_a: 0.0, tick_at: std::time::Instant::now(), tracking: false, cursor: crate::menu::cursor_pos() };
     paint(&menu);
     let animate = menu.animate;
     MENU.with(|m| *m.borrow_mut() = Some(menu));
@@ -857,6 +858,9 @@ unsafe extern "system" fn menu_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
+            if !MENU.with(|m| m.borrow_mut().as_mut().is_some_and(|m| crate::menu::pointer_moved(&mut m.cursor, crate::menu::cursor_pos()))) {
+                return LRESULT(0);
+            }
             let need_track = MENU.with(|m| m.borrow_mut().as_mut().is_some_and(|m| { let need = !m.tracking; m.tracking = true; need }));
             if need_track {
                 let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 });
