@@ -2578,8 +2578,11 @@ unsafe fn overflow_ctx(first_hidden: usize) -> Option<crate::dock_menu::Ctx> {
 }
 
 // Finalizar un proceso se lleva todas sus ventanas: las apps web instaladas comparten el del navegador.
+// shortcut: solo cuenta las ventanas que el dock ya lista; enumerarlas todas si una sin título o de otro escritorio se pierde así.
 pub(crate) fn group_endable(wins: &[isize]) -> bool {
-    let others: Vec<isize> = DOCKS.with(|v| v.borrow().iter().flat_map(|d| d.items.iter().flat_map(|i| i.wins.iter().copied())).filter(|w| !wins.contains(w)).collect());
+    let others: Vec<isize> = DOCKS.with(|v| v.borrow().iter().flat_map(|d| d.items.iter().filter(|i| !i.wins.iter().any(|w| wins.contains(w))).flat_map(|i| i.wins.iter().copied())).collect());
+    // una ventana cerrada con el menú abierto no impide finalizar las demás
+    let wins: Vec<isize> = wins.iter().copied().filter(|w| unsafe { IsWindow(HWND(*w as *mut _)) }.as_bool()).collect();
     let pid = |w: &isize| unsafe {
         let mut pid = 0;
         GetWindowThreadProcessId(HWND(*w as *mut _), Some(&mut pid));

@@ -778,7 +778,10 @@ fn activate(i: usize) {
         Some(Act::CloseAll) => m.close_all.iter().copied().for_each(close),
         // el grupo se vuelve a mirar: otra celda pudo aparecer en el mismo proceso con el menú abierto
         Some(Act::EndTask) if crate::dock::group_endable(&m.wins) => end_task(m.owners.clone()),
-        Some(Act::EndTask) => crate::notify(t(K::EndTaskFailed)),
+        Some(Act::EndTask) => {
+            log("dock: end task refused, the process is protected or owns another cell");
+            crate::notify(t(K::EndTaskFailed));
+        }
         None => {}
     });
     if !is_open() { crate::dock::end_keyboard(false); }
@@ -828,7 +831,7 @@ fn end_task(owners: Vec<(isize, u32)>) {
                 continue;
             }
             if pid != owner || !endable(&crate::dock::exe_of(h)) {
-                log(&format!("dock: end task skipped, window now belongs to pid {pid}"));
+                log(&format!("dock: end task skipped for pid {pid}: the window changed owner or the process is protected"));
                 failed = true;
             } else if EndTask(h, false.into(), true.into()).as_bool() {
                 ended.push(pid);
