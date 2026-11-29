@@ -2310,9 +2310,26 @@ Describe 'Menu actions on the window in front' {
     }
 
     It 'passes the original wallpaper path through picker items' {
-        Get-AhkFunction 'WallpaperItems' | Should -Match "background set.*A_LoopFileFullPath\)\)"
+        Get-AhkFunction 'WallpaperItems' | Should -Match "background set.*backgrounds.' name"
         Get-AhkFunction 'PickerItem' | Should -Match "source := ''"
         Get-AhkFunction 'PickerItem' | Should -Match 'source:\s*source'
+    }
+
+    It 'orders wallpapers like the command line does' {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        $body = "n := []`nfor f in ['a.jpg', '_cover.jpg', 'B.png', '10.jpg', '2.jpg']`n    InsertSorted(n, f)`nfor f in n`n    Say(f)"
+        $expected = 'a.jpg', '_cover.jpg', 'B.png', '10.jpg', '2.jpg' | Sort-Object
+        @(Invoke-Ahk -Functions 'InsertSorted' -Body $body) | Should -Be $expected
+    }
+
+    It 'mixes the dimmed text colour between foreground and background' {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        Invoke-Ahk -Functions 'MixColors' -Body "Say(MixColors('ffffff', '000000', 0.6))" | Should -Be '999999'
+    }
+
+    It 'ignores a pointer that has not moved since the palette opened' {
+        Get-AhkFunction 'PalOpen' | Should -Match 'mouse:\s*CursorPoint\(\)'
+        Get-AhkFunction 'PalMouseMove' | Should -Match '\(point := CursorPoint\(\)\) = Pal\.mouse'
     }
 
     It 'checks source freshness before displaying a picker preview' {

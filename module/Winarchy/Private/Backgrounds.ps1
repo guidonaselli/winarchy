@@ -42,7 +42,7 @@ function Update-WinarchyBackgroundThumbs {
         if ((Test-Path -LiteralPath $thumb) -and
             (Get-Item -LiteralPath $thumb).LastWriteTimeUtc -ge (Get-Item -LiteralPath $source).LastWriteTimeUtc) { continue }
         $sourceTime = (Get-Item -LiteralPath $source).LastWriteTimeUtc
-        $image = $bitmap = $graphics = $null
+        $image = $bitmap = $graphics = $temp = $null
         try {
             $image = [System.Drawing.Image]::FromFile($source)
             $bitmap = [System.Drawing.Bitmap]::new(640, 360)
@@ -59,7 +59,10 @@ function Update-WinarchyBackgroundThumbs {
             (Get-Item -LiteralPath $thumb).LastWriteTimeUtc = $sourceTime
         }
         catch { Write-WinarchyWarn "No preview for '$file': $($_.Exception.Message)" }
-        finally { foreach ($item in $graphics, $bitmap, $image) { if ($item) { $item.Dispose() } } }
+        finally {
+            foreach ($item in $graphics, $bitmap, $image) { if ($item) { $item.Dispose() } }
+            if ($temp) { Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue }
+        }
     }
 }
 

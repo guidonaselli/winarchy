@@ -945,7 +945,10 @@ SetupTray() {
 
 FillNativeMenu(m, items) {
     for it in items {
-        if it.HasOwnProp('sub') {
+        if it.HasOwnProp('header') {
+            m.Add(it.text, (*) => 0)
+            m.Disable(it.text)
+        } else if it.HasOwnProp('sub') {
             sub := Menu()
             FillNativeMenu(sub, it.sub)
             m.Add(it.text, sub)
@@ -1778,15 +1781,17 @@ WallpaperItems() {
     theme := CurrentThemeName()
     if (theme = '')
         return [{header: true, text: 'Choose a theme first'}]
-    chosen := '', items := [], found := false
+    chosen := '', names := [], items := [], found := false
     try if RegExMatch(FileRead(StateDir '\backgrounds.toml', 'UTF-8'), 'm)^"?\Q' theme '\E"?\s*=\s*"([^"]*)"', &m)
         chosen := m[1]
     loop files RepoRoot '\themes\' theme '\backgrounds\*'
-        if RegExMatch(A_LoopFileExt, 'i)^(jpe?g|png|bmp)$') {
-            found |= (A_LoopFileName = chosen)
-            items.Push(PickerItem(A_LoopFileName, A_LoopFileName = chosen, StateDir '\thumbs\' theme '\' A_LoopFileName '.png',
-                'background thumbs "' theme '"', 'background set "' A_LoopFileName '"', A_LoopFileFullPath))
-        }
+        if RegExMatch(A_LoopFileExt, 'i)^(jpe?g|png|bmp)$')
+            InsertSorted(names, A_LoopFileName)
+    for name in names {
+        found |= (name = chosen)
+        items.Push(PickerItem(name, name = chosen, StateDir '\thumbs\' theme '\' name '.png',
+            'background thumbs "' theme '"', 'background set "' name '"', RepoRoot '\themes\' theme '\backgrounds\' name))
+    }
     if !items.Length {
         dynamic := false
         try dynamic := RegExMatch(FileRead(RepoRoot '\themes\' theme '\theme.toml', 'UTF-8'), 'm)^\s*dynamic_accent\s*=\s*true')
@@ -1795,6 +1800,13 @@ WallpaperItems() {
     if !found
         items[1].current := true, items[1].hint := 'Active'
     return items
+}
+
+InsertSorted(names, name) {
+    at := 1
+    while (at <= names.Length && StrCompare(names[at], name, 'Locale') < 0)
+        at++
+    names.InsertAt(at, name)
 }
 
 OpenPicker(kind, *) {
@@ -2400,7 +2412,15 @@ ThemeColors() {
         c.mut := LTrim(IniRead(ini, 'colors', 'muted', c.mut), '#')
         c.font := IniRead(ini, 'font', 'family', c.font)
     }
+    c.dim := MixColors(c.fg, c.bg, 0.6)
     return c
+}
+
+MixColors(top, base, share) {
+    mixed := ''
+    for at in [1, 3, 5]
+        mixed .= Format('{:02x}', Round(('0x' SubStr(top, at, 2)) * share + ('0x' SubStr(base, at, 2)) * (1 - share)))
+    return mixed
 }
 
 ; Closes any open palette; true when it was showing `mode` (the hotkey toggles it).
@@ -2432,7 +2452,7 @@ PalOpen(mode, items, title) {
     PalSetFont(g, 's10 bold', c.font)
     crumb := g.Add('Text', Format('x{} y{} w{} h20 c{} 0x4280', pad, pad, w - pad * 2, c.ac), '')
     PalSetFont(g, 's12 norm', c.font)
-    g.Add('Text', Format('x{} y{} w24 h30 c{} 0x200', pad, pad + 30, c.mut), Chr(0xF002))
+    g.Add('Text', Format('x{} y{} w24 h30 c{} 0x200', pad, pad + 30, c.dim), Chr(0xF002))
     ed := g.Add('Edit', Format('x{} y{} w{} h30 -E0x200 -Multi Background{} c{}', pad + 28, pad + 34, w - pad * 2 - 28, c.bg, c.fg))
     SendMessage(0x1501, 1, StrPtr(WinarchyText(keys ? 'Filter by key or action' : 'Search')), ed)   ; EM_SETCUEBANNER
     g.Add('Text', Format('x{} y{} w{} h1 Background{}', pad, pad + 68, w - pad * 2, c.mut))
@@ -2461,11 +2481,11 @@ PalOpen(mode, items, title) {
     panelW := PickerPreviewWidth(workAreaDipW, w), panelH := Min(Round(panelW * 9 / 16), Max(1, workAreaDipH - 148))
     h := Max(h, y0 + panelH + pad)
     pic := g.Add('Picture', Format('x{} y{} w{} h{} Hidden', w, y0, Max(1, panelW), Max(1, panelH)))
-    note := g.Add('Text', Format('x{} y{} w{} h{} Hidden Center 0x200 c{}', w, y0, Max(1, panelW), Max(1, panelH), c.mut), '')
+    note := g.Add('Text', Format('x{} y{} w{} h{} Hidden Center 0x200 c{}', w, y0, Max(1, panelW), Max(1, panelH), c.dim), '')
     pv := {boxes: boxes, pic: pic, note: note, path: '', mtime: '', made: Map(), panelW: panelW, panelH: panelH, w0: w, h: h, extra: 0, left: wl, right: wr, shown: false}
     Pal := {gui: g, mode: mode, colors: c, labelW: labelW, hintW: hintW, pad: pad, pv: pv, items: items, title: title, stack: [], list: [],
         sel: 0, top: 1, rows: rows, rowH: rowH, y0: y0, x0: pad - 8, x1: pad + labelW + hintW + 8,
-        edit: ed, crumb: crumb, count: count, mouse: ''}
+        edit: ed, crumb: crumb, count: count, mouse: CursorPoint()}
     ed.OnEvent('Change', (*) => PalRefresh())
     g.OnEvent('Close', (*) => PalClose())
     PalRefresh()
@@ -2605,7 +2625,7 @@ PalDraw() {
             r.label.Opt('Background' (on ? c.ac : c.bg))
             r.hint.Opt('Background' (on ? c.ac : c.bg))
         }
-        r.label.SetFont((head ? 'bold' : 'norm') ' c' (on ? c.bg : head ? c.ac : e.HasOwnProp('empty') ? c.mut : c.fg))
+        r.label.SetFont((head ? 'bold' : 'norm') ' c' (on ? c.bg : head ? c.ac : e.HasOwnProp('empty') ? c.dim : c.fg))
         r.hint.SetFont('c' (on ? c.bg : c.fg))
         r.label.Text := ' ' e.text
         r.hint.Text := e.hint ' '
@@ -2681,9 +2701,12 @@ PalPicture(item) {
             try {
                 pv.pic.Value := Format('*w{} *h{} {}', pv.panelW * A_ScreenDPI // 96, pv.panelH * A_ScreenDPI // 96, item.pic)
                 pv.path := item.pic, pv.mtime := mtime
-            }
-        pv.note.Visible := false
-        pv.pic.Visible := (pv.path = item.pic)
+            } catch
+                pv.path := ''
+        shown := (pv.path = item.pic)
+        pv.note.Text := WinarchyText('No preview')
+        pv.note.Visible := !shown
+        pv.pic.Visible := shown
         return
     }
     if !pv.made.Has(item.make) {
@@ -2787,10 +2810,16 @@ PalIndexAtCursor(hwnd) {
     return (i <= Pal.list.Length && !Pal.list[i].HasOwnProp('header')) ? i : 0
 }
 
+CursorPoint() {
+    point := 0
+    DllCall('GetCursorPos', 'int64*', &point)
+    return point
+}
+
 PalMouseMove(wParam, lParam, msg, hwnd) {
-    if !IsObject(Pal) || (lParam = Pal.mouse)    ; ignore synthetic moves after a redraw
+    if !IsObject(Pal) || (point := CursorPoint()) = Pal.mouse    ; ignore moves where the pointer stayed put
         return
-    Pal.mouse := lParam
+    Pal.mouse := point
     if (i := PalIndexAtCursor(hwnd)) && (i != Pal.sel) {
         Pal.sel := i
         PalDraw()
