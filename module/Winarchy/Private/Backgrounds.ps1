@@ -41,6 +41,7 @@ function Update-WinarchyBackgroundThumbs {
         $thumb = Join-Path $dir "$file.png"
         if ((Test-Path -LiteralPath $thumb) -and
             (Get-Item -LiteralPath $thumb).LastWriteTimeUtc -ge (Get-Item -LiteralPath $source).LastWriteTimeUtc) { continue }
+        $sourceTime = (Get-Item -LiteralPath $source).LastWriteTimeUtc
         $image = $bitmap = $graphics = $null
         try {
             $image = [System.Drawing.Image]::FromFile($source)
@@ -55,6 +56,7 @@ function Update-WinarchyBackgroundThumbs {
             $temp = "$thumb.$PID.tmp"
             $bitmap.Save($temp, [System.Drawing.Imaging.ImageFormat]::Png)
             Move-Item -LiteralPath $temp -Destination $thumb -Force
+            (Get-Item -LiteralPath $thumb).LastWriteTimeUtc = $sourceTime
         }
         catch { Write-WinarchyWarn "No preview for '$file': $($_.Exception.Message)" }
         finally { foreach ($item in $graphics, $bitmap, $image) { if ($item) { $item.Dispose() } } }
@@ -64,10 +66,14 @@ function Update-WinarchyBackgroundThumbs {
 function Show-WinarchyPicker {
     <# El selector es de la paleta de AHK: se lo pide por flag. #>
     param([Parameter(Mandatory)][ValidateSet('theme', 'background')][string]$Kind)
-    if (-not (Test-WinarchyProcess 'AutoHotkey64')) {
+    $state = Get-WinarchyStateDir
+    $pidPath = Join-Path $state 'ahk.pid'
+    $ahkPid = if (Test-Path $pidPath) { (Get-Content $pidPath -Raw).Trim() -as [int] } else { $null }
+    $ahk = if ($ahkPid) { Get-Process -Id $ahkPid -ErrorAction SilentlyContinue } else { $null }
+    if (-not $ahk -or $ahk.ProcessName -notlike 'AutoHotkey*') {
         throw 'The picker needs the Winarchy hotkeys (AutoHotkey) running; run `winarchy reload`.'
     }
-    Set-Content -LiteralPath (Join-Path (Get-WinarchyStateDir) 'show-picker.flag') -Value $Kind -NoNewline
+    Set-Content -LiteralPath (Join-Path $state 'show-picker.flag') -Value $Kind -NoNewline
 }
 
 function Get-WinarchyLockScreenImage {

@@ -1761,8 +1761,8 @@ CurrentThemeName() {
 }
 
 ; make: comando que genera la vista previa cuando falta.
-PickerItem(name, current, pic, make, command) {
-    return {text: name, hint: current ? 'Active' : '', current: current, pic: pic, make: make, action: (*) => Winarchy(command)}
+PickerItem(name, current, pic, make, command, source := '') {
+    return {text: name, hint: current ? 'Active' : '', current: current, pic: pic, make: make, source: source, action: (*) => Winarchy(command)}
 }
 
 ThemeItems() {
@@ -1785,7 +1785,7 @@ WallpaperItems() {
         if RegExMatch(A_LoopFileExt, 'i)^(jpe?g|png|bmp)$') {
             found |= (A_LoopFileName = chosen)
             items.Push(PickerItem(A_LoopFileName, A_LoopFileName = chosen, StateDir '\thumbs\' theme '\' A_LoopFileName '.png',
-                'background thumbs "' theme '"', 'background set "' A_LoopFileName '"'))
+                'background thumbs "' theme '"', 'background set "' A_LoopFileName '"', A_LoopFileFullPath))
         }
     if !items.Length {
         dynamic := false
@@ -2420,7 +2420,10 @@ PalOpen(mode, items, title) {
     pad := 20, rowH := keys ? 28 : 32
     labelW := keys ? 250 : 330, hintW := keys ? 470 : 190
     w := pad * 2 + labelW + hintW
+    WorkAreaUnderMouse(&wl, &wt, &wr, &wb)
+    workAreaDipH := Floor((wb - wt) * 96 / A_ScreenDPI)
     n := keys ? 18 : Min(Max(items.Length, 8), 18)
+    n := PickerVisibleRows(workAreaDipH, rowH, n)
 
     g := Gui('-Caption +AlwaysOnTop +ToolWindow', 'WinarchyPalette')
     g.BackColor := c.bg
@@ -2454,10 +2457,12 @@ PalOpen(mode, items, title) {
     boxes := []
     loop 4
         boxes.Push(g.Add('Text', 'x0 y0 w1 h1 Hidden Background' c.mut))
-    pic := g.Add('Picture', Format('x{} y{} w440 h248 Hidden', w, y0))
-    note := g.Add('Text', Format('x{} y{} w440 h248 Hidden Center 0x200 c{}', w, y0, c.mut), '')
-    WorkAreaUnderMouse(&wl, &wt, &wr, &wb)
-    pv := {boxes: boxes, pic: pic, note: note, path: '', made: Map(), w0: w, h: h, extra: 0, left: wl, right: wr, shown: false}
+    workAreaDipW := Floor((wr - wl) * 96 / A_ScreenDPI)
+    panelW := PickerPreviewWidth(workAreaDipW, w), panelH := Min(Round(panelW * 9 / 16), Max(1, workAreaDipH - 148))
+    h := Max(h, y0 + panelH + pad)
+    pic := g.Add('Picture', Format('x{} y{} w{} h{} Hidden', w, y0, Max(1, panelW), Max(1, panelH)))
+    note := g.Add('Text', Format('x{} y{} w{} h{} Hidden Center 0x200 c{}', w, y0, Max(1, panelW), Max(1, panelH), c.mut), '')
+    pv := {boxes: boxes, pic: pic, note: note, path: '', mtime: '', made: Map(), panelW: panelW, panelH: panelH, w0: w, h: h, extra: 0, left: wl, right: wr, shown: false}
     Pal := {gui: g, mode: mode, colors: c, labelW: labelW, hintW: hintW, pad: pad, pv: pv, items: items, title: title, stack: [], list: [],
         sel: 0, top: 1, rows: rows, rowH: rowH, y0: y0, x0: pad - 8, x1: pad + labelW + hintW + 8,
         edit: ed, crumb: crumb, count: count, mouse: ''}
@@ -2615,7 +2620,7 @@ PalPreview() {
     item := (IsObject(e) && e.HasOwnProp('item')) ? e.item : ''
     lay := (IsObject(item) && item.HasOwnProp('layout')) ? item.layout : ''
     pictured := IsObject(item) && item.HasOwnProp('pic')
-    extra := (lay != '') ? 260 : pictured ? 460 : 0
+    extra := (lay != '') ? 260 : (pictured && pv.panelW) ? pv.panelW + 20 : 0
     if (extra != pv.extra) {
         pv.extra := extra
         if pv.shown {
@@ -2642,14 +2647,40 @@ PalPreview() {
     }
 }
 
-; Nunca decodifica el original: si falta la vista previa la pide a la CLI y vuelve a mirar.
+; WIN32_FILE_ATTRIBUTE_DATA stores ftLastWriteTime at byte 20.
+FileMtime(path) {
+    info := Buffer(36, 0)
+    if !DllCall('GetFileAttributesExW', 'ptr', StrPtr(path), 'int', 0, 'ptr', info)
+        return 0
+    return NumGet(info, 20, 'uint64')
+}
+
+; Nunca decodifica el original; la CLI genera las vistas que faltan o quedaron viejas.
+PickerPreviewWidth(workAreaDip, paletteDip) {
+    return Max(0, Min(440, workAreaDip - paletteDip - 20))
+}
+
+PickerVisibleRows(workAreaDip, rowHeight, requested) {
+    return Max(1, Min(requested, Floor((workAreaDip - 194) / rowHeight)))
+}
+
+PickerPreviewStale(source, pic) {
+    if !FileExist(pic)
+        return true
+    if (source = '' || !FileExist(source))
+        return false
+    sourceTime := FileMtime(source), picTime := FileMtime(pic)
+    return !picTime || !sourceTime || picTime < sourceTime
+}
+
 PalPicture(item) {
     pv := Pal.pv
-    if FileExist(item.pic) {
-        if (pv.path != item.pic)
+    if !PickerPreviewStale(item.source, item.pic) {
+        mtime := FileMtime(item.pic)
+        if (pv.path != item.pic || pv.mtime != mtime)
             try {
-                pv.pic.Value := Format('*w{} *h{} {}', 440 * A_ScreenDPI // 96, 248 * A_ScreenDPI // 96, item.pic)
-                pv.path := item.pic
+                pv.pic.Value := Format('*w{} *h{} {}', pv.panelW * A_ScreenDPI // 96, pv.panelH * A_ScreenDPI // 96, item.pic)
+                pv.path := item.pic, pv.mtime := mtime
             }
         pv.note.Visible := false
         pv.pic.Visible := (pv.path = item.pic)
