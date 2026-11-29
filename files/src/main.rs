@@ -4221,12 +4221,14 @@ fn append_log(path: &std::path::Path, text: &str) {
     }
     if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let _ = writeln!(file, "t={t} pid={} {text}", std::process::id());
+        // una sola escritura: varios procesos de Files comparten el archivo
+        let _ = file.write_all(format!("t={t} pid={} {text}\n", std::process::id()).as_bytes());
     }
 }
 
 fn main() {
-    std::panic::set_hook(Box::new(|info| log(&format!("panic: {info}"))));
+    // solo el lugar: el mensaje de un panic puede citar una ruta del usuario
+    std::panic::set_hook(Box::new(|info| log(&format!("panic at {}", info.location().map_or_else(String::new, ToString::to_string)))));
     if let Some(code) = handler_command() {
         std::process::exit(code);
     }
@@ -4241,11 +4243,14 @@ fn main() {
     // un inicio sin su cierre en el log es un proceso que mataron o que Windows abortó
     log(concat!("start ", env!("CARGO_PKG_VERSION")));
     let outcome = App::run_component::<Explorer>(path);
-    log(&match &outcome {
-        Ok(_) => "exit: window closed".to_owned(),
-        Err(error) => format!("exit: {error:?}"),
-    });
-    outcome.unwrap();
+    match outcome {
+        Ok(_) => log("exit: window closed"),
+        Err(error) => {
+            // el texto del error puede traer rutas; 101 es el código de un panic, como hasta ahora
+            log(&format!("exit: error {:?}", error.code()));
+            std::process::exit(101);
+        }
+    }
 }
 
 #[cfg(test)]

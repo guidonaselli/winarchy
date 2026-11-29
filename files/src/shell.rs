@@ -1123,7 +1123,7 @@ pub fn resolve_address(text: &str) -> PathBuf {
         core::HSTRING,
     };
     let expanded = expand_variables(text.trim().trim_matches('"'));
-    if expanded.len() > 6 && expanded[..6].eq_ignore_ascii_case("shell:") {
+    if expanded.len() > 6 && expanded.get(..6).is_some_and(|prefix| prefix.eq_ignore_ascii_case("shell:")) {
         unsafe {
             let mut list: *mut ITEMIDLIST = std::ptr::null_mut();
             if SHParseDisplayName(&HSTRING::from(expanded.as_str()), None, &mut list, 0, None).is_ok() {
@@ -1161,6 +1161,12 @@ pub fn resolve_address(text: &str) -> PathBuf {
 #[cfg(all(test, windows))]
 mod address_tests {
     use super::resolve_address;
+
+    #[test]
+    fn a_typed_path_with_a_wide_character_at_the_prefix_boundary_is_kept() {
+        let typed = "C:@abñ".replace('@', std::path::MAIN_SEPARATOR_STR);
+        assert_eq!(super::resolve_address(&typed), std::path::PathBuf::from(&typed));
+    }
 
     #[test]
     fn expands_variables_and_known_folders() {
