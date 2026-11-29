@@ -858,7 +858,7 @@ unsafe extern "system" fn menu_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
-            if !MENU.with(|m| m.borrow_mut().as_mut().is_some_and(|m| crate::menu::pointer_moved(&mut m.cursor, crate::menu::cursor_pos()))) {
+            if !MENU.with(|m| m.borrow_mut().as_mut().is_some_and(|m| crate::menu::pointer_moved(&mut m.cursor, crate::menu::message_pos()))) {
                 return LRESULT(0);
             }
             let need_track = MENU.with(|m| m.borrow_mut().as_mut().is_some_and(|m| { let need = !m.tracking; m.tracking = true; need }));
@@ -881,7 +881,7 @@ unsafe extern "system" fn menu_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             let mut setting = 3u32;
             let _ = SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, Some(&mut setting as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
             let lines = if setting == u32::MAX { usize::MAX } else { setting as usize };
-            MENU.with(|m| {
+            let scrolled = MENU.with(|m| {
                 if let Some(m) = m.borrow_mut().as_mut() {
                     let (remainder, amount) = wheel_scroll(m.wheel_remainder, delta as i32, lines, m.visible);
                     m.wheel_remainder = remainder;
@@ -894,9 +894,19 @@ unsafe extern "system" fn menu_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                         m.close_hover = None;
                         m.hl_a = 0.0;
                         unsafe { paint(m) };
+                        return true;
                     }
                 }
+                false
             });
+            if scrolled {
+                // La rueda trae coordenadas de pantalla y el puntero quieto ya no repone el resaltado.
+                let mut p = POINT { x: x_of(lp), y: y_of(lp) };
+                if ScreenToClient(h, &mut p).as_bool() {
+                    let at = LPARAM((((p.y as u16 as u32) << 16) | p.x as u16 as u32) as isize);
+                    set_hover_at(rows(at), Some(p.x));
+                }
+            }
             LRESULT(0)
         }
         WM_LBUTTONUP => {

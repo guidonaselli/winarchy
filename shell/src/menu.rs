@@ -328,10 +328,21 @@ pub(crate) fn pointer_moved(last: &mut (i32, i32), now: (i32, i32)) -> bool {
     std::mem::replace(last, now) != now
 }
 
+// La posición del mensaje, no la actual: el hover y lo recordado salen del mismo punto.
+pub(crate) fn message_pos() -> (i32, i32) {
+    let p = unsafe { GetMessagePos() };
+    ((p & 0xFFFF) as i16 as i32, (p >> 16) as i16 as i32)
+}
+
 pub(crate) fn cursor_pos() -> (i32, i32) {
     let mut p = POINT::default();
     unsafe { let _ = GetCursorPos(&mut p); }
     (p.x, p.y)
+}
+
+fn row_under(lp: LPARAM) -> Option<usize> {
+    let inside = ST.with(|s| s.borrow().as_ref().is_some_and(|s| !outside(lp, s.size)));
+    row_from_y((lp.0 >> 16) as i16 as i32).filter(|_| inside)
 }
 
 fn step(delta: i32) {
@@ -373,19 +384,19 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             LRESULT(0)
         }
         WM_MOUSEMOVE if ST.with(|s| s.borrow().as_ref().is_some_and(|s| s.dragging)) => {
+            ST.with(|s| s.borrow_mut().as_mut().map(|s| s.cursor = message_pos()));
             slide((lp.0 & 0xFFFF) as i16 as i32);
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
-            if !ST.with(|s| s.borrow_mut().as_mut().is_some_and(|s| pointer_moved(&mut s.cursor, cursor_pos()))) {
+            if !ST.with(|s| s.borrow_mut().as_mut().is_some_and(|s| pointer_moved(&mut s.cursor, message_pos()))) {
                 return LRESULT(0);
             }
             let need = ST.with(|s| s.borrow_mut().as_mut().is_some_and(|s| !std::mem::replace(&mut s.tracking, true)));
             if need {
                 let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 });
             }
-            let inside = ST.with(|s| s.borrow().as_ref().is_some_and(|s| !outside(lp, s.size)));
-            set_hover(row_from_y(y).filter(|_| inside));
+            set_hover(row_under(lp));
             LRESULT(0)
         }
         WM_MOUSELEAVE_MSG => {
@@ -408,7 +419,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         }
         WM_LBUTTONUP | WM_RBUTTONUP => {
             if !ST.with(|s| s.borrow_mut().as_mut().is_some_and(|s| std::mem::replace(&mut s.dragging, false))) {
-                if let Some(row) = row_from_y(y) {
+                if let Some(row) = row_under(lp) {
                     finish(Some(row));
                 }
             }
