@@ -2914,11 +2914,13 @@ Describe 'Window slots' {
         }
     }
 
-    It 'learns a slot saved under a stale monitor id and keeps it under the live one' {
+    # un gemelo desconectado se ve igual que un UID reasignado: su id no se puede reescribir
+    It 'learns a slot saved under a stale monitor id without rewriting any saved id' {
         InModuleScope Winarchy -Parameters @{ State = $script:State } {
             param($State)
             Mock Import-WinarchyWindowPrefs {
                 [pscustomobject]@{ Exe = 'Code.exe'; Monitor = 'BBB2222-5&bbbbbbb&1&UID9999'; Workspace = 0; WorkspaceName = 'A'; Slot = 0; Pin = $true }
+                [pscustomobject]@{ Exe = 'idle.exe'; Monitor = 'BBB2222-5&bbbbbbb&1&UID7777'; Workspace = 3; WorkspaceName = 'D'; Slot = $null; Pin = $false }
             }
             Mock Get-WinarchyWindowPrefsPath { Join-Path $TestDrive 'stale.toml' }
             Set-Content (Join-Path $TestDrive 'stale.toml') "[[windows]]`nexe = 'Code.exe'`nmonitor = 'BBB2222-5&bbbbbbb&1&UID9999'`nworkspace = 0"
@@ -2926,7 +2928,7 @@ Describe 'Window slots' {
             Mock Export-WinarchyWindowPrefs { $script:written = @($Pref) }
             Update-WinarchySlotFromState -Quiet -State $State | Should -BeTrue
             $script:written[0].Slot | Should -Be 1
-            $script:written[0].Monitor | Should -Be 'BBB2222-5&bbbbbbb&1&UID4353'
+            $script:written.Monitor | Should -Be 'BBB2222-5&bbbbbbb&1&UID9999', 'BBB2222-5&bbbbbbb&1&UID7777'
         }
     }
 

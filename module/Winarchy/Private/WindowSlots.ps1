@@ -319,13 +319,17 @@ function Get-WinarchyLearnedSlots {
        sin preferencia previa no adquiere una por haber sido movida. $null = nada cambió. #>
     param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Pref)
     $live = Get-WinarchyLiveSlotKeys -State $State
+    $map = Get-WinarchyMonitorIndexMap -State $State
+    $monitors = @($State.monitors.elements)
     $changed = $false
     # `$entry` y no `$pref`: las variables de PowerShell son case-insensitive, así que un
     # `foreach ($pref in $Pref)` le asigna cada elemento al propio parámetro, y la restricción
     # [object[]] lo reenvuelve en un array de uno.
     foreach ($entry in $Pref) {
         if ($null -eq $entry.Slot) { continue }
-        $key = "$($entry.Exe)|$($entry.Monitor)|$($entry.Workspace)"
+        # un id viejo se traduce solo para buscar: el guardado puede ser de un monitor gemelo desconectado
+        $monitor = if ($map.ContainsKey($entry.Monitor)) { $monitors[$map[$entry.Monitor]].device_id } else { $entry.Monitor }
+        $key = "$($entry.Exe)|$monitor|$($entry.Workspace)"
         if (-not $live.ContainsKey($key)) { continue }
         if ($live[$key] -eq $entry.Slot) { continue }
         $entry.Slot = $live[$key]
@@ -362,10 +366,6 @@ function Update-WinarchySlotFromState {
     if ($prefs.Count -eq 0) { return }
     if (-not $State -and -not (Test-WinarchyProcess 'komorebi')) { return }
     if (-not $State) { $State = Get-WinarchyKomorebiState }
-    # un id viejo se pasa al vivo: aprender y desempatar slots comparan ids
-    $map = Get-WinarchyMonitorIndexMap -State $State
-    $monitors = @($State.monitors.elements)
-    foreach ($entry in $prefs) { if ($map.ContainsKey($entry.Monitor)) { $entry.Monitor = $monitors[$map[$entry.Monitor]].device_id } }
     $learned = Get-WinarchyLearnedSlots -State $State -Pref $prefs
     if (-not $learned) { return }
     $null = Resolve-WinarchySlotConflicts -Pref $learned -Live (Get-WinarchyLiveSlotKeys -State $State)
