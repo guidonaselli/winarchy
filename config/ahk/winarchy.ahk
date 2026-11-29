@@ -220,7 +220,7 @@ AltTabStep(dir, cancel := false) {
         try {
             list := []
             AltTabRemember()
-            active := DllCall('user32\GetAncestor', 'ptr', WinExist('A'), 'uint', 3, 'ptr')
+            active := AltTabActive()
             list := OpenWindows(active)
             if list.Length > 64   ; tope que acepta la shell
                 list.Length := 64
@@ -250,8 +250,24 @@ AltTabHistory() {
     return history
 }
 
+AltTabActive() {
+    return AltTabEntry(DllCall('user32\GetAncestor', 'ptr', WinExist('A'), 'uint', 3, 'ptr'), Map())
+}
+
+; Delphi y Lazarus ponen de dueña de sus formularios a una ventana sin área: la entrada es el formulario usado por última vez
+AltTabEntry(hwnd, managed) {
+    try {
+        WinGetPos(, , &w, &h, hwnd)
+        popup := DllCall('user32\GetLastActivePopup', 'ptr', hwnd, 'ptr')
+        if popup != hwnd && (!w || !h) && (DllCall('user32\IsWindowVisible', 'ptr', popup) || managed.Has(popup))
+            && AltTabCandidate(popup, managed.Has(popup))
+            return popup
+    }
+    return hwnd
+}
+
 AltTabRemember() {
-    hwnd := DllCall('user32\GetAncestor', 'ptr', WinExist('A'), 'uint', 3, 'ptr')
+    hwnd := AltTabActive()
     if !hwnd
         return
     history := AltTabHistory()
@@ -305,8 +321,10 @@ OpenWindows(active) {
     for hwnd in WinGetList() {
         visible := DllCall('user32\IsWindowVisible', 'ptr', hwnd)
         ; las ocultas solo cuentan si son de otro workspace de komorebi
-        if hwnd = active || ((visible || managed.Has(hwnd)) && AltTabCandidate(hwnd, managed.Has(hwnd)) && !DllCall('user32\GetWindow', 'ptr', hwnd, 'uint', 4, 'ptr'))
-            (visible ? list : away).Push(hwnd)
+        if hwnd = active || ((visible || managed.Has(hwnd)) && AltTabCandidate(hwnd, managed.Has(hwnd)) && !DllCall('user32\GetWindow', 'ptr', hwnd, 'uint', 4, 'ptr')) {
+            entry := AltTabEntry(hwnd, managed)
+            (DllCall('user32\IsWindowVisible', 'ptr', entry) ? list : away).Push(entry)
+        }
     }
     DetectHiddenWindows(prev)
     list.Push(away*)

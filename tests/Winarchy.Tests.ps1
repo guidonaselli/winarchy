@@ -5805,6 +5805,44 @@ ExitApp
     }
 }
 
+Describe 'Alt+Tab entry of an app owned by an empty window' {
+    It 'stands for the form in use instead of the empty owner, and keeps a normal window' {
+        $exe = @("$env:LOCALAPPDATA\Programs\AutoHotkey\v2\AutoHotkey64.exe", "$env:ProgramFiles\AutoHotkey\v2\AutoHotkey64.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+        if (-not $exe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        $source = Get-Content (Join-Path $script:Root 'config\ahk\winarchy.ahk') -Raw
+        $functions = ('AltTabEntry\(hwnd, managed\)', 'AltTabCandidate\(hwnd, cloakedToo := false\)', 'ProcessNameOf\(hwnd\)' | ForEach-Object {
+                $body = [regex]::Match($source, "(?ms)^$_ \{.*?^\}").Value
+                $body | Should -Not -BeNullOrEmpty
+                $body
+            }) -join "`n"
+        $script = Join-Path $TestDrive 'owner.ahk'
+        $out = Join-Path $TestDrive 'owner.txt'
+        Set-Content $script @"
+#Requires AutoHotkey v2.0
+#NoTrayIcon
+#Warn All, StdOut
+app := Gui('-Caption', 'app')
+app.Show('x0 y0 w0 h0')
+form := Gui('+Owner' app.Hwnd, 'form')
+form.Show('x0 y0 w200 h100')
+WinActivate(form.Hwnd)
+WinWaitActive(form.Hwnd, , 2)
+plain := Gui(, 'plain')
+plain.Show('x0 y0 w200 h100 NA')
+dialog := Gui('+Owner' plain.Hwnd, 'dialog')
+dialog.Show('x0 y0 w100 h50')
+WinActivate(dialog.Hwnd)
+WinWaitActive(dialog.Hwnd, , 2)
+FileAppend('app=' (AltTabEntry(app.Hwnd, Map()) = form.Hwnd) ' plain=' (AltTabEntry(plain.Hwnd, Map()) = plain.Hwnd), '$out')
+ExitApp
+$functions
+"@
+        $process = Start-Process $exe -ArgumentList '/ErrorStdOut', "`"$script`"" -PassThru
+        if (-not $process.WaitForExit(15000)) { $process.Kill(); throw 'AutoHotkey did not finish' }
+        Get-Content $out -Raw | Should -Be 'app=1 plain=1'
+    }
+}
+
 Describe 'AHK never freezes on errors' {
     It 'skips a window that closed, logs errors without a dialog and bounds a stuck command' {
         $exe = @("$env:LOCALAPPDATA\Programs\AutoHotkey\v2\AutoHotkey64.exe", "$env:ProgramFiles\AutoHotkey\v2\AutoHotkey64.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
