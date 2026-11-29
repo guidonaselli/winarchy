@@ -1025,8 +1025,15 @@ SetTimer(MenuWatch, 150)
 ; Sin Explorer un TrayTip no se ve: con la shell viva el aviso sale en la isla.
 Notice(text) {
     json := StrReplace(StrReplace(SubStr(RegExReplace(text, '[\x00-\x1F]+', ' '), 1, 120), '\', '\\'), '"', '\"')
-    if !(GetShellPid() && ShellIsland('island.present', ',"params":{"title":"Winarchy","detail":"' json '","ttl_ms":6000}'))
+    if GetShellPid() && ShellIsland('island.present', ',"params":{"title":"Winarchy","detail":"' json '","ttl_ms":6000}')
+        SetTimer(DismissNotice, -7000)
+    else
         TrayTip(text, 'Winarchy')
+}
+
+; shortcut: respaldo para una shell que siga corriendo sin ttl_ms tras actualizar; quita la isla que haya, sacarlo una release después
+DismissNotice() {
+    ShellIsland('island.dismiss')
 }
 
 MenuWatch() {

@@ -6065,6 +6065,8 @@ Describe 'Winarchy menu offers only what works' {
 #Warn All, StdOut
 $function
 GetShellPid() => 1
+DismissNotice() {
+}
 ShellIsland(cmd, extra := '') {
     FileAppend('{"cmd":"' cmd '"' extra '}', '$out', 'UTF-8-RAW')
     return true

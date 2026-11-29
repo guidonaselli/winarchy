@@ -328,7 +328,9 @@ function Write-WinarchyStaleIgnoreWarning {
     catch { return }
     if ($stale.Count -eq 0) { return }
     # el aviso de la isla corta a 120 caracteres: las reglas van al log
-    Write-WinarchyLog "stale ignore rules: $($stale -join ', ')"
+    $detail = "stale ignore rules: $($stale -join ', '). To clear them: komorebic stop; winarchy reload (open windows of those apps may stay hidden)."
+    Write-WinarchyLog $detail
+    Write-WinarchyInfo $detail
     Write-WinarchyWarn 'komorebi keeps ignoring removed rules until it restarts (details: winarchy logs).'
 }
 
