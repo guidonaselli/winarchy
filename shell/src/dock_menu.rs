@@ -198,6 +198,7 @@ struct Menu {
     hl_a: f32,
     tick_at: std::time::Instant,
     tracking: bool,
+    cursor: (i32, i32),
 }
 
 const OPEN_MS: f32 = 150.0;
@@ -487,7 +488,7 @@ pub(crate) unsafe fn show(c: Ctx) {
     let owners = c.wins.iter().map(|id| { let mut pid = 0; GetWindowThreadProcessId(HWND(*id as *mut _), Some(&mut pid)); (*id, pid) }).collect();
     let closeable_wins = if c.picker { c.closeable_wins } else { Vec::new() };
     let anchor = crate::dock::PopupAnchor { owner: c.owner, cx: c.cx, bar: c.bar, bottom: c.bottom, mon: c.mon, scale: c.scale };
-    let menu = Menu { hwnd, acts: list, labels, target, close_all, owners, groups: c.groups, anchor, wins: c.wins, closeable_wins, launch: c.launch, recents: c.recents, key: c.key, hover: None, keyboard_selected: None, keyboard_close: false, close_hover: None, close_x, pos: POINT { x, y }, size: (w, h), row, pad, first: 0, visible, wheel_remainder: 0, animate: crate::dock::motion_enabled(&c.theme), theme: c.theme, scale: c.scale, born: std::time::Instant::now(), bottom: c.bottom, hl_y: 0.0, hl_a: 0.0, tick_at: std::time::Instant::now(), tracking: false };
+    let menu = Menu { hwnd, acts: list, labels, target, close_all, owners, groups: c.groups, anchor, wins: c.wins, closeable_wins, launch: c.launch, recents: c.recents, key: c.key, hover: None, keyboard_selected: None, keyboard_close: false, close_hover: None, close_x, pos: POINT { x, y }, size: (w, h), row, pad, first: 0, visible, wheel_remainder: 0, animate: crate::dock::motion_enabled(&c.theme), theme: c.theme, scale: c.scale, born: std::time::Instant::now(), bottom: c.bottom, hl_y: 0.0, hl_a: 0.0, tick_at: std::time::Instant::now(), tracking: false, cursor: crate::menu::cursor_pos() };
     paint(&menu);
     let animate = menu.animate;
     MENU.with(|m| *m.borrow_mut() = Some(menu));
@@ -802,6 +803,12 @@ fn x_of(lp: LPARAM) -> i32 {
     (lp.0 & 0xffff) as i16 as i32
 }
 
+unsafe fn track_leave(h: HWND) {
+    if MENU.with(|m| m.borrow_mut().as_mut().is_some_and(|m| !std::mem::replace(&mut m.tracking, true))) {
+        let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 });
+    }
+}
+
 unsafe extern "system" fn menu_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == WM_GETOBJECT { if let Some(result) = crate::accessibility::get_object(h, wp, lp) { return result; } }
     if msg == WM_NCDESTROY { crate::accessibility::destroy(h); }
@@ -857,10 +864,10 @@ unsafe extern "system" fn menu_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
-            let need_track = MENU.with(|m| m.borrow_mut().as_mut().is_some_and(|m| { let need = !m.tracking; m.tracking = true; need }));
-            if need_track {
-                let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 });
+            if !MENU.with(|m| m.borrow_mut().as_mut().is_some_and(|m| crate::menu::pointer_moved(&mut m.cursor, crate::menu::message_pos()))) {
+                return LRESULT(0);
             }
+            track_leave(h);
             MENU.with(|m| { if let Some(m) = m.borrow_mut().as_mut() { m.keyboard_selected = None; m.keyboard_close = false; } });
             set_hover_at(rows(lp), Some(x_of(lp)));
             let _ = PostMessageW(h, WM_ACCESS_UPDATE, WPARAM(0), LPARAM(0));
@@ -877,7 +884,7 @@ unsafe extern "system" fn menu_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             let mut setting = 3u32;
             let _ = SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, Some(&mut setting as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
             let lines = if setting == u32::MAX { usize::MAX } else { setting as usize };
-            MENU.with(|m| {
+            let scrolled = MENU.with(|m| {
                 if let Some(m) = m.borrow_mut().as_mut() {
                     let (remainder, amount) = wheel_scroll(m.wheel_remainder, delta as i32, lines, m.visible);
                     m.wheel_remainder = remainder;
@@ -890,9 +897,21 @@ unsafe extern "system" fn menu_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                         m.close_hover = None;
                         m.hl_a = 0.0;
                         unsafe { paint(m) };
+                        return true;
                     }
                 }
+                false
             });
+            if scrolled {
+                // La rueda trae coordenadas de pantalla y el puntero quieto ya no repone el resaltado.
+                let mut p = POINT { x: x_of(lp), y: y_of(lp) };
+                if ScreenToClient(h, &mut p).as_bool() {
+                    let at = LPARAM((((p.y as u16 as u32) << 16) | p.x as u16 as u32) as isize);
+                    let row = rows(at);
+                    if row.is_some() { track_leave(h); }
+                    set_hover_at(row, Some(p.x));
+                }
+            }
             LRESULT(0)
         }
         WM_LBUTTONUP => {

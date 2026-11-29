@@ -45,6 +45,7 @@ struct St {
     born: std::time::Instant,
     animate: bool,
     tracking: bool,
+    cursor: (i32, i32),
 }
 
 thread_local! {
@@ -135,7 +136,7 @@ pub unsafe fn pick_with(header: Header, on_slide: Option<fn(f32)>, labels: &[Str
     let Ok(hwnd) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED, class.lpszClassName, w!(""), WS_POPUP, pos.0, pos.1, size.0, size.1, None, None, inst, None) else { return None };
     crate::accessibility::create(hwnd, A11Y_LABEL, accesskit::Role::Menu);
     let animate = motion_enabled(theme);
-    ST.with(|s| *s.borrow_mut() = Some(St { hwnd, labels: labels.to_vec(), header, on_slide, dragging: false, hover: None, done: None, size, pos, theme: theme.clone(), scale, born: std::time::Instant::now(), animate, tracking: false }));
+    ST.with(|s| *s.borrow_mut() = Some(St { hwnd, labels: labels.to_vec(), header, on_slide, dragging: false, hover: None, done: None, size, pos, theme: theme.clone(), scale, born: std::time::Instant::now(), animate, tracking: false, cursor: cursor_pos() }));
     paint();
     if animate {
         SetTimer(hwnd, T_OPEN, 16, None);
@@ -322,6 +323,28 @@ fn apply_slide(v: f32) {
     unsafe { paint() };
 }
 
+// Windows manda WM_MOUSEMOVE con el puntero quieto (captura, repintado de la ventana): sin esto borra lo elegido con el teclado.
+pub(crate) fn pointer_moved(last: &mut (i32, i32), now: (i32, i32)) -> bool {
+    std::mem::replace(last, now) != now
+}
+
+// La posición del mensaje, no la actual: el hover y lo recordado salen del mismo punto.
+pub(crate) fn message_pos() -> (i32, i32) {
+    let p = unsafe { GetMessagePos() };
+    ((p & 0xFFFF) as i16 as i32, (p >> 16) as i16 as i32)
+}
+
+pub(crate) fn cursor_pos() -> (i32, i32) {
+    let mut p = POINT::default();
+    unsafe { let _ = GetCursorPos(&mut p); }
+    (p.x, p.y)
+}
+
+fn row_under(lp: LPARAM) -> Option<usize> {
+    let inside = ST.with(|s| s.borrow().as_ref().is_some_and(|s| !outside(lp, s.size)));
+    row_from_y((lp.0 >> 16) as i16 as i32).filter(|_| inside)
+}
+
 fn step(delta: i32) {
     let next = ST.with(|s| {
         let s = s.borrow();
@@ -361,15 +384,19 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             LRESULT(0)
         }
         WM_MOUSEMOVE if ST.with(|s| s.borrow().as_ref().is_some_and(|s| s.dragging)) => {
+            ST.with(|s| s.borrow_mut().as_mut().map(|s| s.cursor = message_pos()));
             slide((lp.0 & 0xFFFF) as i16 as i32);
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
+            if !ST.with(|s| s.borrow_mut().as_mut().is_some_and(|s| pointer_moved(&mut s.cursor, message_pos()))) {
+                return LRESULT(0);
+            }
             let need = ST.with(|s| s.borrow_mut().as_mut().is_some_and(|s| !std::mem::replace(&mut s.tracking, true)));
             if need {
                 let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 });
             }
-            set_hover(row_from_y(y));
+            set_hover(row_under(lp));
             LRESULT(0)
         }
         WM_MOUSELEAVE_MSG => {
@@ -392,7 +419,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         }
         WM_LBUTTONUP | WM_RBUTTONUP => {
             if !ST.with(|s| s.borrow_mut().as_mut().is_some_and(|s| std::mem::replace(&mut s.dragging, false))) {
-                if let Some(row) = row_from_y(y) {
+                if let Some(row) = row_under(lp) {
                     finish(Some(row));
                 }
             }
@@ -439,6 +466,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_pointer_that_moved_takes_the_selection_from_the_keyboard() {
+        let mut last = (10, 20);
+        assert!(!pointer_moved(&mut last, (10, 20)));
+        assert!(pointer_moved(&mut last, (11, 20)));
+        assert!(!pointer_moved(&mut last, (11, 20)));
+    }
 
     #[test]
     fn rows_map_from_the_pointer_and_skip_the_padding() {
