@@ -6065,8 +6065,6 @@ Describe 'Winarchy menu offers only what works' {
 #Warn All, StdOut
 $function
 GetShellPid() => 1
-DismissNotice() {
-}
 ShellIsland(cmd, extra := '') {
     FileAppend('{"cmd":"' cmd '"' extra '}', '$out', 'UTF-8-RAW')
     return true
@@ -6076,7 +6074,10 @@ ExitApp
 "@
         $process = Start-Process $script:AhkExe -ArgumentList '/ErrorStdOut', "`"$script`"" -PassThru
         if (-not $process.WaitForExit(15000)) { $process.Kill(); throw 'AutoHotkey did not finish' }
-        (Get-Content $out -Raw | ConvertFrom-Json).params.detail | Should -Be 'Theme "x" not found in C:\themes second line'
+        $params = (Get-Content $out -Raw | ConvertFrom-Json).params
+        $params.detail | Should -Be 'Theme "x" not found in C:\themes second line'
+        # AHK se reinicia en cada reload: la duración la lleva la shell
+        $params.ttl_ms | Should -Be 6000
     }
 
     It 'maps every literal SUPER menu hint to an existing AHK hotkey' {

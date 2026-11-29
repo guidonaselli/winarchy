@@ -28,6 +28,13 @@ pub struct Island {
     pub title: String,
     pub detail: String,
     pub progress: Option<f64>,
+    pub expires: Option<std::time::Instant>,
+}
+
+impl Island {
+    pub fn expired(&self, now: std::time::Instant) -> bool {
+        self.expires.is_some_and(|at| now >= at)
+    }
 }
 
 pub static ISLAND: std::sync::Mutex<Option<Island>> = std::sync::Mutex::new(None);
@@ -36,6 +43,7 @@ pub static ISLAND: std::sync::Mutex<Option<Island>> = std::sync::Mutex::new(None
 pub static SWITCHER: std::sync::Mutex<(Vec<isize>, usize)> = std::sync::Mutex::new((Vec::new(), 0));
 
 const MAX_SWITCHER: usize = 64;
+const MAX_TTL_MS: u64 = 60_000;
 
 fn switcher_from(params: &Value) -> Option<(Vec<isize>, usize)> {
     let wins = params.get("windows")?.as_array()?;
@@ -63,7 +71,15 @@ fn island_from(params: &Value) -> Result<Island, &'static str> {
             _ => return Err("bad field"),
         },
     };
-    Ok(Island { title: text("title")?, detail: text("detail")?, progress })
+    // la duración la lleva la shell: quien presenta puede reiniciarse antes de poder descartarla
+    let expires = match params.get("ttl_ms") {
+        None => None,
+        Some(v) => match v.as_u64() {
+            Some(ms) if (1..=MAX_TTL_MS).contains(&ms) => Some(std::time::Instant::now() + std::time::Duration::from_millis(ms)),
+            _ => return Err("bad field"),
+        },
+    };
+    Ok(Island { title: text("title")?, detail: text("detail")?, progress, expires })
 }
 
 pub enum Command {
@@ -309,6 +325,18 @@ mod tests {
         assert_eq!(handle(b"nope", &|_| {})["ok"], false);
         assert_eq!(handle(br#"{"v":2,"id":1,"cmd":"ping"}"#, &|_| {})["ok"], false);
         assert_eq!(handle(br#"{"v":1,"id":1,"cmd":"zzz"}"#, &|_| {})["ok"], false);
+    }
+
+    #[test]
+    fn an_island_with_a_time_to_live_expires_without_a_dismiss() {
+        let island = island_from(&json!({"title": "hi", "ttl_ms": 6000})).unwrap();
+        let due = island.expires.unwrap();
+        assert!(!island.expired(due - std::time::Duration::from_millis(1)));
+        assert!(island.expired(due));
+        assert!(island_from(&json!({"title": "hi"})).unwrap().expires.is_none());
+        for bad in [json!({"ttl_ms": 0}), json!({"ttl_ms": 60001}), json!({"ttl_ms": "6000"})] {
+            assert!(island_from(&bad).is_err());
+        }
     }
 
     #[test]

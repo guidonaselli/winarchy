@@ -1025,15 +1025,8 @@ SetTimer(MenuWatch, 150)
 ; Sin Explorer un TrayTip no se ve: con la shell viva el aviso sale en la isla.
 Notice(text) {
     json := StrReplace(StrReplace(SubStr(RegExReplace(text, '[\x00-\x1F]+', ' '), 1, 120), '\', '\\'), '"', '\"')
-    if GetShellPid() && ShellIsland('island.present', ',"params":{"title":"Winarchy","detail":"' json '"}')
-        SetTimer(DismissNotice, -6000)
-    else
+    if !(GetShellPid() && ShellIsland('island.present', ',"params":{"title":"Winarchy","detail":"' json '","ttl_ms":6000}'))
         TrayTip(text, 'Winarchy')
-}
-
-; shortcut: quita la isla que haya, aunque otra haya reemplazado al aviso; con un dismiss por título en el pipe se resuelve
-DismissNotice() {
-    ShellIsland('island.dismiss')
 }
 
 MenuWatch() {
