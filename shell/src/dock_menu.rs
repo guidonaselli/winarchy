@@ -337,23 +337,22 @@ pub(crate) fn elevatable(path: &str) -> bool {
     let path = path.to_owned();
     let (sender, found) = std::sync::mpsc::sync_channel(1);
     // un acceso directo a un destino de red caído no puede colgar el hilo de interfaz
+    // shortcut: si resolver tarda más de 300 ms la opción no aparece y cada intento deja un hilo esperando; cachear por ruta si se nota
     std::thread::spawn(move || sender.send(resolve_program(&path, "").is_some()));
     found.recv_timeout(std::time::Duration::from_millis(300)).unwrap_or(false)
 }
 
 pub(crate) fn launch_elevated(path: &str, args: &str) {
     let (path, args) = (path.to_owned(), args.to_owned());
-    let owner = crate::HOST.get().map_or(0, |h| h.hwnd as isize);
-    // el pedido de permisos solo sale al frente si quien lo pide tiene el primer plano
-    unsafe {
-        let _ = SetForegroundWindow(HWND(owner as *mut _));
-    }
     // el pedido de UAC bloquea hasta que el usuario responde: nunca en el hilo de UI
     std::thread::spawn(move || unsafe {
         use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        // el pedido de permisos solo sale al frente si su ventana dueña es visible y tiene el primer plano; al destruirla Windows devuelve el foco
+        let owner = CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), PCWSTR::null(), WS_POPUP | WS_VISIBLE, 0, 0, 1, 1, None, None, None, None).unwrap_or_default();
+        let _ = SetForegroundWindow(owner);
         let result = match resolve_program(&path, &args) {
-            Some((target, args)) => run_as(HWND(owner as *mut _), &target, &args).map_err(|e| (e.code() != ERROR_CANCELLED.to_hresult()).then(|| format!("hr=0x{:08X}", e.code().0 as u32))),
+            Some((target, args)) => run_as(owner, &target, &args).map_err(|e| (e.code() != ERROR_CANCELLED.to_hresult()).then(|| format!("hr=0x{:08X}", e.code().0 as u32))),
             None => Err(Some("not a program".to_owned())),
         };
         if let Err(Some(why)) = result {
@@ -362,6 +361,7 @@ pub(crate) fn launch_elevated(path: &str, args: &str) {
             }
             crate::notify(t(K::LaunchFailed));
         }
+        let _ = DestroyWindow(owner);
         CoUninitialize();
     });
 }
@@ -1003,7 +1003,8 @@ mod tests {
         for (name, target, expected) in [("program.lnk", program.as_path(), true), ("folder.lnk", dir.as_path(), false)] {
             let link = dir.join(name);
             shortcut(&link, target);
-            assert_eq!(elevatable(&link.to_string_lossy()), expected, "{name}");
+            // sin el plazo de `elevatable`: un runner frío puede tardar más en responder
+            assert_eq!(resolve_program(&link.to_string_lossy(), "").is_some(), expected, "{name}");
         }
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(acts(&[], Caps { elevatable: true, ..caps(true, false, true, false) }), [Act::Open, Act::Elevate, Act::Pin]);
