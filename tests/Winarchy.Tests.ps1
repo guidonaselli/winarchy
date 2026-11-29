@@ -379,7 +379,95 @@ Describe 'Capture actions' {
     }
 }
 
+Describe 'CLI menu routing' {
+    It 'requests the AHK menu with a <Pending> pending flag' -ForEach @(
+        @{ Pending = $false }
+        @{ Pending = $true }
+    ) {
+        $root = Join-Path $TestDrive "menu-$Pending"
+        New-Item (Join-Path $root 'bin') -ItemType Directory -Force | Out-Null
+        Copy-Item (Join-Path $script:Root 'module') $root -Recurse
+        Copy-Item (Join-Path $script:Root 'bin\winarchy.ps1') (Join-Path $root 'bin')
+        $flag = Join-Path $root 'state\show-menu.flag'
+        if ($Pending) {
+            New-Item (Split-Path $flag) -ItemType Directory -Force | Out-Null
+            Set-Content $flag -Value '' -NoNewline
+        }
+
+        $output = & pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $root 'bin\winarchy.ps1') menu --notify 2>&1 | Out-String
+
+        $LASTEXITCODE | Should -Be 0 -Because $output
+        Test-Path $flag -PathType Leaf | Should -BeTrue
+    }
+
+    It 'removes the old console menu source' {
+        Test-Path (Join-Path $script:Root 'module\Winarchy\Private\Menu.ps1') | Should -BeFalse
+    }
+
+    It 'does not export the obsolete console menu' {
+        (Get-Module Winarchy).ExportedFunctions.Keys | Should -Not -Contain 'Show-WinarchyMenu'
+    }
+}
+
 Describe 'Command palette' {
+    It 'retains exactly the useful Flow commands without obsolete shortcuts' {
+        InModuleScope Winarchy {
+            @($script:PaletteCommands.Args | Sort-Object) | Should -Be @(
+                'agent launch', 'background gallery', 'doctor', 'layout apply', 'layout order',
+                'layout save', 'menu', 'reload', 'screenshot ocr', 'screenshot record',
+                'screenshot region', 'screenshot stop', 'screenshot window', 'theme gallery',
+                'update', 'update --self'
+            )
+            $theme = @($script:PaletteCommands | Where-Object Args -EQ 'theme gallery')
+            $theme.Count | Should -Be 1
+            $theme[0].Name | Should -Be 'Choose theme'
+            $theme[0].NameEs | Should -Be 'Elegir tema'
+        }
+    }
+
+    It 'uses the same English and Spanish labels for shared Flow and AHK actions' {
+        InModuleScope Winarchy {
+            $ahk = Get-Content (Join-Path (Get-WinarchyRoot) 'config\ahk\winarchy.ahk') -Raw
+            $shared = @(
+                @{ Args = 'theme gallery'; Name = 'Choose theme'; NameEs = 'Elegir tema' }
+                @{ Args = 'background gallery'; Name = 'Choose wallpaper'; NameEs = 'Elegir fondo' }
+                @{ Args = 'agent launch'; Name = 'Coding agent'; NameEs = 'Agente de código' }
+                @{ Args = 'reload'; Name = 'Reload stack'; NameEs = 'Recargar entorno' }
+                @{ Args = 'doctor'; Name = 'Doctor'; NameEs = 'Diagnóstico' }
+                @{ Args = 'screenshot region'; Name = 'Region'; NameEs = 'Región' }
+                @{ Args = 'screenshot window'; Name = 'Window'; NameEs = 'Ventana' }
+                @{ Args = 'screenshot record'; Name = 'Record screen'; NameEs = 'Grabar pantalla' }
+                @{ Args = 'screenshot stop'; Name = 'Stop recording'; NameEs = 'Detener grabación' }
+                @{ Args = 'screenshot ocr'; Name = 'Text from screen (OCR)'; NameEs = 'Texto de pantalla (OCR)' }
+                @{ Args = 'update'; Name = 'Apps'; NameEs = 'Aplicaciones' }
+                @{ Args = 'update --self'; Name = 'Update Winarchy'; NameEs = 'Actualizar Winarchy' }
+            )
+            foreach ($expected in $shared) {
+                $command = @($script:PaletteCommands | Where-Object Args -EQ $expected.Args)
+                $command.Count | Should -Be 1 -Because $expected.Args
+                $command[0].Name | Should -BeExactly $expected.Name -Because $expected.Args
+                $command[0].NameEs | Should -BeExactly $expected.NameEs -Because $expected.Args
+                $english = [regex]::Escape($expected.Name)
+                $spanish = [regex]::Escape($expected.NameEs)
+                [regex]::IsMatch($ahk, "text:\s*'$english'") | Should -BeTrue -Because $expected.Args
+                [regex]::IsMatch($ahk, "'$english',\s*'$spanish'") | Should -BeTrue -Because $expected.Args
+            }
+        }
+    }
+
+    It 'refreshes Flow shortcuts during installation and self-update migration' {
+        $tokens = $null
+        $errors = $null
+        $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $script:Root 'install.ps1'), [ref]$tokens, [ref]$errors)
+        $errors | Should -BeNullOrEmpty
+        $calls = @($ast.FindAll({
+            param($node)
+            $node -is [Management.Automation.Language.CommandAst] -and $node.GetCommandName() -eq 'Sync-WinarchyPalette'
+        }, $true))
+        $calls.Count | Should -Be 1
+        $calls[0].Parent.Parent | Should -BeOfType ([Management.Automation.Language.NamedBlockAst])
+    }
+
     It 'provides a Spanish label for every command' {
         InModuleScope Winarchy {
             foreach ($cmd in $script:PaletteCommands) {
@@ -3439,7 +3527,7 @@ Describe 'First install on a clean machine' {
     }
 
     It 'never reads .Source off a Get-Command that may find nothing' {
-        $files = git -C $script:Root ls-files '*.ps1' '*.psm1' ':!tests' | ForEach-Object { Join-Path $script:Root $_ }
+        $files = git -C $script:Root ls-files '*.ps1' '*.psm1' ':!tests' | ForEach-Object { Join-Path $script:Root $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }
         $hits = Select-String -Path $files -Pattern '\(Get-Command[^)]*SilentlyContinue\)\.Source'
         $hits | ForEach-Object { "$($_.Path):$($_.LineNumber)" } | Should -BeNullOrEmpty
     }
@@ -3583,13 +3671,13 @@ Describe 'First install on a clean machine' {
     }
 
     It 'talks to the user in English' {
-        $files = git -C $script:Root ls-files '*.ps1' '*.psm1' ':!tests' ':!scripts/*seelen*' | ForEach-Object { Join-Path $script:Root $_ }
+        $files = git -C $script:Root ls-files '*.ps1' '*.psm1' ':!tests' ':!scripts/*seelen*' | ForEach-Object { Join-Path $script:Root $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }
         $hits = Select-String -Path $files -Pattern '(Write-Winarchy(Ok|Info|Warn|Err)|Invoke-Step|throw)\b.*[áéíóúñ¿¡]'
         $hits | ForEach-Object { "$($_.Path):$($_.LineNumber)" } | Should -BeNullOrEmpty
     }
 
     It 'queries winget only through its own source' {
-        $files = git -C $script:Root ls-files '*.ps1' '*.psm1' ':!tests' | ForEach-Object { Join-Path $script:Root $_ }
+        $files = git -C $script:Root ls-files '*.ps1' '*.psm1' ':!tests' | ForEach-Object { Join-Path $script:Root $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }
         $hits = Select-String -Path $files -Pattern '^[^''"#]*\bwinget (install|upgrade|uninstall|show|list|search|pin add|pin remove)\b' |
             Where-Object { $_.Line -notmatch '--source winget' }
         $hits | ForEach-Object { "$($_.Path):$($_.LineNumber)" } | Should -BeNullOrEmpty
@@ -5924,6 +6012,56 @@ ExitApp
         $process = Start-Process $script:AhkExe -ArgumentList '/ErrorStdOut', "`"$script`"" -PassThru
         if (-not $process.WaitForExit(15000)) { $process.Kill(); throw 'AutoHotkey did not finish' }
         (Get-Content $out -Raw | ConvertFrom-Json).params.detail | Should -Be 'Theme "x" not found in C:\themes second line'
+    }
+
+    It 'maps every literal SUPER menu hint to an existing AHK hotkey' {
+        function ConvertTo-MenuChord([string]$Modifiers, [string]$Key) {
+            $aliases = @{ escape = 'esc'; enter = 'return'; pgup = 'prior'; pageup = 'prior'; pgdn = 'next'; pagedown = 'next'; del = 'delete'; ins = 'insert' }
+            $keyName = $Key.Trim().ToLowerInvariant()
+            if ($aliases.ContainsKey($keyName)) { $keyName = $aliases[$keyName] }
+            $modifierNames = @($Modifiers.ToCharArray() | Sort-Object -Unique) -join ''
+            "$modifierNames|$keyName"
+        }
+
+        $hotkeys = @([regex]::Matches($script:Ahk, '(?m)^[ \t]*[~*$]*(?<mods>[#^!+]+)(?<key>[^:\r\n]+?)::') | ForEach-Object {
+            ConvertTo-MenuChord $_.Groups['mods'].Value $_.Groups['key'].Value
+        })
+        $hints = @([regex]::Matches($script:Ahk, '(?im)^[^;\r\n]*\bhint\s*:\s*[''"](?<hint>SUPER\+[^''"]+)[''"]') | ForEach-Object {
+            $_.Groups['hint'].Value
+        })
+        $hints | Should -Not -BeNullOrEmpty
+        foreach ($hint in $hints) {
+            $chord = [regex]::Match($hint, '(?i)^(?<mods>(?:(?:super|win|ctrl|control|shift|alt)\+)+)(?<key>.+)$')
+            $chord.Success | Should -BeTrue -Because $hint
+            $symbols = @{ super = '#'; win = '#'; ctrl = '^'; control = '^'; shift = '+'; alt = '!' }
+            $modifiers = ($chord.Groups['mods'].Value.TrimEnd('+') -split '\+' | ForEach-Object { $symbols[$_.ToLowerInvariant()] }) -join ''
+            $hotkeys | Should -Contain (ConvertTo-MenuChord $modifiers $chord.Groups['key'].Value) -Because $hint
+        }
+    }
+
+    It 'keeps Start and AHK power actions in the same order (pending PR5)' -Skip {
+        $start = Get-Content (Join-Path $script:Root 'shell\src\start.rs') -Raw
+        $translations = Get-Content (Join-Path $script:Root 'shell\src\i18n.rs') -Raw
+        $labels = [regex]::Match($start, '(?s)let\s+(?:mut\s+)?labels\s*=\s*(?:vec!)?\[(.*?)\]').Groups[1].Value
+        $keys = @([regex]::Matches($labels, 'K::(Power\w+)') | ForEach-Object { $_.Groups[1].Value })
+        $keys | Should -Not -BeNullOrEmpty
+        $startOrder = @($keys | ForEach-Object {
+            $translation = [regex]::Match($translations, "\b$_\s*=>\s*\(`"([^`"]+)`"")
+            $translation.Success | Should -BeTrue -Because $_
+            $translation.Groups[1].Value
+        })
+
+        $system = Get-AhkFunction 'WinarchySysItems'
+        $baseItems = [regex]::Match($system, '(?s)items\s*:=\s*\[(.*?)\]').Groups[1].Value
+        $items = [Collections.Generic.List[string]]::new()
+        foreach ($label in [regex]::Matches($baseItems, "text:\s*'([^']+)'")) { $items.Add($label.Groups[1].Value) }
+        foreach ($insert in [regex]::Matches($system, "items\.InsertAt\((\d+),\s*\{text:\s*'([^']+)'")) {
+            $items.Insert([int]$insert.Groups[1].Value - 1, $insert.Groups[2].Value)
+        }
+        $powerLabels = @([regex]::Matches($system, "text:\s*'([^']+)'[^\r\n]*action:\(\*\)=>(?:LockWorkstation|SleepSystem|HibernateSystem|SwitchUserSystem|SignOutSystem|RestartSystem|ShutdownSystem)\(") | ForEach-Object { $_.Groups[1].Value })
+        $ahkOrder = @($items | Where-Object { $_ -in $powerLabels })
+        $ahkOrder | Should -Be @('Lock', 'Sleep', 'Hibernate', 'Switch user', 'Sign out', 'Restart', 'Shut down')
+        $startOrder | Should -Be $ahkOrder
     }
 
     It 'has a Spanish text for every menu label and listed hotkey' {

@@ -1,10 +1,8 @@
 ﻿# CommandPalette.ps1 — comandos de Winarchy como accesos directos que Flow indexa
 
 $script:PaletteCommands = @(
-    @{ Name = 'Next theme';        NameEs = 'Siguiente theme';             Args = 'theme next' }
     @{ Name = 'Choose theme';      NameEs = 'Elegir tema';                 Args = 'theme gallery' }
     @{ Name = 'Choose wallpaper';  NameEs = 'Elegir fondo';                Args = 'background gallery' }
-    @{ Name = 'Next background';   NameEs = 'Siguiente fondo';             Args = 'background next' }
     @{ Name = 'Coding agent';      NameEs = 'Agente de código';            Args = 'agent launch' }
     @{ Name = 'Menu';              NameEs = 'Menú Winarchy';               Args = 'menu' }
     @{ Name = 'Reload stack';      NameEs = 'Recargar entorno';            Args = 'reload' }
@@ -12,17 +10,13 @@ $script:PaletteCommands = @(
     @{ Name = 'Save layout';       NameEs = 'Guardar distribución';        Args = 'layout save' }
     @{ Name = 'Apply layout';      NameEs = 'Aplicar distribución';         Args = 'layout apply' }
     @{ Name = 'Order windows';     NameEs = 'Ordenar ventanas';             Args = 'layout order' }
-    @{ Name = 'Sync accent';       NameEs = 'Sincronizar accent';           Args = 'accent sync' }
-    @{ Name = 'Screenshot region'; NameEs = 'Capturar región';              Args = 'screenshot region' }
-    @{ Name = 'Screenshot window'; NameEs = 'Capturar ventana';             Args = 'screenshot window' }
-    @{ Name = 'Screen recording';  NameEs = 'Grabar pantalla';              Args = 'screenshot record' }
+    @{ Name = 'Region';            NameEs = 'Región';                      Args = 'screenshot region' }
+    @{ Name = 'Window';            NameEs = 'Ventana';                      Args = 'screenshot window' }
+    @{ Name = 'Record screen';     NameEs = 'Grabar pantalla';              Args = 'screenshot record' }
     @{ Name = 'Stop recording';    NameEs = 'Detener grabación';            Args = 'screenshot stop' }
-    @{ Name = 'Text from screen';  NameEs = 'Leer texto de pantalla';       Args = 'screenshot ocr' }
-    @{ Name = 'Bar top';           NameEs = 'Barra arriba';                 Args = 'bar position top' }
-    @{ Name = 'Bar bottom';        NameEs = 'Barra abajo';                  Args = 'bar position bottom' }
-    @{ Name = 'Bar transparent';   NameEs = 'Alternar transparencia';       Args = 'bar transparent' }
-    @{ Name = 'Update';            NameEs = 'Actualizar aplicaciones';      Args = 'update' }
-    @{ Name = 'Update Winarchy';   NameEs = 'Actualizar Winarchy';          Args = 'update --self' }
+    @{ Name = 'Text from screen (OCR)'; NameEs = 'Texto de pantalla (OCR)'; Args = 'screenshot ocr' }
+    @{ Name = 'Apps';                   NameEs = 'Aplicaciones';              Args = 'update' }
+    @{ Name = 'Update Winarchy';        NameEs = 'Actualizar Winarchy';      Args = 'update --self' }
 )
 
 function Get-WinarchyPaletteDir {

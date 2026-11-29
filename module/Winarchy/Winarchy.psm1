@@ -44,7 +44,7 @@ function Show-WinarchyHelp {
                               --core: the pinned ones (komorebi/YASB/Flow/AHK/WezTerm)
                               (único canal de updates: YASB/Flow tienen su auto-update off)
     update --self             Update Winarchy itself (git pull release + migration)
-    menu                      Navigable menu (themes, screenshots, game-mode, ...)
+    menu                      Open the Winarchy menu
     webapp install <n> <url>  Create a webapp as a dedicated window
     webapp remove <n>         Remove a webapp
     webapp list               List installed webapps
@@ -145,7 +145,7 @@ function Invoke-Winarchy {
                 -Core:($rest -contains '--core' -or $rest -contains '-core') `
                 -Self:($rest -contains '--self' -or $rest -contains '-self')
         }
-        'menu' { Show-WinarchyMenu }
+        'menu' { Set-Content -LiteralPath (Join-Path (Get-WinarchyStateDir) 'show-menu.flag') -Value '1' -NoNewline }
         'files' {
             if ($rest -contains '--rollback') { Restore-WinarchyFilesPrevious }
             else { Start-WinarchyFiles -Path ($rest -join ' ') }
