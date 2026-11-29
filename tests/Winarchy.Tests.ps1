@@ -5806,11 +5806,13 @@ ExitApp
 }
 
 Describe 'Alt+Tab entry of an app owned by an empty window' {
-    It 'stands for the form in use instead of the empty owner, and keeps a normal window' {
+    It 'keeps the app in its place with a dialog open and minimized' {
+        # abre y activa ventanas reales: fuera de CI le saca el foco a quien está usando la máquina
+        if (-not $env:CI) { Set-ItResult -Skipped -Because 'it steals the focus of the desktop'; return }
         $exe = @("$env:LOCALAPPDATA\Programs\AutoHotkey\v2\AutoHotkey64.exe", "$env:ProgramFiles\AutoHotkey\v2\AutoHotkey64.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
         if (-not $exe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
         $source = Get-Content (Join-Path $script:Root 'config\ahk\winarchy.ahk') -Raw
-        $functions = ('AltTabEntry\(hwnd, managed\)', 'AltTabCandidate\(hwnd, cloakedToo := false\)', 'ProcessNameOf\(hwnd\)' | ForEach-Object {
+        $functions = ('OpenWindows\(active\)', 'AltTabRoot\(hwnd\)', 'AltTabActive\(\)', 'AltTabEntry\(root, managed\)', 'AltTabRemember\(\)', 'AltTabHistory\(\)', 'AltTabOrder\(candidates, history\)', 'AltTabCandidate\(hwnd, cloakedToo := false\)', 'ProcessNameOf\(hwnd\)' | ForEach-Object {
                 $body = [regex]::Match($source, "(?ms)^$_ \{.*?^\}").Value
                 $body | Should -Not -BeNullOrEmpty
                 $body
@@ -5823,23 +5825,50 @@ Describe 'Alt+Tab entry of an app owned by an empty window' {
 #Warn All, StdOut
 app := Gui('-Caption', 'app')
 app.Show('x0 y0 w0 h0')
-form := Gui('+Owner' app.Hwnd, 'form')
-form.Show('x0 y0 w200 h100')
-WinActivate(form.Hwnd)
-WinWaitActive(form.Hwnd, , 2)
+; sin WS_POPUP, como un formulario de Lazarus
+form := Gui('+Owner' app.Hwnd ' -0x80000000', 'form')
+form.Show('x0 y0 w300 h200')
+Use(form)
 plain := Gui(, 'plain')
-plain.Show('x0 y0 w200 h100 NA')
-dialog := Gui('+Owner' plain.Hwnd, 'dialog')
+plain.Show('x300 y0 w200 h100')
+Use(plain)
+out := 'idle=' Places()
+Use(form)
+dialog := Gui('+Owner' form.Hwnd, 'dialog')
 dialog.Show('x0 y0 w100 h50')
-WinActivate(dialog.Hwnd)
-WinWaitActive(dialog.Hwnd, , 2)
-FileAppend('app=' (AltTabEntry(app.Hwnd, Map()) = form.Hwnd) ' plain=' (AltTabEntry(plain.Hwnd, Map()) = plain.Hwnd), '$out')
+Use(dialog)
+Use(plain)
+out .= ' dialog=' Places()
+WinMinimize(app.Hwnd)
+Use(plain)
+out .= ' minimized=' Places()
+FileAppend(out, '$out')
 ExitApp
+Use(window) {
+    WinActivate(window.Hwnd)
+    if !WinWaitActive(window.Hwnd, , 3) {
+        FileAppend('could not activate ' window.Title, '$out')
+        ExitApp
+    }
+    AltTabRemember()
+}
+; posición de la app en la lista, con qué ventana la representa y cuántas entradas ocupa
+Places() {
+    global app, form
+    place := 0, shown := '', entries := 0
+    for index, hwnd in OpenWindows(AltTabActive())
+        if AltTabRoot(hwnd) = app.Hwnd
+            place := index, shown := WinGetTitle(hwnd), entries++
+    return place ':' shown ':' entries
+}
+KomorebiWindows() {
+    return Map()
+}
 $functions
 "@
         $process = Start-Process $exe -ArgumentList '/ErrorStdOut', "`"$script`"" -PassThru
-        if (-not $process.WaitForExit(15000)) { $process.Kill(); throw 'AutoHotkey did not finish' }
-        Get-Content $out -Raw | Should -Be 'app=1 plain=1'
+        if (-not $process.WaitForExit(30000)) { $process.Kill(); throw 'AutoHotkey did not finish' }
+        Get-Content $out -Raw | Should -Be 'idle=2:form:1 dialog=2:dialog:1 minimized=2:app:1'
     }
 }
 
