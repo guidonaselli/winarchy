@@ -24,7 +24,7 @@
         'Save-WinarchyWindowLayout', 'Invoke-WinarchyLayoutApply', 'Get-WinarchyWindowLayout',
         'Remove-WinarchyWindowPref',
         'Install-WinarchyWebapp', 'Remove-WinarchyWebapp', 'Get-WinarchyWebapps',
-        'Invoke-WinarchyScreenshot', 'Show-WinarchyMenu',
+        'Invoke-WinarchyScreenshot',
         'Install-WinarchyShellProfile', 'Remove-WinarchyShellProfile',
         'Initialize-WinarchyFlow', 'Set-WinarchyFlowIdentity', 'Set-WinarchyFlowKeywords',
         'Set-WinarchyShareXIdentity', 'Set-WinarchyEverythingIdentity',
