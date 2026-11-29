@@ -2648,7 +2648,9 @@ unsafe fn menu_ctx_at(idx: usize, picker: bool, anchor: Option<PopupAnchor>) -> 
             recents: Vec::new(),
         }, it.aumid.clone()))
     })?;
-    ctx.closeable_wins = ctx.wins.iter().copied().filter(|w| IsWindow(HWND(*w as *mut _)).as_bool()).collect();
+    // una ventana recién cerrada no puede quitar Cerrar y dejar «Finalizar tarea» en su lugar
+    ctx.wins.retain(|w| IsWindow(HWND(*w as *mut _)).as_bool());
+    ctx.closeable_wins = ctx.wins.clone();
     ctx.closable = !ctx.closeable_wins.is_empty();
     ctx.endable = group_endable(&ctx.wins);
     ctx.active = Some(GetForegroundWindow().0 as isize);
