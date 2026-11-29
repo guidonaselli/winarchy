@@ -49,10 +49,11 @@ function Add-WinarchyWindowRulesToKomorebiJson {
     }
 
     $config = $Json | ConvertFrom-Json
-    # display_index_preferences con el orden vivo de los monitores
-    if ($map.Count -gt 1) {
+    # display_index_preferences solo con ids vivos: $map además trae los guardados que ya no existen
+    $live = @($state.monitors.elements)
+    if ($live.Count -gt 1) {
         $order = [ordered]@{}
-        foreach ($id in ($map.Keys | Sort-Object { $map[$_] })) { $order["$($map[$id])"] = $id }
+        for ($i = 0; $i -lt $live.Count; $i++) { if ($live[$i].device_id) { $order["$i"] = $live[$i].device_id } }
         $config | Add-Member -NotePropertyName display_index_preferences -NotePropertyValue ([pscustomobject]$order) -Force
     }
 
@@ -245,6 +246,7 @@ function Get-WinarchyMonitorIndexMap {
     # Windows reasigna el sufijo UID del device_id al reconectar o reordenar pantallas, y el id guardado deja de
     # coincidir con un monitor que sigue ahí. El modelo (lo que va antes del primer '-') es estable: un id guardado
     # sin coincidencia exacta se resuelve por modelo, solo si hay un único monitor vivo de ese modelo.
+    $live = @($map.Keys)
     $path = Get-WinarchyWindowPrefsPath
     if (Test-Path $path) {
         $data = Import-WinarchyToml -Path $path
@@ -252,7 +254,7 @@ function Get-WinarchyMonitorIndexMap {
         foreach ($id in @($saved | Select-Object -Unique)) {
             if ($map.ContainsKey($id)) { continue }
             $model = ($id -split '-')[0]
-            $candidates = @($map.Keys | Where-Object { ($_ -split '-')[0] -eq $model })
+            $candidates = @($live | Where-Object { ($_ -split '-')[0] -eq $model })
             if ($candidates.Count -eq 1) { $map[$id] = $map[$candidates[0]] }
         }
     }

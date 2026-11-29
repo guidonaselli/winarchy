@@ -166,11 +166,12 @@ Describe 'Get-WinarchyMonitorIndexMap' {
     It 'resolves a saved id by model when Windows reassigned the UID suffix, and leaves ambiguous ones alone' {
         InModuleScope Winarchy {
             $file = Join-Path $TestDrive 'windows.toml'
-            Set-Content $file "[[windows]]`nexe = 'a.exe'`nmonitor = 'MSI3BA4-5&1&UID1'`nworkspace = 0`n[[windows]]`nexe = 'b.exe'`nmonitor = 'GONE000-5&1&UID9'`nworkspace = 0"
+            Set-Content $file "[[windows]]`nexe = 'a.exe'`nmonitor = 'MSI3BA4-5&1&UID1'`nworkspace = 0`n[[windows]]`nexe = 'b.exe'`nmonitor = 'GONE000-5&1&UID9'`nworkspace = 0`n[[workspaces]]`nmonitor = 'MSI3BA4-5&1&UID7'`nworkspace = 0"
             Mock Get-WinarchyWindowPrefsPath { $file }
             $state = '{"monitors":{"elements":[{"device_id":"SAC2763-5&1&UID2"},{"device_id":"MSI3BA4-5&1&UID3"}]}}' | ConvertFrom-Json
             $map = Get-WinarchyMonitorIndexMap -State $state
             $map['MSI3BA4-5&1&UID1'] | Should -Be 1
+            $map['MSI3BA4-5&1&UID7'] | Should -Be 1
             $map.ContainsKey('GONE000-5&1&UID9') | Should -BeFalse
         }
     }
@@ -1508,6 +1509,23 @@ Describe 'Window placement' {
             $out.monitors[0].workspaces[1].workspace_rules.id | Should -Be 'Code.exe'
             # un monitor ausente no debe caer en otra pantalla
             ($out | ConvertTo-Json -Depth 20) | Should -Not -Match 'Ghost.exe'
+        }
+    }
+
+    It 'prefers only the live monitor ids, never the saved ids resolved to them' {
+        InModuleScope Winarchy {
+            Mock Get-WinarchyRoot { $TestDrive }
+            Mock Test-WinarchyProcess { $true }
+            Mock Get-WinarchyKomorebiState { '{"monitors":{"elements":[{"device_id":"LIVE0"},{"device_id":"LIVE1"}]}}' | ConvertFrom-Json }
+            Mock Get-WinarchyMonitorIndexMap { $map = @{ LIVE0 = 0; LIVE1 = 1 }; foreach ($i in 1..20) { $map["OLD0-$i"] = 0; $map["OLD1-$i"] = 1 }; $map }
+            Mock Import-WinarchyWindowPrefs { }
+            Mock Import-WinarchyWorkspaceLayouts { }
+            Mock Import-WinarchyDefaultMode { 'tiling' }
+            Mock Set-WinarchyConfigLiveView { }
+            $order = (Add-WinarchyWindowRulesToKomorebiJson -Json '{"monitors":[{"workspaces":[]},{"workspaces":[]}]}' | ConvertFrom-Json).display_index_preferences
+
+            $order.'0' | Should -Be 'LIVE0'
+            $order.'1' | Should -Be 'LIVE1'
         }
     }
 
