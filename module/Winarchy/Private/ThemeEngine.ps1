@@ -811,7 +811,20 @@ if (-not $asAction.Invoke($null, @([Windows.System.UserProfile.LockScreen]::SetI
     $env:WINARCHY_LOCK_IMAGE = $ImagePath
     $out = & powershell.exe -NoProfile -NonInteractive -Command $script 2>&1
     Remove-Item Env:WINARCHY_LOCK_IMAGE
-    if ($LASTEXITCODE -ne 0) { Write-WinarchyWarn "Lock screen image not applied: $($out | Select-Object -First 1)" }
+    if ($LASTEXITCODE -ne 0) { Write-WinarchyWarn "Lock screen image not applied: $($out | Select-Object -First 1)"; return }
+    Disable-WinarchyLockSpotlight
+}
+
+function Disable-WinarchyLockSpotlight {
+    <# LogonUI guarda su propia marca de Spotlight; si queda encendida ignora la imagen fijada. #>
+    param([string]$Key = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\LogonUI\Creative\$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)")
+    try {
+        $flags = Get-ItemProperty -LiteralPath $Key -ErrorAction SilentlyContinue
+        if ($flags -and $flags.PSObject.Properties['RotatingLockScreenEnabled'] -and $flags.RotatingLockScreenEnabled) {
+            Set-ItemProperty -LiteralPath $Key -Name RotatingLockScreenEnabled -Value 0
+        }
+    }
+    catch { Write-WinarchyWarn "Windows Spotlight stays on for the lock screen: $($_.Exception.Message)" }
 }
 
 function Invoke-WinarchyReload {

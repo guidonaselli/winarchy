@@ -5981,3 +5981,24 @@ ExitApp
         finally { if (-not $process.HasExited) { $process.Kill() } }
     }
 }
+
+Describe 'Lock screen Spotlight flag' {
+    It 'turns off the LogonUI Spotlight flag so the theme image shows' {
+        New-Item -Path TestRegistry:\Creative -Force | Out-Null
+        New-ItemProperty -Path TestRegistry:\Creative -Name RotatingLockScreenEnabled -Value 1 -PropertyType DWord | Out-Null
+        $key = (Get-Item TestRegistry:\Creative).PSPath
+        InModuleScope Winarchy -Parameters @{ Key = $key } { param($Key) Disable-WinarchyLockSpotlight -Key $Key }
+        (Get-ItemProperty TestRegistry:\Creative).RotatingLockScreenEnabled | Should -Be 0
+    }
+
+    It 'creates nothing when Windows has no such key' {
+        $key = "$((Get-Item TestRegistry:\).PSPath)Missing"
+        InModuleScope Winarchy -Parameters @{ Key = $key } {
+            param($Key)
+            Mock Write-WinarchyWarn { }
+            Disable-WinarchyLockSpotlight -Key $Key
+            Should -Invoke Write-WinarchyWarn -Times 0 -Exactly
+        }
+        Test-Path TestRegistry:\Missing | Should -BeFalse
+    }
+}
