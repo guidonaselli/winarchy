@@ -14,8 +14,8 @@ themes/my-theme/
 ```
 
 Everything in `backgrounds/` is a wallpaper the theme offers. Applying the theme sets the
-one you picked last time for it (the first one otherwise); `winarchy background gallery` opens
- a visual picker. `winarchy background next` or `SUPER + CTRL + SPACE` cycles through the
+one you picked last time for it (the first one otherwise); `SUPER + CTRL + W` (`winarchy background gallery`)
+opens the picker with a preview of each. `winarchy background next` or `SUPER + CTRL + SPACE` cycles through the
 rest. A theme without the folder leaves the
 wallpaper alone, and `wallpaper-engine.txt` wins over it when Wallpaper Engine is installed.
 

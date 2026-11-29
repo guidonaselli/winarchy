@@ -388,12 +388,12 @@ Describe 'Command palette' {
         }
     }
 
-    It 'offers a localized wallpaper gallery command' {
+    It 'offers a localized wallpaper picker command' {
         InModuleScope Winarchy {
-            $gallery = @($script:PaletteCommands | Where-Object Args -EQ 'background gallery')
-            $gallery.Count | Should -Be 1
-            $gallery[0].Name | Should -Be 'Wallpaper gallery'
-            $gallery[0].NameEs | Should -Be 'Galería de fondos'
+            $picker = @($script:PaletteCommands | Where-Object Args -EQ 'background gallery')
+            $picker.Count | Should -Be 1
+            $picker[0].Name | Should -Be 'Choose wallpaper'
+            $picker[0].NameEs | Should -Be 'Elegir fondo'
         }
     }
 
@@ -744,77 +744,74 @@ Describe 'Coding agent' {
     }
 }
 
-Describe 'Background gallery' {
-    It 'has a distinct English and Spanish message for every gallery state, formatting the dynamic ones' {
-        InModuleScope Winarchy {
-            foreach ($key in 'title', 'empty', 'dynamic', 'current', 'no-theme', 'apply-error') {
-                $en = Get-WinarchyBackgroundGalleryText -Key $key -Theme 'nord' -File 'a.png' -Reason 'boom' -Language en
-                $es = Get-WinarchyBackgroundGalleryText -Key $key -Theme 'nord' -File 'a.png' -Reason 'boom' -Language es
-                $en | Should -Not -BeNullOrEmpty
-                $es | Should -Not -BeNullOrEmpty
-                $es | Should -Not -Be $en
-            }
-            Get-WinarchyBackgroundGalleryText -Key title -Theme 'nord' -Language en | Should -Match 'nord'
-            $err = Get-WinarchyBackgroundGalleryText -Key apply-error -File 'a.png' -Reason 'boom' -Language es
-            $err | Should -Match 'a\.png'
-            $err | Should -Match 'boom'
+Describe 'Theme and wallpaper pickers' {
+    It 'renders 640x360 thumbnails and only redoes the stale ones' {
+        InModuleScope Winarchy -Parameters @{ Drive = "$TestDrive" } {
+            param($Drive)
+            Add-Type -AssemblyName System.Drawing
+            $source = Join-Path $Drive 'themes\demo\backgrounds'
+            $null = New-Item -ItemType Directory -Force -Path $source, (Join-Path $Drive 'state')
+            $bitmap = [System.Drawing.Bitmap]::new(300, 900)
+            $bitmap.Save((Join-Path $source 'tall.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+            $bitmap.Dispose()
+            Set-Content (Join-Path $source 'broken.png') 'not an image'
+            Mock Get-WinarchyThemesDir { Join-Path $Drive 'themes' }
+            Mock Get-WinarchyStateDir { Join-Path $Drive 'state' }
+            Mock Write-WinarchyWarn { }
+
+            Update-WinarchyBackgroundThumbs -Name 'demo'
+            $thumb = Join-Path $Drive 'state\thumbs\demo\tall.png.png'
+            $image = [System.Drawing.Image]::FromFile($thumb)
+            try { "$($image.Width)x$($image.Height)" | Should -Be '640x360' } finally { $image.Dispose() }
+            Should -Invoke Write-WinarchyWarn -Times 1 -Exactly
+            @(Get-ChildItem (Split-Path $thumb) -File).Count | Should -Be 1
+
+            $made = (Get-Item $thumb).LastWriteTimeUtc = [datetime]::UtcNow.AddMinutes(5)
+            Update-WinarchyBackgroundThumbs -Name 'demo'
+            (Get-Item $thumb).LastWriteTimeUtc | Should -Be $made
+
+            (Get-Item (Join-Path $source 'tall.png')).LastWriteTimeUtc = [datetime]::UtcNow.AddMinutes(10)
+            Update-WinarchyBackgroundThumbs -Name 'demo'
+            (Get-Item $thumb).LastWriteTimeUtc | Should -Not -Be $made
         }
     }
 
-    It 'fits three wallpaper cards in one row' {
-        InModuleScope Winarchy {
-            $layout = Get-WinarchyBackgroundGalleryLayout -Count 3 -WorkWidth 1920 -WorkHeight 1080
-            $layout.Width | Should -Be 1120
-            $layout.CardWidth | Should -Be 336
-            $layout.Columns | Should -Be 3
-            $layout.Rows | Should -Be 1
-            $layout.Height | Should -Be 366
+    It 'asks the hotkey process for the picker and fails when it is not running' {
+        InModuleScope Winarchy -Parameters @{ Drive = "$TestDrive" } {
+            param($Drive)
+            Mock Get-WinarchyStateDir { $Drive }
+            Mock Test-WinarchyProcess { $false }
+            { Show-WinarchyPicker -Kind theme } | Should -Throw '*AutoHotkey*'
+            Join-Path $Drive 'show-picker.flag' | Should -Not -Exist
+            Mock Test-WinarchyProcess { $true }
+            Show-WinarchyPicker -Kind background
+            Get-Content (Join-Path $Drive 'show-picker.flag') -Raw | Should -Be 'background'
         }
     }
 
-    It 'adds a second row for the fourth wallpaper' {
-        InModuleScope Winarchy {
-            $layout = Get-WinarchyBackgroundGalleryLayout -Count 4 -WorkWidth 1920 -WorkHeight 1080
-            $layout.Rows | Should -Be 2
-            $layout.Height | Should -Be 616
+    It 'opens the keyboard pickers from the hotkeys and the Appearance menu' {
+        $ahk = Get-Content (Join-Path $script:Root 'config\ahk\winarchy.ahk') -Raw
+        $appearance = [regex]::Match($ahk, '(?ms)^WinarchyAppearanceItems\(\) \{.*?^\}').Value
+        $appearance | Should -Match "text:'Choose theme'.*sub: ThemeItems\(\)"
+        $appearance | Should -Match "text:'Choose wallpaper'.*sub: WallpaperItems\(\)"
+        $ahk | Should -Match "(?m)^#\^t::OpenPicker\('theme'\)"
+        $ahk | Should -Match "(?m)^#\^w::OpenPicker\('background'\)"
+        $ahk | Should -Not -Match '(?m)^#\+\^Space::'
+        $ahk | Should -Match '(?m)^try FileDelete\(PickerFlag\)'
+        foreach ($label in 'Choose theme', 'Choose wallpaper', 'Active', 'Choose a theme first', 'Set the wallpaper in your own app', 'This theme has no wallpapers', 'Preparing preview', 'No preview') {
+            $ahk | Should -Match ([regex]::Escape("'$label', '")) -Because "'$label' needs a Spanish label"
         }
     }
 
-    It 'caps a long wallpaper gallery below the work area height' {
-        InModuleScope Winarchy {
-            $layout = Get-WinarchyBackgroundGalleryLayout -Count 30 -WorkWidth 1920 -WorkHeight 1080
-            $layout.Rows | Should -Be 10
-            $layout.Height | Should -Be 1032
-        }
-    }
-
-    It 'keeps an empty wallpaper gallery at its minimum height' {
-        InModuleScope Winarchy {
-            $layout = Get-WinarchyBackgroundGalleryLayout -Count 0 -WorkWidth 1920 -WorkHeight 1080
-            $layout.Rows | Should -Be 1
-            $layout.Height | Should -Be 280
-        }
+    It 'has no second WPF picker left' {
+        Get-ChildItem (Join-Path $script:Root 'module') -Recurse -Filter *.ps1 |
+            Select-String -Pattern 'PresentationFramework' | Should -BeNullOrEmpty
+        Get-Content (Join-Path $script:Root 'templates\komorebi.json.tpl') -Raw | Should -Not -Match 'Wallpapers'
     }
 
     It 'advertises the wallpaper picker in CLI help' {
         (Invoke-Winarchy 'background' 'gallery' '--help' 6>&1 | Out-String) |
             Should -Match 'background gallery'
-    }
-
-    It 'exposes the picker through the Winarchy menu in both languages' {
-        $ahk = Get-Content (Join-Path $script:Root 'config\ahk\winarchy.ahk') -Raw
-        $ahk | Should -Match "text:'Wallpaper gallery'.*Winarchy\('background gallery'\)"
-        $ahk | Should -Match "'Wallpaper gallery', 'Galería de fondos'"
-    }
-
-    It 'groups both galleries under the localized Appearance submenu' {
-        $ahk = Get-Content (Join-Path $script:Root 'config\ahk\winarchy.ahk') -Raw
-        $menu = [regex]::Match($ahk, '(?ms)^WinarchyMenuItems\(\) \{.*?^\}').Value
-        $appearance = [regex]::Match($ahk, '(?ms)^WinarchyAppearanceItems\(\) \{.*?^\}').Value
-        $menu | Should -Match "text:'Appearance',\s+sub: WinarchyAppearanceItems\(\)"
-        $ahk | Should -Match "'Appearance', 'Apariencia'"
-        $appearance | Should -Match "text:'Theme gallery'.*Winarchy\('theme gallery'\)"
-        $appearance | Should -Match "text:'Wallpaper gallery'.*Winarchy\('background gallery'\)"
     }
 
     It 'offers the Win+X tools and the accessibility apps with Spanish labels' {
@@ -858,32 +855,6 @@ Describe 'Background gallery' {
         foreach ($pair in $pairs) {
             $row = '("{0}", "{1}", "{2}")' -f $pair.Groups[1].Value, $pair.Groups[2].Value, $pair.Groups[3].Value
             $rust.Contains($row) | Should -BeTrue -Because "the shell needs the row $row"
-        }
-    }
-
-    It 'keeps both localized gallery windows floating' {
-        $template = Get-Content (Join-Path $script:Root 'templates\komorebi.json.tpl') -Raw
-        $template | Should -Match '\^Winarchy — \(Themes\|Temas\|Wallpapers — \.\+\|Fondos — \.\+\)\$'
-    }
-
-    It 'returns the <Key> text in <Language>' -ForEach @(
-        @{ Key = 'title'; Language = 'en'; Expected = 'Wallpapers — catppuccin' }
-        @{ Key = 'title'; Language = 'es'; Expected = 'Fondos — catppuccin' }
-        @{ Key = 'empty'; Language = 'en'; Expected = 'This theme has no bundled wallpapers.' }
-        @{ Key = 'empty'; Language = 'es'; Expected = 'Este theme no incluye fondos de pantalla.' }
-        @{ Key = 'dynamic'; Language = 'en'; Expected = 'Auto Accent follows Windows colors. Choose a wallpaper in Helium or Wallpaper Engine.' }
-        @{ Key = 'dynamic'; Language = 'es'; Expected = 'Auto Accent sigue los colores de Windows. Elegí el fondo en Helium o Wallpaper Engine.' }
-        @{ Key = 'current'; Language = 'en'; Expected = 'Current wallpaper' }
-        @{ Key = 'current'; Language = 'es'; Expected = 'Fondo actual' }
-        @{ Key = 'no-theme'; Language = 'en'; Expected = 'No theme applied yet; run winarchy theme set <name> first.' }
-        @{ Key = 'no-theme'; Language = 'es'; Expected = 'Todavía no hay un theme aplicado; primero ejecutá winarchy theme set <nombre>.' }
-        @{ Key = 'apply-error'; Language = 'en'; Expected = "Wallpaper 'wall.jpg' was not applied: denied" }
-        @{ Key = 'apply-error'; Language = 'es'; Expected = "No se pudo aplicar el fondo 'wall.jpg': denied" }
-    ) {
-        InModuleScope Winarchy -Parameters @{ Key = $Key; Language = $Language; Expected = $Expected } {
-            param($Key, $Language, $Expected)
-            Get-WinarchyBackgroundGalleryText -Key $Key -Theme 'catppuccin' -Language $Language -File 'wall.jpg' -Reason 'denied' |
-                Should -Be $Expected
         }
     }
 }

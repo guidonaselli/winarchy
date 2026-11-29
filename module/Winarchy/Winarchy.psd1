@@ -15,7 +15,7 @@
         'Test-WinarchyBarTransparent', 'Set-WinarchyBarTransparent', 'Get-WinarchyBarBackground',
         'Get-WinarchyCodingAgents', 'Get-WinarchyCodingAgent', 'Set-WinarchyCodingAgent',
         'Start-WinarchyCodingAgent', 'Get-WinarchyCodingAgentStatus',
-        'New-WinarchyThemePreview', 'Update-WinarchyThemePreviews', 'Show-WinarchyThemeGallery',
+        'New-WinarchyThemePreview', 'Update-WinarchyThemePreviews',
         'Invoke-WinarchyUpdate', 'Invoke-WinarchyDoctor', 'Invoke-WinarchyReload',
         'Invoke-WinarchySelfUpdate', 'Get-WinarchyVersion', 'Get-WinarchyLatestRelease',
         'Test-WinarchyUpdateAvailable', 'Write-WinarchyUpdateNotice', 'Test-WinarchyGitCheckout',

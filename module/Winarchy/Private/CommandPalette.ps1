@@ -2,8 +2,8 @@
 
 $script:PaletteCommands = @(
     @{ Name = 'Next theme';        NameEs = 'Siguiente theme';             Args = 'theme next' }
-    @{ Name = 'Theme gallery';     NameEs = 'Galería de temas';            Args = 'theme gallery' }
-    @{ Name = 'Wallpaper gallery'; NameEs = 'Galería de fondos';           Args = 'background gallery' }
+    @{ Name = 'Choose theme';      NameEs = 'Elegir tema';                 Args = 'theme gallery' }
+    @{ Name = 'Choose wallpaper';  NameEs = 'Elegir fondo';                Args = 'background gallery' }
     @{ Name = 'Next background';   NameEs = 'Siguiente fondo';             Args = 'background next' }
     @{ Name = 'Coding agent';      NameEs = 'Agente de código';            Args = 'agent launch' }
     @{ Name = 'Menu';              NameEs = 'Menú Winarchy';               Args = 'menu' }

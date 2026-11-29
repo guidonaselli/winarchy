@@ -29,6 +29,47 @@ function Get-WinarchyBackground {
     $available[0]
 }
 
+function Update-WinarchyBackgroundThumbs {
+    <# Miniaturas 640x360 (recorte centrado) para el selector; solo las que faltan o quedaron viejas. #>
+    param([string]$Name = (Get-WinarchyCurrentTheme))
+    if (-not $Name) { return }
+    Add-Type -AssemblyName System.Drawing
+    $dir = Join-Path (Get-WinarchyStateDir) "thumbs\$Name"
+    $null = New-Item -ItemType Directory -Force -Path $dir
+    foreach ($file in Get-WinarchyBackgrounds -Name $Name) {
+        $source = Join-Path (Get-WinarchyThemesDir) "$Name\backgrounds\$file"
+        $thumb = Join-Path $dir "$file.png"
+        if ((Test-Path -LiteralPath $thumb) -and
+            (Get-Item -LiteralPath $thumb).LastWriteTimeUtc -ge (Get-Item -LiteralPath $source).LastWriteTimeUtc) { continue }
+        $image = $bitmap = $graphics = $null
+        try {
+            $image = [System.Drawing.Image]::FromFile($source)
+            $bitmap = [System.Drawing.Bitmap]::new(640, 360)
+            $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+            $graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+            $scale = [Math]::Max(640 / $image.Width, 360 / $image.Height)
+            $width = [int][Math]::Ceiling($image.Width * $scale)
+            $height = [int][Math]::Ceiling($image.Height * $scale)
+            $graphics.DrawImage($image, [int]((640 - $width) / 2), [int]((360 - $height) / 2), $width, $height)
+            # el selector sondea el destino: nunca debe ver un PNG a medio escribir
+            $temp = "$thumb.$PID.tmp"
+            $bitmap.Save($temp, [System.Drawing.Imaging.ImageFormat]::Png)
+            Move-Item -LiteralPath $temp -Destination $thumb -Force
+        }
+        catch { Write-WinarchyWarn "No preview for '$file': $($_.Exception.Message)" }
+        finally { foreach ($item in $graphics, $bitmap, $image) { if ($item) { $item.Dispose() } } }
+    }
+}
+
+function Show-WinarchyPicker {
+    <# El selector es de la paleta de AHK: se lo pide por flag. #>
+    param([Parameter(Mandatory)][ValidateSet('theme', 'background')][string]$Kind)
+    if (-not (Test-WinarchyProcess 'AutoHotkey64')) {
+        throw 'The picker needs the Winarchy hotkeys (AutoHotkey) running; run `winarchy reload`.'
+    }
+    Set-Content -LiteralPath (Join-Path (Get-WinarchyStateDir) 'show-picker.flag') -Value $Kind -NoNewline
+}
+
 function Get-WinarchyLockScreenImage {
     <# Imagen de lock/login: lockscreen.* del theme; si no, el fondo activo salvo theme dinámico o con Wallpaper Engine. $null = no tocar. #>
     param([Parameter(Mandatory)][string]$ThemeDir, [switch]$Dynamic)
