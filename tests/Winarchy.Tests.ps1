@@ -6076,7 +6076,10 @@ ExitApp
 "@
         $process = Start-Process $script:AhkExe -ArgumentList '/ErrorStdOut', "`"$script`"" -PassThru
         if (-not $process.WaitForExit(15000)) { $process.Kill(); throw 'AutoHotkey did not finish' }
-        (Get-Content $out -Raw | ConvertFrom-Json).params.detail | Should -Be 'Theme "x" not found in C:\themes second line'
+        $params = (Get-Content $out -Raw | ConvertFrom-Json).params
+        $params.detail | Should -Be 'Theme "x" not found in C:\themes second line'
+        # AHK se reinicia en cada reload: la duración la lleva la shell
+        $params.ttl_ms | Should -Be 6000
     }
 
     It 'maps every literal SUPER menu hint to an existing AHK hotkey' {

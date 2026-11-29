@@ -884,7 +884,7 @@ fn volume_osd(now: std::time::Instant) -> Option<bool> {
         s.last_vol = vol;
         if let (true, Some((v, muted))) = (changed, vol) {
             s.osd_until = Some(now + std::time::Duration::from_secs(2));
-            *pipe::ISLAND.lock().unwrap() = Some(pipe::Island { title: if muted { tr(K::MuteOsd).into() } else { tr(K::Vol).into() }, detail: format!("{v}%"), progress: Some(v as f64 / 100.0) });
+            *pipe::ISLAND.lock().unwrap() = Some(pipe::Island { title: if muted { tr(K::MuteOsd).into() } else { tr(K::Vol).into() }, detail: format!("{v}%"), progress: Some(v as f64 / 100.0), ..Default::default() });
             return Some(true);
         }
         match s.osd_until {
@@ -1010,6 +1010,9 @@ unsafe fn tick(_strip: HWND) {
 unsafe fn tick_inner() {
     desktop::tick();
     let (pill, hidden, last) = with(|s| (s.pill, s.hidden, s.last_minute));
+    if pipe::ISLAND.lock().unwrap().take_if(|i| i.expired(std::time::Instant::now())).is_some() {
+        render_pill(pill);
+    }
     let minute_now = GetLocalTime().wMinute;
     if with(|s| s.countdown_minute != minute_now) {
         let countdown = countdown();
