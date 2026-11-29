@@ -1804,7 +1804,7 @@ WallpaperItems() {
 
 InsertSorted(names, name) {
     at := 1
-    while (at <= names.Length && StrCompare(names[at], name, 'Locale') < 0)
+    while (at <= names.Length && StrCompare(StrLower(names[at]), StrLower(name), true) < 0)
         at++
     names.InsertAt(at, name)
 }

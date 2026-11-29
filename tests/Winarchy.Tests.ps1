@@ -2317,8 +2317,17 @@ Describe 'Menu actions on the window in front' {
 
     It 'orders wallpapers like the command line does' {
         if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
-        $body = "n := []`nfor f in ['a.jpg', '_cover.jpg', 'B.png', '10.jpg', '2.jpg']`n    InsertSorted(n, f)`nfor f in n`n    Say(f)"
-        $expected = 'a.jpg', '_cover.jpg', 'B.png', '10.jpg', '2.jpg' | Sort-Object
+        $names = 'blue2.jpg', 'a.jpg', '_cover.jpg', 'B.png', 'blue-sky.jpg', '10.jpg', 'ab.jpg', '2.jpg', 'a-c.jpg'
+        $dir = New-Item -ItemType Directory -Force -Path (Join-Path $TestDrive 'order\demo\backgrounds')
+        foreach ($name in $names) { Set-Content (Join-Path $dir $name) 'x' }
+        $expected = InModuleScope Winarchy -Parameters @{ Themes = (Join-Path $TestDrive 'order') } {
+            param($Themes)
+            Mock Get-WinarchyThemesDir { $Themes }
+            Get-WinarchyBackgrounds -Name 'demo'
+        }
+        $expected | Should -Be '10.jpg', '2.jpg', '_cover.jpg', 'a-c.jpg', 'a.jpg', 'ab.jpg', 'B.png', 'blue-sky.jpg', 'blue2.jpg'
+        $list = ($names | ForEach-Object { "'$_'" }) -join ', '
+        $body = "n := []`nfor f in [$list]`n    InsertSorted(n, f)`nfor f in n`n    Say(f)"
         @(Invoke-Ahk -Functions 'InsertSorted' -Body $body) | Should -Be $expected
     }
 

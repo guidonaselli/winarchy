@@ -27,6 +27,7 @@ function New-WinarchyThemePreview {
     $mix     = { param($channel) [int][Math]::Round($fg.$channel * 0.6 + $bg.$channel * 0.4) }
     $dim     = [System.Drawing.Color]::FromArgb((& $mix R), (& $mix G), (& $mix B))
 
+    $temp = $null
     $bmp = [System.Drawing.Bitmap]::new($W, $H)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     try {
@@ -102,6 +103,7 @@ function New-WinarchyThemePreview {
     }
     finally {
         $g.Dispose(); $bmp.Dispose()
+        if ($temp) { Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue }
     }
 }
 

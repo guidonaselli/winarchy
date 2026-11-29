@@ -9,10 +9,13 @@ function Get-WinarchyBackgrounds {
     param([Parameter(Mandatory)][string]$Name)
     $dir = Join-Path (Get-WinarchyThemesDir) "$Name\backgrounds"
     if (-not (Test-Path $dir)) { return @() }
-    @(Get-ChildItem -Path $dir -File |
+    $names = [string[]]@(Get-ChildItem -Path $dir -File |
         Where-Object { $script:BackgroundExtensions -contains $_.Extension.ToLower() } |
-        Sort-Object Name |
         ForEach-Object { $_.Name })
+    # ordinal en minúsculas: el selector de AHK ordena igual y los dos marcan el mismo primero
+    $keys = [string[]]@($names | ForEach-Object { $_.ToLowerInvariant() })
+    [Array]::Sort($keys, $names, [StringComparer]::Ordinal)
+    $names
 }
 
 function Get-WinarchyBackground {
