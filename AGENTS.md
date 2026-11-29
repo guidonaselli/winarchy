@@ -40,7 +40,7 @@ AutoHotkey v2 (único dueño de hotkeys) + Flow Launcher + theme engine + CLI `w
   a `games.user.toml` (gitignored) para que `update --self` nunca vea el árbol sucio.
   Ubicacion (ignore/manage/floating) es excluyente y la capa alta reemplaza; los atributos
   se unen. `rules.toml` es del usuario y gitignored: ningun update lo toca.
-- WezTerm es el terminal por defecto (SUPER+Return, agentes, `winarchy menu`). Su config
+- WezTerm es el terminal por defecto (SUPER+Return y agentes). Su config
   se genera ENTERA en `config/wezterm/wezterm.lua`; la personalización del usuario va en
   `config/wezterm/user.lua` (gitignored), que ningún theme set ni update toca. Un WezTerm en `state\bin\wezterm` (override de la máquina) gana al instalado. Windows
   Terminal se conserva y se sigue tematizando, pero Winarchy no lo abre.
@@ -75,6 +75,7 @@ AutoHotkey v2 (único dueño de hotkeys) + Flow Launcher + theme engine + CLI `w
 - `state/`, `backups/` — runtime, gitignored.
 
 ## Verificación
+- AutoHotkey se lanza desde PowerShell: Git Bash convierte `/ErrorStdOut` en una ruta y abre un diálogo "Script file not found".
 - Cambio visible (barra YASB, theme, WezTerm) o de lógica: seguir `.claude/skills/verify-winarchy/SKILL.md` (doctor, chequeos, captura y vuelta al estado anterior) y su mapa de features.
 
 ## Workflow

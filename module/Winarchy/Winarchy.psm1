@@ -145,7 +145,7 @@ function Invoke-Winarchy {
                 -Core:($rest -contains '--core' -or $rest -contains '-core') `
                 -Self:($rest -contains '--self' -or $rest -contains '-self')
         }
-        'menu' { Set-Content -LiteralPath (Join-Path (Get-WinarchyStateDir) 'show-menu.flag') -Value '1' -NoNewline }
+        'menu' { Send-WinarchyAhkRequest -Flag 'show-menu.flag' }
         'files' {
             if ($rest -contains '--rollback') { Restore-WinarchyFilesPrevious }
             else { Start-WinarchyFiles -Path ($rest -join ' ') }

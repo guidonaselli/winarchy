@@ -10,12 +10,12 @@ $script:PaletteCommands = @(
     @{ Name = 'Save layout';       NameEs = 'Guardar distribución';        Args = 'layout save' }
     @{ Name = 'Apply layout';      NameEs = 'Aplicar distribución';         Args = 'layout apply' }
     @{ Name = 'Order windows';     NameEs = 'Ordenar ventanas';             Args = 'layout order' }
-    @{ Name = 'Region';            NameEs = 'Región';                      Args = 'screenshot region' }
-    @{ Name = 'Window';            NameEs = 'Ventana';                      Args = 'screenshot window' }
+    @{ Name = 'Screenshot region'; NameEs = 'Capturar región';            Args = 'screenshot region' }
+    @{ Name = 'Screenshot window'; NameEs = 'Capturar ventana';             Args = 'screenshot window' }
     @{ Name = 'Record screen';     NameEs = 'Grabar pantalla';              Args = 'screenshot record' }
     @{ Name = 'Stop recording';    NameEs = 'Detener grabación';            Args = 'screenshot stop' }
     @{ Name = 'Text from screen (OCR)'; NameEs = 'Texto de pantalla (OCR)'; Args = 'screenshot ocr' }
-    @{ Name = 'Apps';                   NameEs = 'Aplicaciones';              Args = 'update' }
+    @{ Name = 'Update apps';            NameEs = 'Actualizar aplicaciones';   Args = 'update' }
     @{ Name = 'Update Winarchy';        NameEs = 'Actualizar Winarchy';      Args = 'update --self' }
 )
 

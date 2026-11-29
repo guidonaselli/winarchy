@@ -43,7 +43,8 @@ if (WinarchyLocale = '') {
 }
 WinarchyLocale := StrLower(WinarchyLocale)
 try FileDelete(AwakeFlag)   ; the execution state dies with this process, so a surviving flag would lie
-try FileDelete(PickerFlag)  ; un pedido hecho con AHK caído no debe abrir nada al arrancar
+for flag in [PickerFlag, MenuFlag]   ; un pedido hecho con AHK caído no debe abrir nada al arrancar
+    try FileDelete(flag)
 try if Trim(FileRead(GameFlag), ' `t`r`n') = 'auto'
     FileDelete(GameFlag)
 
