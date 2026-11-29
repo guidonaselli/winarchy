@@ -2215,11 +2215,10 @@ unsafe fn replay(act: Replay, tries: u8) {
     }
 }
 
-// Con una ventana elevada al frente UIPI oculta el teclado a GetAsyncKeyState; las banderas del propio clic se suman.
+// GetAsyncKeyState puede no ver el teclado según qué ventana esté al frente: las banderas del propio clic se suman.
 fn elevate_chord(click_keys: usize, ctrl_down: bool, shift_down: bool) -> bool {
-    const MK_SHIFT: usize = 0x4;
-    const MK_CONTROL: usize = 0x8;
-    (ctrl_down || click_keys & MK_CONTROL != 0) && (shift_down || click_keys & MK_SHIFT != 0)
+    use windows::Win32::System::SystemServices::{MK_CONTROL, MK_SHIFT};
+    (ctrl_down || click_keys & MK_CONTROL.0 as usize != 0) && (shift_down || click_keys & MK_SHIFT.0 as usize != 0)
 }
 
 unsafe fn click(idx: usize, click_keys: usize) {
