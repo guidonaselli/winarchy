@@ -2215,9 +2215,15 @@ unsafe fn replay(act: Replay, tries: u8) {
     }
 }
 
-unsafe fn click(idx: usize) {
+// GetAsyncKeyState puede no ver el teclado según qué ventana esté al frente: las banderas del propio clic se suman.
+fn elevate_chord(click_keys: usize, ctrl_down: bool, shift_down: bool) -> bool {
+    use windows::Win32::System::SystemServices::{MK_CONTROL, MK_SHIFT};
+    (ctrl_down || click_keys & MK_CONTROL.0 as usize != 0) && (shift_down || click_keys & MK_SHIFT.0 as usize != 0)
+}
+
+unsafe fn click(idx: usize, click_keys: usize) {
     // como en la taskbar de Windows: Ctrl+Shift+clic abre como administrador
-    if GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 && GetAsyncKeyState(VK_SHIFT.0 as i32) < 0 {
+    if elevate_chord(click_keys, GetAsyncKeyState(VK_CONTROL.0 as i32) < 0, GetAsyncKeyState(VK_SHIFT.0 as i32) < 0) {
         let target = with(|d| d.items.get(idx).and_then(|i| launch_of(&d.pins, i).map(|launch| (i.key.clone(), launch))));
         if let Some((key, _)) = target.filter(|(_, (path, _))| crate::dock_menu::elevatable(path)) {
             replay(Replay::Elevate(key), 0);
@@ -2872,7 +2878,7 @@ unsafe fn dock_msg(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     }
                     _ => {
                         let index = with(|d| d.items.iter().position(|item| accessible_group(item) == key));
-                        if let Some(index) = index { click(index); }
+                        if let Some(index) = index { click(index, 0); }
                     }
                 }
             }
@@ -3158,7 +3164,7 @@ unsafe fn dock_msg(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             match hit {
                 Some(Hit::Brand) => open_start(),
                 Some(Hit::Tray) => { hide_tip(); open_tray(); },
-                Some(Hit::Item(i)) => click(i),
+                Some(Hit::Item(i)) => click(i, wp.0),
                 Some(Hit::Overflow) => replay(Replay::Overflow, 0),
                 None => {}
             }
@@ -3194,6 +3200,16 @@ mod pointer_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ctrl_shift_click_counts_keys_from_either_source() {
+        use super::elevate_chord;
+        assert!(elevate_chord(0xD, false, false));
+        assert!(elevate_chord(0x1, true, true));
+        assert!(elevate_chord(0x8, false, true));
+        assert!(!elevate_chord(0x9, false, false));
+        assert!(!elevate_chord(0x5, false, false));
+    }
+
     use super::*;
 
     #[test]
