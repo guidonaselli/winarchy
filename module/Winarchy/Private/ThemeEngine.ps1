@@ -821,10 +821,21 @@ function Disable-WinarchyLockSpotlight {
     try {
         $flags = Get-ItemProperty -LiteralPath $Key -ErrorAction SilentlyContinue
         if ($flags -and $flags.PSObject.Properties['RotatingLockScreenEnabled'] -and $flags.RotatingLockScreenEnabled) {
+            $null = Backup-WinarchyRegistryKey -Key ($Key -replace '^HKLM:', 'HKLM') -Label 'lockscreen'
             Set-ItemProperty -LiteralPath $Key -Name RotatingLockScreenEnabled -Value 0
+            Set-WinarchyFileAtomic -Path (Join-Path (Get-WinarchyStateDir) 'lockscreen-spotlight') -Value $Key
         }
     }
-    catch { Write-WinarchyWarn "Windows Spotlight stays on for the lock screen: $($_.Exception.Message)" }
+    catch { Write-WinarchyInfo "Windows Spotlight stays on for the lock screen: $($_.Exception.Message)" }
+}
+
+function Restore-WinarchyLockSpotlight {
+    <# Devuelve la marca de Spotlight solo si fue Winarchy quien la apagó. #>
+    $record = Join-Path (Get-WinarchyStateDir) 'lockscreen-spotlight'
+    if (-not (Test-Path -LiteralPath $record)) { return }
+    $key = (Get-Content -LiteralPath $record -Raw).Trim()
+    if (Test-Path -LiteralPath $key) { Set-ItemProperty -LiteralPath $key -Name RotatingLockScreenEnabled -Value 1 }
+    Remove-Item -LiteralPath $record -Force
 }
 
 function Invoke-WinarchyReload {

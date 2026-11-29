@@ -897,7 +897,7 @@ RestartSystem() {
     Run('shutdown.exe /g /t 0', , 'Hide')
 }
 
-; /sg y /g: como el menú de Windows, al prender inicia la sesión bloqueada si el usuario lo permite
+; /sg y /g: al prender inicia la sesión bloqueada si el usuario lo permite y reabre las apps registradas para reinicio
 ShutdownSystem() {
     Run('shutdown.exe /sg /t 0', , 'Hide')
 }

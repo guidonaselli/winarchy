@@ -35,7 +35,7 @@
         'Get-WinarchyPriorState', 'Save-WinarchyPriorState', 'Remove-WinarchyWeztermContextMenu', 'Backup-WinarchyRegistryKey', 'Start-WinarchyKomorebi', 'Get-WinarchyActiveBar', 'Set-WinarchyBar', 'Initialize-WinarchyBar', 'Update-WinarchyUwphost', 'Get-WinarchyShellExe', 'Get-WinarchyShellArguments', 'Set-WinarchyFileAtomic', 'Invoke-WinarchyKomorebic',
         'Install-WinarchySkill', 'Uninstall-WinarchySkill',
         'New-WinarchySnapshot', 'Import-WinarchyToml', 'Get-WinarchyCoreVersions', 'Get-WinarchyInstalledVersion', 'Test-WinarchyVersionBelow', 'Get-WinarchyAhkExe', 'Get-WinarchyKomorebiExe', 'Get-WinarchyStateDir',
-        'Disable-WinarchyXMouse', 'Set-WinarchyTaskbarAutoHide', 'Set-WinarchyWindowsHardening', 'Stop-WinarchyWindowSlots', 'Stop-WinarchyShell', 'Assert-WinarchyCustomShellPolicySafeForMaintenance', 'Remove-WinarchySessionShellPolicy',
+        'Disable-WinarchyXMouse', 'Set-WinarchyTaskbarAutoHide', 'Set-WinarchyWindowsHardening', 'Restore-WinarchyLockSpotlight', 'Stop-WinarchyWindowSlots', 'Stop-WinarchyShell', 'Assert-WinarchyCustomShellPolicySafeForMaintenance', 'Remove-WinarchySessionShellPolicy',
         'Register-WinarchyAutostart', 'Unregister-WinarchyAutostart', 'Get-WinarchyAutostartStatus',
         'Write-WinarchyInfo', 'Write-WinarchyOk', 'Write-WinarchyWarn', 'Write-WinarchyErr'
     )
