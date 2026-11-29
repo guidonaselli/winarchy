@@ -803,6 +803,12 @@ fn x_of(lp: LPARAM) -> i32 {
     (lp.0 & 0xffff) as i16 as i32
 }
 
+unsafe fn track_leave(h: HWND) {
+    if MENU.with(|m| m.borrow_mut().as_mut().is_some_and(|m| !std::mem::replace(&mut m.tracking, true))) {
+        let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 });
+    }
+}
+
 unsafe extern "system" fn menu_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == WM_GETOBJECT { if let Some(result) = crate::accessibility::get_object(h, wp, lp) { return result; } }
     if msg == WM_NCDESTROY { crate::accessibility::destroy(h); }
@@ -861,10 +867,7 @@ unsafe extern "system" fn menu_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             if !MENU.with(|m| m.borrow_mut().as_mut().is_some_and(|m| crate::menu::pointer_moved(&mut m.cursor, crate::menu::message_pos()))) {
                 return LRESULT(0);
             }
-            let need_track = MENU.with(|m| m.borrow_mut().as_mut().is_some_and(|m| { let need = !m.tracking; m.tracking = true; need }));
-            if need_track {
-                let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 });
-            }
+            track_leave(h);
             MENU.with(|m| { if let Some(m) = m.borrow_mut().as_mut() { m.keyboard_selected = None; m.keyboard_close = false; } });
             set_hover_at(rows(lp), Some(x_of(lp)));
             let _ = PostMessageW(h, WM_ACCESS_UPDATE, WPARAM(0), LPARAM(0));
@@ -904,7 +907,9 @@ unsafe extern "system" fn menu_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 let mut p = POINT { x: x_of(lp), y: y_of(lp) };
                 if ScreenToClient(h, &mut p).as_bool() {
                     let at = LPARAM((((p.y as u16 as u32) << 16) | p.x as u16 as u32) as isize);
-                    set_hover_at(rows(at), Some(p.x));
+                    let row = rows(at);
+                    if row.is_some() { track_leave(h); }
+                    set_hover_at(row, Some(p.x));
                 }
             }
             LRESULT(0)
