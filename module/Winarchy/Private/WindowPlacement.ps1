@@ -72,14 +72,16 @@ function Add-WinarchyWindowRulesToKomorebiJson {
             $workspace | Add-Member -NotePropertyName $key -NotePropertyValue @($rule)
         }
     }
-    $savedModes = @(Import-WinarchyWorkspaceLayouts)
+    # primero las entradas con id vivo: si otra con un id viejo cae en el mismo workspace, manda la viva
+    $liveIds = @($live.device_id)
+    $savedModes = @(Import-WinarchyWorkspaceLayouts | Sort-Object { $_.Monitor -notin $liveIds } -Stable)
     $defaultMode = Import-WinarchyDefaultMode
     $explicit = [System.Collections.Generic.HashSet[string]]::new()
     foreach ($saved in $savedModes) {
         if (-not $map.ContainsKey($saved.Monitor)) { continue }
         $monitor = $config.monitors[$map[$saved.Monitor]]
         if (-not $monitor -or $saved.Workspace -ge @($monitor.workspaces).Count) { continue }
-        $null = $explicit.Add("$($map[$saved.Monitor]):$($saved.Workspace)")
+        if (-not $explicit.Add("$($map[$saved.Monitor]):$($saved.Workspace)")) { continue }
         Set-WinarchyWorkspaceConfigMode -Workspace $monitor.workspaces[$saved.Workspace] -Layout $saved.Layout -Mode $saved.Mode
     }
     if ($defaultMode -ne 'tiling') {

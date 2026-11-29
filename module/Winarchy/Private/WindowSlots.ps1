@@ -362,6 +362,10 @@ function Update-WinarchySlotFromState {
     if ($prefs.Count -eq 0) { return }
     if (-not $State -and -not (Test-WinarchyProcess 'komorebi')) { return }
     if (-not $State) { $State = Get-WinarchyKomorebiState }
+    # un id viejo se pasa al vivo: aprender y desempatar slots comparan ids
+    $map = Get-WinarchyMonitorIndexMap -State $State
+    $monitors = @($State.monitors.elements)
+    foreach ($entry in $prefs) { if ($map.ContainsKey($entry.Monitor)) { $entry.Monitor = $monitors[$map[$entry.Monitor]].device_id } }
     $learned = Get-WinarchyLearnedSlots -State $State -Pref $prefs
     if (-not $learned) { return }
     $null = Resolve-WinarchySlotConflicts -Pref $learned -Live (Get-WinarchyLiveSlotKeys -State $State)

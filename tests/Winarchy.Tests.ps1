@@ -1397,6 +1397,23 @@ Describe 'Window placement' {
         }
     }
 
+    It 'applies the entry saved with the live monitor id over one saved with a stale id' {
+        InModuleScope Winarchy {
+            Mock Set-WinarchyConfigLiveView { }
+            Mock Test-WinarchyProcess { $true }
+            Mock Get-WinarchyKomorebiState { [pscustomobject]@{ monitors = [pscustomobject]@{ elements = @([pscustomobject]@{ device_id = 'AAA-new' }) } } }
+            Mock Get-WinarchyMonitorIndexMap { @{ 'AAA-new' = 0; 'AAA-old' = 0 } }
+            Mock Import-WinarchyWindowPrefs { }
+            Mock Import-WinarchyWorkspaceLayouts {
+                [pscustomobject]@{ Monitor = 'AAA-new'; Workspace = 0; Layout = 'Columns'; Mode = 'tiling' }
+                [pscustomobject]@{ Monitor = 'AAA-old'; Workspace = 0; Layout = 'Rows'; Mode = 'floating' }
+            }
+            $workspace = (Add-WinarchyWindowRulesToKomorebiJson -Json '{"monitors":[{"workspaces":[{"name":"1"}]}]}' | ConvertFrom-Json).monitors[0].workspaces[0]
+            $workspace.layout | Should -Be 'Columns'
+            $workspace.PSObject.Properties['tile'] | Should -BeNullOrEmpty
+        }
+    }
+
     It 'lets the live view win over saved modes unless the live view is skipped' {
         InModuleScope Winarchy {
             Mock Test-WinarchyProcess { $true }
@@ -2894,6 +2911,22 @@ Describe 'Window slots' {
                     WorkspaceName = 'A'; Slot = 0; Pin = $false })
             $learned = Get-WinarchyLearnedSlots -State $State -Pref $prefs
             @($learned)[0].Slot | Should -Be 1
+        }
+    }
+
+    It 'learns a slot saved under a stale monitor id and keeps it under the live one' {
+        InModuleScope Winarchy -Parameters @{ State = $script:State } {
+            param($State)
+            Mock Import-WinarchyWindowPrefs {
+                [pscustomobject]@{ Exe = 'Code.exe'; Monitor = 'BBB2222-5&bbbbbbb&1&UID9999'; Workspace = 0; WorkspaceName = 'A'; Slot = 0; Pin = $true }
+            }
+            Mock Get-WinarchyWindowPrefsPath { Join-Path $TestDrive 'stale.toml' }
+            Set-Content (Join-Path $TestDrive 'stale.toml') "[[windows]]`nexe = 'Code.exe'`nmonitor = 'BBB2222-5&bbbbbbb&1&UID9999'`nworkspace = 0"
+            $script:written = $null
+            Mock Export-WinarchyWindowPrefs { $script:written = @($Pref) }
+            Update-WinarchySlotFromState -Quiet -State $State | Should -BeTrue
+            $script:written[0].Slot | Should -Be 1
+            $script:written[0].Monitor | Should -Be 'BBB2222-5&bbbbbbb&1&UID4353'
         }
     }
 
