@@ -811,7 +811,33 @@ if (-not $asAction.Invoke($null, @([Windows.System.UserProfile.LockScreen]::SetI
     $env:WINARCHY_LOCK_IMAGE = $ImagePath
     $out = & powershell.exe -NoProfile -NonInteractive -Command $script 2>&1
     Remove-Item Env:WINARCHY_LOCK_IMAGE
-    if ($LASTEXITCODE -ne 0) { Write-WinarchyWarn "Lock screen image not applied: $($out | Select-Object -First 1)" }
+    if ($LASTEXITCODE -ne 0) { Write-WinarchyWarn "Lock screen image not applied: $($out | Select-Object -First 1)"; return }
+    Disable-WinarchyLockSpotlight
+}
+
+function Disable-WinarchyLockSpotlight {
+    <# LogonUI guarda su propia marca de Spotlight; si queda encendida ignora la imagen fijada. #>
+    param([string]$Key = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\LogonUI\Creative\$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)")
+    try {
+        $flags = Get-ItemProperty -LiteralPath $Key -ErrorAction SilentlyContinue
+        if ($flags -and $flags.PSObject.Properties['RotatingLockScreenEnabled'] -and $flags.RotatingLockScreenEnabled) {
+            $null = Backup-WinarchyRegistryKey -Key ($Key -replace '^HKLM:', 'HKLM') -Label 'lockscreen'
+            $record = Join-Path (Get-WinarchyStateDir) 'lockscreen-spotlight'
+            Set-WinarchyFileAtomic -Path $record -Value $Key
+            try { Set-ItemProperty -LiteralPath $Key -Name RotatingLockScreenEnabled -Value 0 }
+            catch { Remove-Item -LiteralPath $record -Force; throw }
+        }
+    }
+    catch { Write-WinarchyInfo "Windows Spotlight stays on for the lock screen: $($_.Exception.Message)" }
+}
+
+function Restore-WinarchyLockSpotlight {
+    <# Devuelve la marca de Spotlight solo si fue Winarchy quien la apagó. #>
+    $record = Join-Path (Get-WinarchyStateDir) 'lockscreen-spotlight'
+    if (-not (Test-Path -LiteralPath $record)) { return }
+    $key = (Get-Content -LiteralPath $record -Raw).Trim()
+    if (Test-Path -LiteralPath $key) { Set-ItemProperty -LiteralPath $key -Name RotatingLockScreenEnabled -Value 1 }
+    Remove-Item -LiteralPath $record -Force
 }
 
 function Invoke-WinarchyReload {

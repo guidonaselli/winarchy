@@ -721,8 +721,11 @@ unsafe fn power_menu() {
             std::thread::spawn(|| unsafe { windows::Win32::System::Power::SetSuspendState(false, false, false) });
             None
         }
-        3 => Some(("shutdown.exe", &["/s", "/t", "0"])),
-        4 => Some(("shutdown.exe", &["/r", "/t", "0"])),
+        3 | 4 => {
+            close();
+            crate::power::off(picked == 4);
+            None
+        }
         5 => Some(("shutdown.exe", &["/l"])),
         _ => None,
     };

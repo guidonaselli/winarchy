@@ -15,6 +15,7 @@ mod brightness;
 mod calendar;
 mod clipboard;
 mod cluster;
+mod power;
 mod world;
 mod wpn;
 mod extras;

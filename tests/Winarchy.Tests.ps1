@@ -6087,3 +6087,76 @@ ExitApp
         finally { if (-not $process.HasExited) { $process.Kill() } }
     }
 }
+
+Describe 'Lock screen Spotlight flag' {
+    BeforeEach {
+        Remove-Item TestRegistry:\Creative -Recurse -Force -ErrorAction SilentlyContinue
+        New-Item -Path TestRegistry:\Creative -Force | Out-Null
+        $script:SpotlightKey = (Get-Item TestRegistry:\Creative).PSPath
+        $script:SpotlightState = Join-Path $TestDrive "spotlight-$(New-Guid)"
+        New-Item -ItemType Directory -Path $script:SpotlightState | Out-Null
+        Mock -ModuleName Winarchy Get-WinarchyStateDir { $script:SpotlightState }
+        Mock -ModuleName Winarchy Backup-WinarchyRegistryKey { }
+        Mock -ModuleName Winarchy Write-WinarchyInfo { }
+    }
+
+    It 'turns the flag off after a snapshot, and uninstall turns it back on' {
+        (Get-Module Winarchy).ExportedFunctions.Keys | Should -Contain 'Restore-WinarchyLockSpotlight'
+        (Get-Content (Join-Path $script:Root 'uninstall.ps1') -Raw) | Should -Match 'Restore-WinarchyLockSpotlight'
+        New-ItemProperty -Path TestRegistry:\Creative -Name RotatingLockScreenEnabled -Value 1 -PropertyType DWord | Out-Null
+        InModuleScope Winarchy -Parameters @{ Key = $script:SpotlightKey } { param($Key) Disable-WinarchyLockSpotlight -Key $Key }
+        (Get-ItemProperty TestRegistry:\Creative).RotatingLockScreenEnabled | Should -Be 0
+        Should -Invoke -ModuleName Winarchy Backup-WinarchyRegistryKey -Times 1 -Exactly -ParameterFilter { $Key -like '*Creative' }
+        InModuleScope Winarchy { Restore-WinarchyLockSpotlight }
+        (Get-ItemProperty TestRegistry:\Creative).RotatingLockScreenEnabled | Should -Be 1
+    }
+
+    It 'leaves a flag that was already off alone, also on uninstall' {
+        New-ItemProperty -Path TestRegistry:\Creative -Name RotatingLockScreenEnabled -Value 0 -PropertyType DWord | Out-Null
+        InModuleScope Winarchy -Parameters @{ Key = $script:SpotlightKey } {
+            param($Key)
+            Disable-WinarchyLockSpotlight -Key $Key
+            Restore-WinarchyLockSpotlight
+        }
+        (Get-ItemProperty TestRegistry:\Creative).RotatingLockScreenEnabled | Should -Be 0
+        Should -Invoke -ModuleName Winarchy Backup-WinarchyRegistryKey -Times 0 -Exactly
+    }
+
+    It 'reports a key it cannot write as information' {
+        New-ItemProperty -Path TestRegistry:\Creative -Name RotatingLockScreenEnabled -Value 1 -PropertyType DWord | Out-Null
+        Mock -ModuleName Winarchy Set-ItemProperty { throw 'denied' }
+        InModuleScope Winarchy -Parameters @{ Key = $script:SpotlightKey } { param($Key) Disable-WinarchyLockSpotlight -Key $Key }
+        Should -Invoke -ModuleName Winarchy Write-WinarchyInfo -Times 1 -Exactly
+        Test-Path (Join-Path $script:SpotlightState 'lockscreen-spotlight') | Should -BeFalse
+    }
+
+    It 'leaves the flag alone when the image could not be set' {
+        Mock -ModuleName Winarchy powershell.exe { $global:LASTEXITCODE = 1; 'refused' }
+        Mock -ModuleName Winarchy Write-WinarchyWarn { }
+        Mock -ModuleName Winarchy Disable-WinarchyLockSpotlight { }
+        InModuleScope Winarchy { Set-WinarchyLockScreen -ImagePath 'C:\missing.png' }
+        Should -Invoke -ModuleName Winarchy Disable-WinarchyLockSpotlight -Times 0 -Exactly
+        Should -Invoke -ModuleName Winarchy Write-WinarchyWarn -Times 1 -Exactly
+    }
+
+    It 'creates nothing when Windows has no such key' {
+        $key = "$((Get-Item TestRegistry:\).PSPath)Missing"
+        InModuleScope Winarchy -Parameters @{ Key = $key } { param($Key) Disable-WinarchyLockSpotlight -Key $Key }
+        Should -Invoke -ModuleName Winarchy Write-WinarchyInfo -Times 0 -Exactly
+        Test-Path TestRegistry:\Missing | Should -BeFalse
+    }
+}
+
+Describe 'Power actions' {
+    It 'shuts down and restarts like the Windows menu, from both menus' {
+        $ahk = Get-Content (Join-Path $script:Root 'config\ahk\winarchy.ahk') -Raw
+        $power = Get-Content (Join-Path $script:Root 'shell\src\power.rs') -Raw
+        $start = Get-Content (Join-Path $script:Root 'shell\src\start.rs') -Raw
+        $ahk | Should -Match "ShutdownSystem\(\) \{\s+PowerOff\(0x8, '/s'\)"
+        $ahk | Should -Match "RestartSystem\(\) \{\s+PowerOff\(0x4, '/r'\)"
+        $ahk | Should -Match 'flags \|= 0x2000'
+        $ahk | Should -Match "'RestartApps'\) = 1\s+flags \|= 0x80"
+        $power | Should -Match 'SHUTDOWN_ARSO \| if restart \{ SHUTDOWN_RESTART \} else \{ SHUTDOWN_POWEROFF \}'
+        $start | Should -Match '3 \| 4 => \{\s+close\(\);\s+crate::power::off\(picked == 4\);'
+    }
+}

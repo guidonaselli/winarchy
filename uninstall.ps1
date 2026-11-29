@@ -74,6 +74,9 @@ Invoke-Step 'Revert the Windows hardening (Bing, suggestions, ads)' {
     $null = Set-WinarchyWindowsHardening -Revert
 } 'Windows hardening reverted'
 
+Invoke-Step 'Give Windows Spotlight back to the lock screen' { Restore-WinarchyLockSpotlight } `
+    'Lock screen Spotlight checked'
+
 Invoke-Step 'Restore the Startup app delay to what it was before Winarchy' {
     $serialize = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize'
     if ($null -ne $prior['startupDelay']) {

@@ -895,11 +895,39 @@ SignOutSystem() {
 }
 
 RestartSystem() {
-    Run('shutdown.exe /r /t 0', , 'Hide')
+    PowerOff(0x4, '/r')
 }
 
 ShutdownSystem() {
-    Run('shutdown.exe /s /t 0', , 'Hide')
+    PowerOff(0x8, '/s')
+}
+; como el menú de Windows: ARSO (0x2000) inicia la sesión bloqueada al prender; las apps solo se reabren (0x80) si el usuario lo pidió
+PowerOff(flags, fallback) {
+    flags |= 0x2000
+    try {
+        if RegRead('HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon', 'RestartApps') = 1
+            flags |= 0x80
+    }
+    EnableShutdownPrivilege()
+    code := DllCall('advapi32\InitiateShutdownW', 'ptr', 0, 'ptr', 0, 'uint', 0, 'uint', flags, 'uint', 0x80000000, 'uint')
+    if !code
+        return
+    WLog('shutdown refused: InitiateShutdownW=' code)
+    ; con otra sesión abierta (1191) o un apagado programado (1190), shutdown.exe fallaría igual sin avisar
+    if (code = 1190 || code = 1191)
+        Notice(WinarchyText('Windows refused: another user is signed in or a shutdown is pending'))
+    else
+        Run('shutdown.exe ' fallback ' /t 0', , 'Hide')
+}
+EnableShutdownPrivilege() {
+    if !DllCall('advapi32\OpenProcessToken', 'ptr', DllCall('GetCurrentProcess', 'ptr'), 'uint', 0x28, 'ptr*', &token := 0)
+        return false
+    DllCall('advapi32\LookupPrivilegeValueW', 'ptr', 0, 'str', 'SeShutdownPrivilege', 'int64*', &luid := 0)
+    privileges := Buffer(16, 0)
+    NumPut('uint', 1, privileges, 0), NumPut('int64', luid, privileges, 4), NumPut('uint', 2, privileges, 12)
+    enabled := DllCall('advapi32\AdjustTokenPrivileges', 'ptr', token, 'int', 0, 'ptr', privileges, 'uint', 0, 'ptr', 0, 'ptr', 0) && !A_LastError
+    DllCall('CloseHandle', 'ptr', token)
+    return enabled
 }
 
 ScreensaverPath() {
@@ -1609,7 +1637,7 @@ WinarchyText(text) {
         'Capture', 'Capturas', 'Tiling', 'Mosaico', 'Bar', 'Barra', 'Coding agent', 'Agente de código',
         'Keybindings', 'Atajos de teclado', 'Reload stack', 'Recargar entorno',
         'Stay awake', 'Mantener activo', 'On', 'Activado', 'Off', 'Desactivado', 'Doctor', 'Diagnóstico',
-        'Update', 'Actualizar', 'Update Winarchy', 'Actualizar Winarchy', 'Explorer recovery did not finish; Winarchy services are still running.', 'La vuelta a Explorer no terminó; los servicios de Winarchy siguen activos.', 'Automatic Explorer recovery did not finish; retrying in 5 minutes.', 'La vuelta automática a Explorer no terminó; reintento en 5 minutos.', 'komorebi lost track of a monitor and was restarted; windows were regrouped.', 'komorebi perdió un monitor y se reinició; las ventanas se reagruparon.', 'komorebi lost track of a monitor and could not be restarted. Run: winarchy doctor', 'komorebi perdió un monitor y no se pudo reiniciar. Ejecutá: winarchy doctor', 'Files if installed, else Explorer', 'Files si está instalado; si no, el Explorador', 'move window', 'Mover ventana', 'next theme', 'Siguiente tema', 'open or focus dock app N', 'Abrir o enfocar la app N del dock', 'Run dialog (Win+R is retile)', 'Ejecutar (Win+R es reaplicar mosaico)', 'available', 'disponible', 'ShareX is not installed', 'ShareX no está instalado', 'Obsidian is not installed', 'Obsidian no está instalado', 'System', 'Sistema', 'Quit Winarchy', 'Cerrar Winarchy',
+        'Update', 'Actualizar', 'Update Winarchy', 'Actualizar Winarchy', 'Explorer recovery did not finish; Winarchy services are still running.', 'La vuelta a Explorer no terminó; los servicios de Winarchy siguen activos.', 'Automatic Explorer recovery did not finish; retrying in 5 minutes.', 'La vuelta automática a Explorer no terminó; reintento en 5 minutos.', 'komorebi lost track of a monitor and was restarted; windows were regrouped.', 'komorebi perdió un monitor y se reinició; las ventanas se reagruparon.', 'komorebi lost track of a monitor and could not be restarted. Run: winarchy doctor', 'komorebi perdió un monitor y no se pudo reiniciar. Ejecutá: winarchy doctor', 'Files if installed, else Explorer', 'Files si está instalado; si no, el Explorador', 'move window', 'Mover ventana', 'next theme', 'Siguiente tema', 'open or focus dock app N', 'Abrir o enfocar la app N del dock', 'Run dialog (Win+R is retile)', 'Ejecutar (Win+R es reaplicar mosaico)', 'available', 'disponible', 'ShareX is not installed', 'ShareX no está instalado', 'Obsidian is not installed', 'Obsidian no está instalado', 'System', 'Sistema', 'Quit Winarchy', 'Cerrar Winarchy', 'Windows refused: another user is signed in or a shutdown is pending', 'Windows lo rechazó: hay otro usuario con sesión o un apagado pendiente',
         'Choose theme', 'Elegir tema', 'Choose wallpaper', 'Elegir fondo', 'Active', 'Activo', 'Choose a theme first', 'Primero elegí un tema', 'Set the wallpaper in your own app', 'El fondo se elige en tu app', 'This theme has no wallpapers', 'Este tema no incluye fondos', 'Preparing preview', 'Preparando la vista previa', 'No preview', 'Sin vista previa',
         'Layout', 'Distribución', 'Stop tiling this workspace', 'Desactivar mosaico en este escritorio',
         'New windows: stack / tile', 'Nuevas ventanas: apilar / mosaico', 'Title bars', 'Barras de título',
