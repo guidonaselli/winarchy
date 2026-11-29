@@ -22,11 +22,11 @@ function Show-WinarchyHelp {
     theme next                Cycle to the next theme (alphabetical)
     theme list                List installed themes (* = active)
     theme preview [name]      Render synthetic preview cards (all themes by default)
-    theme gallery             Visual theme picker (WPF grid)
+    theme gallery             Theme picker with previews (Winarchy menu)
     theme add <git-url> [name]  Install a theme from a repository
     files [folder]              Open the Rust file manager
     background list           Backgrounds shipped by the active theme (* = applied)
-    background gallery        Visual wallpaper picker for the active theme
+    background gallery        Wallpaper picker for the active theme (Winarchy menu)
     background set <file>     Apply one of them
     background next           Cycle to the next background
     bar position [top|bottom] Where the bar sits (no arg: show current)
@@ -132,7 +132,7 @@ function Invoke-Winarchy {
                     if ($rest.Count -ge 2) { Update-WinarchyThemePreviews -Name $rest[1] }
                     else { Update-WinarchyThemePreviews }
                 }
-                'gallery' { Show-WinarchyThemeGallery }
+                'gallery' { Show-WinarchyPicker -Kind theme }
                 'add' {
                     if ($rest.Count -lt 2) { throw 'Usage: winarchy theme add <git-url> [name]' }
                     Add-WinarchyTheme -Url $rest[1] -Name $(if ($rest.Count -ge 3) { $rest[2] } else { '' })
@@ -275,13 +275,14 @@ function Invoke-Winarchy {
             $sub = if ($rest.Count -ge 1) { $rest[0].ToLower() } else { 'list' }
             switch ($sub) {
                 'list' { Get-WinarchyBackgroundStatus }
-                'gallery' { Show-WinarchyBackgroundGallery }
+                'gallery' { Show-WinarchyPicker -Kind background }
+                'thumbs' { if ($rest.Count -ge 2) { Update-WinarchyBackgroundThumbs -Name $rest[1] } else { Update-WinarchyBackgroundThumbs } }
                 'next' { Set-WinarchyBackground -Next }
                 'set' {
                     if ($rest.Count -lt 2) { throw 'Usage: winarchy background set <file>' }
                     Set-WinarchyBackground -File ($rest[1..($rest.Count - 1)] -join ' ')
                 }
-                default { throw "Unknown subcommand: background $sub (list|gallery|set|next)" }
+                default { throw "Unknown subcommand: background $sub (list|gallery|set|next|thumbs)" }
             }
         }
         'rules' {

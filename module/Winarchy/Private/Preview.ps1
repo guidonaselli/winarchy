@@ -23,8 +23,11 @@ function New-WinarchyThemePreview {
     $fg      = ConvertTo-WinarchyDrawingColor $c['foreground']
     $accent  = ConvertTo-WinarchyDrawingColor $c['accent']
     $selBg   = ConvertTo-WinarchyDrawingColor $c['selection_background']
-    $dim     = ConvertTo-WinarchyDrawingColor $c['color8']
+    # color8 suele ser casi el fondo: el texto secundario sale de mezclar texto y fondo
+    $mix     = { param($channel) [int][Math]::Round($fg.$channel * 0.6 + $bg.$channel * 0.4) }
+    $dim     = [System.Drawing.Color]::FromArgb((& $mix R), (& $mix G), (& $mix B))
 
+    $temp = $null
     $bmp = [System.Drawing.Bitmap]::new($W, $H)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     try {
@@ -92,11 +95,15 @@ function New-WinarchyThemePreview {
         }
 
         $out = Join-Path $themeDir 'preview.png'
-        $bmp.Save($out, [System.Drawing.Imaging.ImageFormat]::Png)
+        # el selector sondea el destino: nunca debe ver un PNG a medio escribir
+        $temp = "$out.$PID.tmp"
+        $bmp.Save($temp, [System.Drawing.Imaging.ImageFormat]::Png)
+        Move-Item -LiteralPath $temp -Destination $out -Force
         $out
     }
     finally {
         $g.Dispose(); $bmp.Dispose()
+        if ($temp) { Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue }
     }
 }
 

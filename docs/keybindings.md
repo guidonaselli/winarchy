@@ -133,7 +133,7 @@ actions as buttons, plus a colour picker.
 ## System panels
 The bar widgets open their own richer popups on click (per-app audio mixer, device
 pickers). These go to the native Windows panels, and mirror Quattro's `SUPER+CTRL`
-control panels. `SUPER+Ctrl+W` is the background switcher, as in Omarchy, so Network is on `N`.
+control panels. `SUPER+Ctrl+W` is the wallpaper picker, so Network is on `N`.
 
 | Keybinding | Action |
 |---|---|
@@ -153,9 +153,10 @@ Magnifier, on-screen keyboard).
 | Keybinding | Action |
 |---|---|
 | `SUPER+Shift+T` | Next theme (`winarchy theme next`) |
-| `SUPER+Ctrl+T` or `SUPER+Ctrl+Shift+Space` | Theme gallery (`winarchy theme gallery`) |
-| `SUPER+Ctrl+Space` or `SUPER+Ctrl+W` | Next background of the active theme (`winarchy background next`) |
-| Winarchy menu → Appearance | Theme and wallpaper galleries (`winarchy theme gallery`, `winarchy background gallery`) |
+| `SUPER+Ctrl+T` | Choose a theme, with previews (`winarchy theme gallery`) |
+| `SUPER+Ctrl+W` | Choose a wallpaper of the active theme (`winarchy background gallery`) |
+| `SUPER+Ctrl+Space` | Next background of the active theme (`winarchy background next`) |
+| Winarchy menu → Appearance | The same two pickers: type to filter, arrows to preview, `Enter` applies, `Esc` goes back |
 | `SUPER+Ctrl+Shift+A` | Launch the preferred coding agent (`winarchy agent launch`) |
 | `SUPER+Ctrl+Shift+Return` | Promote the focused window to the largest tile |
 | `SUPER+Ctrl+Return` | Focus the window at the top of the tree |

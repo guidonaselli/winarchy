@@ -388,12 +388,12 @@ Describe 'Command palette' {
         }
     }
 
-    It 'offers a localized wallpaper gallery command' {
+    It 'offers a localized wallpaper picker command' {
         InModuleScope Winarchy {
-            $gallery = @($script:PaletteCommands | Where-Object Args -EQ 'background gallery')
-            $gallery.Count | Should -Be 1
-            $gallery[0].Name | Should -Be 'Wallpaper gallery'
-            $gallery[0].NameEs | Should -Be 'Galería de fondos'
+            $picker = @($script:PaletteCommands | Where-Object Args -EQ 'background gallery')
+            $picker.Count | Should -Be 1
+            $picker[0].Name | Should -Be 'Choose wallpaper'
+            $picker[0].NameEs | Should -Be 'Elegir fondo'
         }
     }
 
@@ -744,77 +744,161 @@ Describe 'Coding agent' {
     }
 }
 
-Describe 'Background gallery' {
-    It 'has a distinct English and Spanish message for every gallery state, formatting the dynamic ones' {
-        InModuleScope Winarchy {
-            foreach ($key in 'title', 'empty', 'dynamic', 'current', 'no-theme', 'apply-error') {
-                $en = Get-WinarchyBackgroundGalleryText -Key $key -Theme 'nord' -File 'a.png' -Reason 'boom' -Language en
-                $es = Get-WinarchyBackgroundGalleryText -Key $key -Theme 'nord' -File 'a.png' -Reason 'boom' -Language es
-                $en | Should -Not -BeNullOrEmpty
-                $es | Should -Not -BeNullOrEmpty
-                $es | Should -Not -Be $en
+Describe 'Theme and wallpaper pickers' {
+    It 'renders 640x360 thumbnails and only redoes the stale ones' {
+        InModuleScope Winarchy -Parameters @{ Drive = "$TestDrive" } {
+            param($Drive)
+            Add-Type -AssemblyName System.Drawing
+            $source = Join-Path $Drive 'themes\demo\backgrounds'
+            $null = New-Item -ItemType Directory -Force -Path $source, (Join-Path $Drive 'state')
+            $bitmap = [System.Drawing.Bitmap]::new(300, 900)
+            $bitmap.Save((Join-Path $source 'tall.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+            $bitmap.Dispose()
+            Set-Content (Join-Path $source 'broken.png') 'not an image'
+            Mock Get-WinarchyThemesDir { Join-Path $Drive 'themes' }
+            Mock Get-WinarchyStateDir { Join-Path $Drive 'state' }
+            Mock Write-WinarchyWarn { }
+
+            Update-WinarchyBackgroundThumbs -Name 'demo'
+            $thumb = Join-Path $Drive 'state\thumbs\demo\tall.png.png'
+            $image = [System.Drawing.Image]::FromFile($thumb)
+            try { "$($image.Width)x$($image.Height)" | Should -Be '640x360' } finally { $image.Dispose() }
+            Should -Invoke Write-WinarchyWarn -Times 1 -Exactly
+            @(Get-ChildItem (Split-Path $thumb) -File).Count | Should -Be 1
+
+            $made = (Get-Item $thumb).LastWriteTimeUtc = [datetime]::UtcNow.AddMinutes(5)
+            Update-WinarchyBackgroundThumbs -Name 'demo'
+            (Get-Item $thumb).LastWriteTimeUtc | Should -Be $made
+
+            $sourceTime = (Get-Item (Join-Path $source 'tall.png')).LastWriteTimeUtc = [datetime]::UtcNow.AddMinutes(10)
+            Update-WinarchyBackgroundThumbs -Name 'demo'
+            (Get-Item $thumb).LastWriteTimeUtc | Should -Be $sourceTime
+        }
+    }
+
+    It 'replaces a stale thumbnail without leaving temporary or duplicate files' {
+        InModuleScope Winarchy -Parameters @{ Drive = "$TestDrive" } {
+            param($Drive)
+            Add-Type -AssemblyName System.Drawing
+            $sourceDir = Join-Path $Drive 'themes\demo\backgrounds'
+            $cacheDir = Join-Path $Drive 'state\thumbs\demo'
+            $null = New-Item -ItemType Directory -Force -Path $sourceDir, $cacheDir
+            $source = Join-Path $sourceDir 'wall.png'
+            $thumb = Join-Path $cacheDir 'wall.png.png'
+            foreach ($entry in @(@{ Path = $source; Color = [Drawing.Color]::Blue }, @{ Path = $thumb; Color = [Drawing.Color]::Red })) {
+                $bitmap = [Drawing.Bitmap]::new(640, 360)
+                $graphics = [Drawing.Graphics]::FromImage($bitmap)
+                try {
+                    $graphics.Clear($entry.Color)
+                    $bitmap.Save($entry.Path, [Drawing.Imaging.ImageFormat]::Png)
+                }
+                finally { $graphics.Dispose(); $bitmap.Dispose() }
             }
-            Get-WinarchyBackgroundGalleryText -Key title -Theme 'nord' -Language en | Should -Match 'nord'
-            $err = Get-WinarchyBackgroundGalleryText -Key apply-error -File 'a.png' -Reason 'boom' -Language es
-            $err | Should -Match 'a\.png'
-            $err | Should -Match 'boom'
+            (Get-Item $thumb).LastWriteTimeUtc = [datetime]'2020-01-01'
+            (Get-Item $source).LastWriteTimeUtc = [datetime]'2020-01-02'
+            Mock Get-WinarchyThemesDir { Join-Path $Drive 'themes' }
+            Mock Get-WinarchyStateDir { Join-Path $Drive 'state' }
+
+            Update-WinarchyBackgroundThumbs -Name demo
+
+            $image = [Drawing.Bitmap]::new($thumb)
+            try { $image.GetPixel(320, 180).ToArgb() | Should -Be -16776961 }
+            finally { $image.Dispose() }
+            Get-ChildItem $cacheDir -Filter '*.tmp' -File | Should -BeNullOrEmpty
         }
     }
 
-    It 'fits three wallpaper cards in one row' {
-        InModuleScope Winarchy {
-            $layout = Get-WinarchyBackgroundGalleryLayout -Count 3 -WorkWidth 1920 -WorkHeight 1080
-            $layout.Width | Should -Be 1120
-            $layout.CardWidth | Should -Be 336
-            $layout.Columns | Should -Be 3
-            $layout.Rows | Should -Be 1
-            $layout.Height | Should -Be 366
+    It 'rejects an unrelated AutoHotkey process when the host PID is <PidState>' -ForEach @(
+        @{ PidState = 'missing' }
+        @{ PidState = 'stale' }
+    ) {
+        InModuleScope Winarchy -Parameters @{ Drive = "$TestDrive"; PidState = $PidState } {
+            param($Drive, $PidState)
+            $state = Join-Path $Drive 'state'
+            $null = New-Item -ItemType Directory -Force -Path $state
+            if ($PidState -eq 'stale') { Set-Content (Join-Path $state 'ahk.pid') '12345' }
+            Mock Get-WinarchyRoot { $Drive }
+            Mock Get-Process {
+                if ($Name) { [pscustomobject]@{ Id = 23456; ProcessName = 'AutoHotkey64'; CommandLine = 'AutoHotkey64.exe unrelated.ahk' } }
+            }
+
+            { Show-WinarchyPicker -Kind background } | Should -Throw '*AutoHotkey*'
+            Join-Path $state 'show-picker.flag' | Should -Not -Exist
         }
     }
 
-    It 'adds a second row for the fourth wallpaper' {
-        InModuleScope Winarchy {
-            $layout = Get-WinarchyBackgroundGalleryLayout -Count 4 -WorkWidth 1920 -WorkHeight 1080
-            $layout.Rows | Should -Be 2
-            $layout.Height | Should -Be 616
+    It 'publishes the background picker request without generating wallpaper previews' {
+        InModuleScope Winarchy -Parameters @{ Drive = "$TestDrive" } {
+            param($Drive)
+            Add-Type -AssemblyName System.Drawing
+            $sourceDir = Join-Path $Drive 'themes\demo\backgrounds'
+            $state = Join-Path $Drive 'state'
+            $null = New-Item -ItemType Directory -Force -Path $sourceDir, $state
+            Remove-Item -LiteralPath (Join-Path $state 'thumbs') -Recurse -Force -ErrorAction SilentlyContinue
+            Set-Content (Join-Path $state 'current-theme') 'demo'
+            Set-Content (Join-Path $state 'ahk.pid') '12345'
+            $bitmap = [Drawing.Bitmap]::new(640, 360)
+            $graphics = [Drawing.Graphics]::FromImage($bitmap)
+            try {
+                $graphics.Clear([Drawing.Color]::Blue)
+                $bitmap.Save((Join-Path $sourceDir 'wall.png'), [Drawing.Imaging.ImageFormat]::Png)
+            }
+            finally { $graphics.Dispose(); $bitmap.Dispose() }
+            $thumb = Join-Path $state 'thumbs\demo\wall.png.png'
+            $flag = Join-Path $state 'show-picker.flag'
+            Mock Get-WinarchyThemesDir { Join-Path $Drive 'themes' }
+            Mock Get-WinarchyStateDir { Join-Path $Drive 'state' }
+            Mock Get-Process { [pscustomobject]@{ Id = 12345; ProcessName = 'AutoHotkey64' } }
+            Show-WinarchyPicker -Kind background
+
+            Get-Content $flag -Raw | Should -Be 'background'
+            Join-Path $state 'thumbs' | Should -Not -Exist
+            $thumb | Should -Not -Exist
         }
     }
 
-    It 'caps a long wallpaper gallery below the work area height' {
-        InModuleScope Winarchy {
-            $layout = Get-WinarchyBackgroundGalleryLayout -Count 30 -WorkWidth 1920 -WorkHeight 1080
-            $layout.Rows | Should -Be 10
-            $layout.Height | Should -Be 1032
+    It 'asks the hotkey process for the picker and fails when it is not running' {
+        InModuleScope Winarchy -Parameters @{ Drive = "$TestDrive" } {
+            param($Drive)
+            $state = Join-Path $Drive 'state'
+            $null = New-Item -ItemType Directory -Force -Path $state
+            Remove-Item -LiteralPath (Join-Path $state 'show-picker.flag') -Force -ErrorAction SilentlyContinue
+            Mock Get-WinarchyRoot { $Drive }
+            Mock Get-Process { }
+            { Show-WinarchyPicker -Kind theme } | Should -Throw '*AutoHotkey*'
+            Join-Path $state 'show-picker.flag' | Should -Not -Exist
+            Set-Content (Join-Path $state 'ahk.pid') '12345'
+            Mock Get-Process {
+                if ($Id -eq 12345) { [pscustomobject]@{ Id = 12345; ProcessName = 'AutoHotkey64' } }
+            }
+            Show-WinarchyPicker -Kind background
+            Get-Content (Join-Path $state 'show-picker.flag') -Raw | Should -Be 'background'
         }
     }
 
-    It 'keeps an empty wallpaper gallery at its minimum height' {
-        InModuleScope Winarchy {
-            $layout = Get-WinarchyBackgroundGalleryLayout -Count 0 -WorkWidth 1920 -WorkHeight 1080
-            $layout.Rows | Should -Be 1
-            $layout.Height | Should -Be 280
+    It 'opens the keyboard pickers from the hotkeys and the Appearance menu' {
+        $ahk = Get-Content (Join-Path $script:Root 'config\ahk\winarchy.ahk') -Raw
+        $appearance = [regex]::Match($ahk, '(?ms)^WinarchyAppearanceItems\(\) \{.*?^\}').Value
+        $appearance | Should -Match "text:'Choose theme'.*sub: ThemeItems\(\)"
+        $appearance | Should -Match "text:'Choose wallpaper'.*sub: WallpaperItems\(\)"
+        $ahk | Should -Match "(?m)^#\^t::OpenPicker\('theme'\)"
+        $ahk | Should -Match "(?m)^#\^w::OpenPicker\('background'\)"
+        $ahk | Should -Not -Match '(?m)^#\+\^Space::'
+        $ahk | Should -Match '(?m)^try FileDelete\(PickerFlag\)'
+        foreach ($label in 'Choose theme', 'Choose wallpaper', 'Active', 'Choose a theme first', 'Set the wallpaper in your own app', 'This theme has no wallpapers', 'Preparing preview', 'No preview') {
+            $ahk | Should -Match ([regex]::Escape("'$label', '")) -Because "'$label' needs a Spanish label"
         }
+    }
+
+    It 'has no second WPF picker left' {
+        Get-ChildItem (Join-Path $script:Root 'module') -Recurse -Filter *.ps1 |
+            Select-String -Pattern 'PresentationFramework' | Should -BeNullOrEmpty
+        Get-Content (Join-Path $script:Root 'templates\komorebi.json.tpl') -Raw | Should -Not -Match 'Wallpapers'
     }
 
     It 'advertises the wallpaper picker in CLI help' {
         (Invoke-Winarchy 'background' 'gallery' '--help' 6>&1 | Out-String) |
             Should -Match 'background gallery'
-    }
-
-    It 'exposes the picker through the Winarchy menu in both languages' {
-        $ahk = Get-Content (Join-Path $script:Root 'config\ahk\winarchy.ahk') -Raw
-        $ahk | Should -Match "text:'Wallpaper gallery'.*Winarchy\('background gallery'\)"
-        $ahk | Should -Match "'Wallpaper gallery', 'Galería de fondos'"
-    }
-
-    It 'groups both galleries under the localized Appearance submenu' {
-        $ahk = Get-Content (Join-Path $script:Root 'config\ahk\winarchy.ahk') -Raw
-        $menu = [regex]::Match($ahk, '(?ms)^WinarchyMenuItems\(\) \{.*?^\}').Value
-        $appearance = [regex]::Match($ahk, '(?ms)^WinarchyAppearanceItems\(\) \{.*?^\}').Value
-        $menu | Should -Match "text:'Appearance',\s+sub: WinarchyAppearanceItems\(\)"
-        $ahk | Should -Match "'Appearance', 'Apariencia'"
-        $appearance | Should -Match "text:'Theme gallery'.*Winarchy\('theme gallery'\)"
-        $appearance | Should -Match "text:'Wallpaper gallery'.*Winarchy\('background gallery'\)"
     }
 
     It 'offers the Win+X tools and the accessibility apps with Spanish labels' {
@@ -858,32 +942,6 @@ Describe 'Background gallery' {
         foreach ($pair in $pairs) {
             $row = '("{0}", "{1}", "{2}")' -f $pair.Groups[1].Value, $pair.Groups[2].Value, $pair.Groups[3].Value
             $rust.Contains($row) | Should -BeTrue -Because "the shell needs the row $row"
-        }
-    }
-
-    It 'keeps both localized gallery windows floating' {
-        $template = Get-Content (Join-Path $script:Root 'templates\komorebi.json.tpl') -Raw
-        $template | Should -Match '\^Winarchy — \(Themes\|Temas\|Wallpapers — \.\+\|Fondos — \.\+\)\$'
-    }
-
-    It 'returns the <Key> text in <Language>' -ForEach @(
-        @{ Key = 'title'; Language = 'en'; Expected = 'Wallpapers — catppuccin' }
-        @{ Key = 'title'; Language = 'es'; Expected = 'Fondos — catppuccin' }
-        @{ Key = 'empty'; Language = 'en'; Expected = 'This theme has no bundled wallpapers.' }
-        @{ Key = 'empty'; Language = 'es'; Expected = 'Este theme no incluye fondos de pantalla.' }
-        @{ Key = 'dynamic'; Language = 'en'; Expected = 'Auto Accent follows Windows colors. Choose a wallpaper in Helium or Wallpaper Engine.' }
-        @{ Key = 'dynamic'; Language = 'es'; Expected = 'Auto Accent sigue los colores de Windows. Elegí el fondo en Helium o Wallpaper Engine.' }
-        @{ Key = 'current'; Language = 'en'; Expected = 'Current wallpaper' }
-        @{ Key = 'current'; Language = 'es'; Expected = 'Fondo actual' }
-        @{ Key = 'no-theme'; Language = 'en'; Expected = 'No theme applied yet; run winarchy theme set <name> first.' }
-        @{ Key = 'no-theme'; Language = 'es'; Expected = 'Todavía no hay un theme aplicado; primero ejecutá winarchy theme set <nombre>.' }
-        @{ Key = 'apply-error'; Language = 'en'; Expected = "Wallpaper 'wall.jpg' was not applied: denied" }
-        @{ Key = 'apply-error'; Language = 'es'; Expected = "No se pudo aplicar el fondo 'wall.jpg': denied" }
-    ) {
-        InModuleScope Winarchy -Parameters @{ Key = $Key; Language = $Language; Expected = $Expected } {
-            param($Key, $Language, $Expected)
-            Get-WinarchyBackgroundGalleryText -Key $Key -Theme 'catppuccin' -Language $Language -File 'wall.jpg' -Reason 'denied' |
-                Should -Be $Expected
         }
     }
 }
@@ -2195,6 +2253,100 @@ Describe 'Menu actions on the window in front' {
             if (-not $process.WaitForExit(10000)) { $process.Kill(); throw 'AutoHotkey did not finish' }
             Get-Content $out
         }
+    }
+
+    It 'detects a <Case> wallpaper preview in the direct AHK picker' -ForEach @(
+        @{ Case = 'missing'; SourceState = 'file'; SourceTime = '2020-01-02T12:00:00.900Z'; PreviewTime = ''; Expected = '1' }
+        @{ Case = 'stale within the same second'; SourceState = 'file'; SourceTime = '2020-01-02T12:00:00.900Z'; PreviewTime = '2020-01-02T12:00:00.100Z'; Expected = '1' }
+        @{ Case = 'fresh within the same second'; SourceState = 'file'; SourceTime = '2020-01-02T12:00:00.100Z'; PreviewTime = '2020-01-02T12:00:00.900Z'; Expected = '0' }
+        @{ Case = 'same-age'; SourceState = 'file'; SourceTime = '2020-01-02T12:00:00.900Z'; PreviewTime = '2020-01-02T12:00:00.900Z'; Expected = '0' }
+        @{ Case = 'present with no source'; SourceState = 'blank'; SourceTime = ''; PreviewTime = '2020-01-02T12:00:00.900Z'; Expected = '0' }
+        @{ Case = 'present with a missing source'; SourceState = 'missing'; SourceTime = ''; PreviewTime = '2020-01-02T12:00:00.900Z'; Expected = '0' }
+        @{ Case = 'missing with no source'; SourceState = 'blank'; SourceTime = ''; PreviewTime = ''; Expected = '1' }
+    ) {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        $wallpaper = Join-Path $TestDrive "$Case-source.png"
+        $preview = Join-Path $TestDrive "$Case-preview.png"
+        if ($SourceState -eq 'file') {
+            Set-Content $wallpaper 'wallpaper'
+            (Get-Item $wallpaper).LastWriteTimeUtc = [datetime]::Parse($SourceTime).ToUniversalTime()
+        }
+        if ($SourceState -eq 'blank') { $wallpaper = '' }
+        if ($PreviewTime) {
+            Set-Content $preview 'preview'
+            (Get-Item $preview).LastWriteTimeUtc = [datetime]::Parse($PreviewTime).ToUniversalTime()
+        }
+
+        Invoke-Ahk -Functions 'FileMtime', 'PickerPreviewStale' -Body "Say(PickerPreviewStale('$wallpaper', '$preview'))" | Should -Be $Expected
+    }
+
+    It 'sizes the picker preview to <Expected> DIP for a <WorkAreaDip> DIP work area' -ForEach @(
+        @{ WorkAreaDip = 960; Expected = '380' }
+        @{ WorkAreaDip = 1280; Expected = '440' }
+    ) {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        Invoke-Ahk -Functions 'PickerPreviewWidth' -Body "Say(PickerPreviewWidth($WorkAreaDip, 560))" | Should -Be $Expected
+    }
+
+    It 'limits the picker to <Expected> visible rows for a <WorkAreaDip> DIP work area and <Requested> requested rows' -ForEach @(
+        @{ WorkAreaDip = 512; RowHeight = 32; Requested = 18; Expected = '9' }
+        @{ WorkAreaDip = 960; RowHeight = 32; Requested = 18; Expected = '18' }
+        @{ WorkAreaDip = 300; RowHeight = 32; Requested = 18; Expected = '3' }
+        @{ WorkAreaDip = 194; RowHeight = 32; Requested = 18; Expected = '1' }
+        @{ WorkAreaDip = 512; RowHeight = 32; Requested = 4; Expected = '4' }
+        @{ WorkAreaDip = 512; RowHeight = 28; Requested = 18; Expected = '11' }
+    ) {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        Invoke-Ahk -Functions 'PickerVisibleRows' -Body "Say(PickerVisibleRows($WorkAreaDip, $RowHeight, $Requested))" | Should -Be $Expected
+    }
+
+    It 'limits picker rows using the monitor work area height, row height and requested count' {
+        Get-AhkFunction 'PalOpen' | Should -Match 'n := PickerVisibleRows\(workAreaDipH, rowH, n\)'
+    }
+
+    It 'sizes the picker preview from the monitor work area and palette width' {
+        Get-AhkFunction 'PalOpen' | Should -Match 'panelW := PickerPreviewWidth\(workAreaDipW, w\)'
+        Get-AhkFunction 'PalOpen' | Should -Match 'panelW:\s*panelW'
+    }
+
+    It 'passes the original wallpaper path through picker items' {
+        Get-AhkFunction 'WallpaperItems' | Should -Match "background set.*backgrounds.' name"
+        Get-AhkFunction 'PickerItem' | Should -Match "source := ''"
+        Get-AhkFunction 'PickerItem' | Should -Match 'source:\s*source'
+    }
+
+    It 'orders wallpapers like the command line does' {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        $names = 'blue2.jpg', 'a.jpg', '_cover.jpg', 'B.png', 'blue-sky.jpg', '10.jpg', 'ab.jpg', '2.jpg', 'a-c.jpg'
+        $dir = New-Item -ItemType Directory -Force -Path (Join-Path $TestDrive 'order\demo\backgrounds')
+        foreach ($name in $names) { Set-Content (Join-Path $dir $name) 'x' }
+        $expected = InModuleScope Winarchy -Parameters @{ Themes = (Join-Path $TestDrive 'order') } {
+            param($Themes)
+            Mock Get-WinarchyThemesDir { $Themes }
+            Get-WinarchyBackgrounds -Name 'demo'
+        }
+        $expected | Should -Be '10.jpg', '2.jpg', '_cover.jpg', 'a-c.jpg', 'a.jpg', 'ab.jpg', 'B.png', 'blue-sky.jpg', 'blue2.jpg'
+        $list = ($names | ForEach-Object { "'$_'" }) -join ', '
+        $body = "n := []`nfor f in [$list]`n    InsertSorted(n, f)`nfor f in n`n    Say(f)"
+        @(Invoke-Ahk -Functions 'InsertSorted' -Body $body) | Should -Be $expected
+    }
+
+    It 'mixes the dimmed text colour between foreground and background' {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        Invoke-Ahk -Functions 'MixColors' -Body "Say(MixColors('ffffff', '000000', 0.6))" | Should -Be '999999'
+    }
+
+    It 'ignores a pointer that has not moved since the palette opened' {
+        Get-AhkFunction 'PalOpen' | Should -Match 'mouse:\s*CursorPoint\(\)'
+        Get-AhkFunction 'PalMouseMove' | Should -Match '\(point := CursorPoint\(\)\) = Pal\.mouse'
+    }
+
+    It 'checks source freshness before displaying a picker preview' {
+        Get-AhkFunction 'PalPicture' | Should -Match 'if !PickerPreviewStale\(item\.source, item\.pic\)'
+    }
+
+    It 'reloads a picker preview when its modification time changes' {
+        Get-AhkFunction 'PalPicture' | Should -Match '(?s)mtime := FileMtime\(item\.pic\).*?if \(pv\.path != item\.pic \|\| pv\.mtime != mtime\)\s+try \{\s+pv\.pic\.Value :='
     }
 
     It 'offers each window only the actions that can work on it' {

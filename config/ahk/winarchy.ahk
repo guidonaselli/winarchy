@@ -34,6 +34,7 @@ AwakeFlag := StateDir "\stay-awake.flag"
 NoticeFile := StateDir "\notice.txt"
 GamesTomls := [RepoRoot "\games.toml", RepoRoot "\games.user.toml"]
 WinarchyPs1 := RepoRoot "\bin\winarchy.ps1"
+PickerFlag := StateDir "\show-picker.flag"
 DirCreate(StateDir)
 WinarchyLocale := EnvGet('WINARCHY_LANG')
 if (WinarchyLocale = '') {
@@ -42,6 +43,7 @@ if (WinarchyLocale = '') {
 }
 WinarchyLocale := StrLower(WinarchyLocale)
 try FileDelete(AwakeFlag)   ; the execution state dies with this process, so a surviving flag would lie
+try FileDelete(PickerFlag)  ; un pedido hecho con AHK caído no debe abrir nada al arrancar
 try if Trim(FileRead(GameFlag), ' `t`r`n') = 'auto'
     FileDelete(GameFlag)
 
@@ -943,7 +945,10 @@ SetupTray() {
 
 FillNativeMenu(m, items) {
     for it in items {
-        if it.HasOwnProp('sub') {
+        if it.HasOwnProp('header') {
+            m.Add(it.text, (*) => 0)
+            m.Disable(it.text)
+        } else if it.HasOwnProp('sub') {
             sub := Menu()
             FillNativeMenu(sub, it.sub)
             m.Add(it.text, sub)
@@ -974,7 +979,7 @@ DismissNotice() {
 }
 
 MenuWatch() {
-    global MenuFlag, StartFlag, QuickFlag, NotifFlag, NoticeFile
+    global MenuFlag, StartFlag, QuickFlag, NotifFlag, NoticeFile, PickerFlag
     if FileExist(NoticeFile) {
         try {
             text := Trim(FileRead(NoticeFile, 'UTF-8'), ' `t`r`n')
@@ -1010,6 +1015,15 @@ MenuWatch() {
         catch
             return   ; flag aún tomado por YASB: sin borrarlo, cada tick alternaría abrir/cerrar el menú
         ShowMainMenu()
+    }
+    if FileExist(PickerFlag) {
+        try {
+            kind := Trim(FileRead(PickerFlag), ' `t`r`n')
+            FileDelete(PickerFlag)
+        } catch
+            return
+        if (kind = 'theme' || kind = 'background')
+            OpenPicker(kind)
     }
 }
 
@@ -1595,7 +1609,7 @@ WinarchyText(text) {
         'Keybindings', 'Atajos de teclado', 'Reload stack', 'Recargar entorno',
         'Stay awake', 'Mantener activo', 'On', 'Activado', 'Off', 'Desactivado', 'Doctor', 'Diagnóstico',
         'Update', 'Actualizar', 'Explorer recovery did not finish; Winarchy services are still running.', 'La vuelta a Explorer no terminó; los servicios de Winarchy siguen activos.', 'Automatic Explorer recovery did not finish; retrying in 5 minutes.', 'La vuelta automática a Explorer no terminó; reintento en 5 minutos.', 'komorebi lost track of a monitor and was restarted; windows were regrouped.', 'komorebi perdió un monitor y se reinició; las ventanas se reagruparon.', 'komorebi lost track of a monitor and could not be restarted. Run: winarchy doctor', 'komorebi perdió un monitor y no se pudo reiniciar. Ejecutá: winarchy doctor', 'Files if installed, else Explorer', 'Files si está instalado; si no, el Explorador', 'move window', 'Mover ventana', 'next theme', 'Siguiente tema', 'open or focus dock app N', 'Abrir o enfocar la app N del dock', 'Run dialog (Win+R is retile)', 'Ejecutar (Win+R es reaplicar mosaico)', 'available', 'disponible', 'ShareX is not installed', 'ShareX no está instalado', 'Obsidian is not installed', 'Obsidian no está instalado', 'System', 'Sistema', 'Quit Winarchy', 'Cerrar Winarchy',
-        'Next theme', 'Siguiente tema', 'Theme gallery', 'Galería de temas', 'Wallpaper gallery', 'Galería de fondos', 'Next background', 'Siguiente fondo',
+        'Choose theme', 'Elegir tema', 'Choose wallpaper', 'Elegir fondo', 'Active', 'Activo', 'Choose a theme first', 'Primero elegí un tema', 'Set the wallpaper in your own app', 'El fondo se elige en tu app', 'This theme has no wallpapers', 'Este tema no incluye fondos', 'Preparing preview', 'Preparando la vista previa', 'No preview', 'Sin vista previa',
         'Layout', 'Distribución', 'Stop tiling this workspace', 'Desactivar mosaico en este escritorio',
         'New windows: stack / tile', 'Nuevas ventanas: apilar / mosaico', 'Title bars', 'Barras de título',
         'Mouse follows focus', 'El mouse sigue el foco', 'Restore hidden windows', 'Restaurar ventanas ocultas',
@@ -1666,7 +1680,7 @@ WinarchyText(text) {
         'region', 'Región', 'active window', 'Ventana activa', 'full screen', 'Pantalla completa',
         'record screen', 'Grabar la pantalla', 'record as GIF', 'Grabar como GIF', 'stop recording', 'Detener la grabación',
         'text from screen (OCR)', 'Texto de pantalla (OCR)', 'color picker', 'Selector de color', 'scan QR code', 'Escanear código QR',
-        'theme gallery', 'Galería de temas', 'next background', 'Siguiente fondo', 'sound', 'Sonido', 'bluetooth', 'Bluetooth',
+        'choose theme', 'Elegir tema', 'choose wallpaper', 'Elegir fondo', 'next background', 'Siguiente fondo', 'sound', 'Sonido', 'bluetooth', 'Bluetooth',
         'network', 'Red', 'display', 'Pantalla', 'power & sleep', 'Energía y suspensión', 'magnifier', 'Lupa',
         'Windows tools', 'Herramientas de Windows', 'Device manager', 'Administrador de dispositivos',
         'Disk management', 'Administración de discos', 'Task manager', 'Administrador de tareas',
@@ -1739,10 +1753,67 @@ WinarchyMenuItemsWithUser() {
 
 WinarchyAppearanceItems() {
     return [
-        {text:'Next theme',      hint:'SUPER+Shift+T',    action:(*)=>Winarchy('theme next')},
-        {text:'Theme gallery',    hint:'SUPER+Ctrl+T',     action:(*)=>Winarchy('theme gallery')},
-        {text:'Wallpaper gallery',                     action:(*)=>Winarchy('background gallery')},
-        {text:'Next background',  hint:'SUPER+Ctrl+Space', action:(*)=>Winarchy('background next')} ]
+        {text:'Choose theme',     hint:'SUPER+Ctrl+T', sub: ThemeItems()},
+        {text:'Choose wallpaper', hint:'SUPER+Ctrl+W', sub: WallpaperItems()} ]
+}
+
+; --- Menu: theme and wallpaper pickers ------------------------------------------
+CurrentThemeName() {
+    try return Trim(FileRead(StateDir '\current-theme', 'UTF-8'), ' `t`r`n')
+    return ''
+}
+
+; make: comando que genera la vista previa cuando falta.
+PickerItem(name, current, pic, make, command, source := '') {
+    return {text: name, hint: current ? 'Active' : '', current: current, pic: pic, make: make, source: source, action: (*) => Winarchy(command)}
+}
+
+ThemeItems() {
+    current := CurrentThemeName(), items := []
+    loop files RepoRoot '\themes\*', 'D'
+        if FileExist(A_LoopFileFullPath '\theme.toml')
+            items.Push(PickerItem(A_LoopFileName, A_LoopFileName = current, A_LoopFileFullPath '\preview.png',
+                'theme preview "' A_LoopFileName '"', 'theme set "' A_LoopFileName '"'))
+    return items
+}
+
+WallpaperItems() {
+    theme := CurrentThemeName()
+    if (theme = '')
+        return [{header: true, text: 'Choose a theme first'}]
+    chosen := '', names := [], items := [], found := false
+    try if RegExMatch(FileRead(StateDir '\backgrounds.toml', 'UTF-8'), 'm)^"?\Q' theme '\E"?\s*=\s*"([^"]*)"', &m)
+        chosen := m[1]
+    loop files RepoRoot '\themes\' theme '\backgrounds\*'
+        if RegExMatch(A_LoopFileExt, 'i)^(jpe?g|png|bmp)$')
+            InsertSorted(names, A_LoopFileName)
+    for name in names {
+        found |= (name = chosen)
+        items.Push(PickerItem(name, name = chosen, StateDir '\thumbs\' theme '\' name '.png',
+            'background thumbs "' theme '"', 'background set "' name '"', RepoRoot '\themes\' theme '\backgrounds\' name))
+    }
+    if !items.Length {
+        dynamic := false
+        try dynamic := RegExMatch(FileRead(RepoRoot '\themes\' theme '\theme.toml', 'UTF-8'), 'm)^\s*dynamic_accent\s*=\s*true')
+        return [{header: true, text: dynamic ? 'Set the wallpaper in your own app' : 'This theme has no wallpapers'}]
+    }
+    if !found
+        items[1].current := true, items[1].hint := 'Active'
+    return items
+}
+
+InsertSorted(names, name) {
+    at := 1
+    while (at <= names.Length && StrCompare(StrLower(names[at]), StrLower(name), true) < 0)
+        at++
+    names.InsertAt(at, name)
+}
+
+OpenPicker(kind, *) {
+    if PalClosed(kind)
+        return
+    items := WinarchyLocalize(kind = 'theme' ? ThemeItems() : WallpaperItems())
+    PalOpen(kind, items, WinarchyText(kind = 'theme' ? 'Choose theme' : 'Choose wallpaper'))
 }
 
 WinarchyTilingItems() {
@@ -2341,7 +2412,15 @@ ThemeColors() {
         c.mut := LTrim(IniRead(ini, 'colors', 'muted', c.mut), '#')
         c.font := IniRead(ini, 'font', 'family', c.font)
     }
+    c.dim := MixColors(c.fg, c.bg, 0.6)
     return c
+}
+
+MixColors(top, base, share) {
+    mixed := ''
+    for at in [1, 3, 5]
+        mixed .= Format('{:02x}', Round(('0x' SubStr(top, at, 2)) * share + ('0x' SubStr(base, at, 2)) * (1 - share)))
+    return mixed
 }
 
 ; Closes any open palette; true when it was showing `mode` (the hotkey toggles it).
@@ -2361,7 +2440,10 @@ PalOpen(mode, items, title) {
     pad := 20, rowH := keys ? 28 : 32
     labelW := keys ? 250 : 330, hintW := keys ? 470 : 190
     w := pad * 2 + labelW + hintW
+    WorkAreaUnderMouse(&wl, &wt, &wr, &wb)
+    workAreaDipH := Floor((wb - wt) * 96 / A_ScreenDPI)
     n := keys ? 18 : Min(Max(items.Length, 8), 18)
+    n := PickerVisibleRows(workAreaDipH, rowH, n)
 
     g := Gui('-Caption +AlwaysOnTop +ToolWindow', 'WinarchyPalette')
     g.BackColor := c.bg
@@ -2370,7 +2452,7 @@ PalOpen(mode, items, title) {
     PalSetFont(g, 's10 bold', c.font)
     crumb := g.Add('Text', Format('x{} y{} w{} h20 c{} 0x4280', pad, pad, w - pad * 2, c.ac), '')
     PalSetFont(g, 's12 norm', c.font)
-    g.Add('Text', Format('x{} y{} w24 h30 c{} 0x200', pad, pad + 30, c.mut), Chr(0xF002))
+    g.Add('Text', Format('x{} y{} w24 h30 c{} 0x200', pad, pad + 30, c.dim), Chr(0xF002))
     ed := g.Add('Edit', Format('x{} y{} w{} h30 -E0x200 -Multi Background{} c{}', pad + 28, pad + 34, w - pad * 2 - 28, c.bg, c.fg))
     SendMessage(0x1501, 1, StrPtr(WinarchyText(keys ? 'Filter by key or action' : 'Search')), ed)   ; EM_SETCUEBANNER
     g.Add('Text', Format('x{} y{} w{} h1 Background{}', pad, pad + 68, w - pad * 2, c.mut))
@@ -2395,18 +2477,23 @@ PalOpen(mode, items, title) {
     boxes := []
     loop 4
         boxes.Push(g.Add('Text', 'x0 y0 w1 h1 Hidden Background' c.mut))
-    Pal := {gui: g, mode: mode, colors: c, labelW: labelW, hintW: hintW, pad: pad, pv: {boxes: boxes, w0: w, h: h, on: false}, items: items, title: title, stack: [], list: [],
+    workAreaDipW := Floor((wr - wl) * 96 / A_ScreenDPI)
+    panelW := PickerPreviewWidth(workAreaDipW, w), panelH := Min(Round(panelW * 9 / 16), Max(1, workAreaDipH - 148))
+    h := Max(h, y0 + panelH + pad)
+    pic := g.Add('Picture', Format('x{} y{} w{} h{} Hidden', w, y0, Max(1, panelW), Max(1, panelH)))
+    note := g.Add('Text', Format('x{} y{} w{} h{} Hidden Center 0x200 c{}', w, y0, Max(1, panelW), Max(1, panelH), c.dim), '')
+    pv := {boxes: boxes, pic: pic, note: note, path: '', mtime: '', made: Map(), panelW: panelW, panelH: panelH, w0: w, h: h, extra: 0, left: wl, right: wr, shown: false}
+    Pal := {gui: g, mode: mode, colors: c, labelW: labelW, hintW: hintW, pad: pad, pv: pv, items: items, title: title, stack: [], list: [],
         sel: 0, top: 1, rows: rows, rowH: rowH, y0: y0, x0: pad - 8, x1: pad + labelW + hintW + 8,
-        edit: ed, crumb: crumb, count: count, mouse: ''}
+        edit: ed, crumb: crumb, count: count, mouse: CursorPoint()}
     ed.OnEvent('Change', (*) => PalRefresh())
     g.OnEvent('Close', (*) => PalClose())
     PalRefresh()
 
-    WorkAreaUnderMouse(&wl, &wt, &wr, &wb)
-    g.Show(Format('x{} y{} w{} h{}', wl + (wr - wl - w) // 2, wt + (wb - wt - h) // 2, w, h))
+    full := w + pv.extra
+    g.Show(Format('x{} y{} w{} h{}', wl + Max(0, wr - wl - full * A_ScreenDPI // 96) // 2, wt + (wb - wt - h * A_ScreenDPI // 96) // 2, full, h))
     DllCall('dwmapi\DwmSetWindowAttribute', 'ptr', g.Hwnd, 'int', 33, 'int*', 2, 'int', 4)  ; rounded corners
-    Pal.pv.on := false
-    PalPreview()
+    pv.shown := true
     ed.Focus()
     OnMessage(0x200, PalMouseMove)       ; WM_MOUSEMOVE
     OnMessage(0x202, PalClick)           ; WM_LBUTTONUP
@@ -2424,6 +2511,7 @@ PalSetFont(g, opts, font) {
 PalClose() {
     global Pal
     SetTimer(PalWatch, 0)
+    SetTimer(PalPreview, 0)
     OnMessage(0x200, PalMouseMove, 0)
     OnMessage(0x202, PalClick, 0)
     OnMessage(0x20A, PalWheel, 0)
@@ -2493,6 +2581,10 @@ PalRefresh(sel := 0) {
             if !sel
                 break
         }
+    if (!sel && q = '')
+        for i, e in list
+            if e.HasOwnProp('item') && e.item.HasOwnProp('current') && e.item.current
+                Pal.sel := i
     crumb := ''
     for lvl in Pal.stack
         crumb .= StrUpper(lvl.title) ' ' Chr(0x203A) ' '
@@ -2533,7 +2625,7 @@ PalDraw() {
             r.label.Opt('Background' (on ? c.ac : c.bg))
             r.hint.Opt('Background' (on ? c.ac : c.bg))
         }
-        r.label.SetFont((head ? 'bold' : 'norm') ' c' (on ? c.bg : head ? c.ac : e.HasOwnProp('empty') ? c.mut : c.fg))
+        r.label.SetFont((head ? 'bold' : 'norm') ' c' (on ? c.bg : head ? c.ac : e.HasOwnProp('empty') ? c.dim : c.fg))
         r.hint.SetFont('c' (on ? c.bg : c.fg))
         r.label.Text := ' ' e.text
         r.hint.Text := e.hint ' '
@@ -2541,24 +2633,31 @@ PalDraw() {
     PalPreview()
 }
 
-; Layout items grow the palette a side panel that draws four windows tiled that way.
+; Side panel: layout items draw four windows tiled that way, picker items show a picture.
 PalPreview() {
     pv := Pal.pv
     e := Pal.sel ? Pal.list[Pal.sel] : ''
-    lay := (IsObject(e) && e.HasOwnProp('item') && e.item.HasOwnProp('layout')) ? e.item.layout : ''
-    if (lay = '') {
-        if pv.on {
-            for b in pv.boxes
-                b.Visible := false
-            Pal.gui.Move(, , pv.w0, pv.h)
-            pv.on := false
+    item := (IsObject(e) && e.HasOwnProp('item')) ? e.item : ''
+    lay := (IsObject(item) && item.HasOwnProp('layout')) ? item.layout : ''
+    pictured := IsObject(item) && item.HasOwnProp('pic')
+    extra := (lay != '') ? 260 : (pictured && pv.panelW) ? pv.panelW + 20 : 0
+    if (extra != pv.extra) {
+        pv.extra := extra
+        if pv.shown {
+            Pal.gui.Move(, , pv.w0 + extra, pv.h)
+            WinGetPos(&x, , &width, , Pal.gui.Hwnd)
+            if (x + width > pv.right)
+                WinMove(Max(pv.left, pv.right - width), , , , Pal.gui.Hwnd)
         }
+    }
+    for b in pv.boxes
+        b.Visible := false
+    if pictured
+        PalPicture(item)
+    else
+        pv.pic.Visible := false, pv.note.Visible := false
+    if (lay = '')
         return
-    }
-    if !pv.on {
-        Pal.gui.Move(, , pv.w0 + 260, pv.h)
-        pv.on := true
-    }
     px := pv.w0 + 20, py := Pal.y0 + 6, pw := 220, ph := 150
     for i, b in pv.boxes {
         r := LayoutRects(lay)[i]
@@ -2566,6 +2665,60 @@ PalPreview() {
         b.Move(px + Round(r[1] * pw) + 2, py + Round(r[2] * ph) + 2, Round(r[3] * pw) - 4, Round(r[4] * ph) - 4)
         b.Visible := true
     }
+}
+
+; WIN32_FILE_ATTRIBUTE_DATA stores ftLastWriteTime at byte 20.
+FileMtime(path) {
+    info := Buffer(36, 0)
+    if !DllCall('GetFileAttributesExW', 'ptr', StrPtr(path), 'int', 0, 'ptr', info)
+        return 0
+    return NumGet(info, 20, 'uint64')
+}
+
+; Nunca decodifica el original; la CLI genera las vistas que faltan o quedaron viejas.
+PickerPreviewWidth(workAreaDip, paletteDip) {
+    return Max(0, Min(440, workAreaDip - paletteDip - 20))
+}
+
+PickerVisibleRows(workAreaDip, rowHeight, requested) {
+    return Max(1, Min(requested, Floor((workAreaDip - 194) / rowHeight)))
+}
+
+PickerPreviewStale(source, pic) {
+    if !FileExist(pic)
+        return true
+    if (source = '' || !FileExist(source))
+        return false
+    sourceTime := FileMtime(source), picTime := FileMtime(pic)
+    return !picTime || !sourceTime || picTime < sourceTime
+}
+
+PalPicture(item) {
+    pv := Pal.pv
+    if !PickerPreviewStale(item.source, item.pic) {
+        mtime := FileMtime(item.pic)
+        if (pv.path != item.pic || pv.mtime != mtime)
+            try {
+                pv.pic.Value := Format('*w{} *h{} {}', pv.panelW * A_ScreenDPI // 96, pv.panelH * A_ScreenDPI // 96, item.pic)
+                pv.path := item.pic, pv.mtime := mtime
+            } catch
+                pv.path := ''
+        shown := (pv.path = item.pic)
+        pv.note.Text := WinarchyText('No preview')
+        pv.note.Visible := !shown
+        pv.pic.Visible := shown
+        return
+    }
+    if !pv.made.Has(item.make) {
+        pv.made[item.make] := A_TickCount
+        Winarchy(item.make, false)
+    }
+    waiting := A_TickCount - pv.made[item.make] < 15000
+    pv.pic.Visible := false
+    pv.note.Text := WinarchyText(waiting ? 'Preparing preview' : 'No preview')
+    pv.note.Visible := true
+    if waiting
+        SetTimer(PalPreview, -300)
 }
 
 ; Four windows as [x, y, w, h] fractions; the first is the main one.
@@ -2657,10 +2810,16 @@ PalIndexAtCursor(hwnd) {
     return (i <= Pal.list.Length && !Pal.list[i].HasOwnProp('header')) ? i : 0
 }
 
+CursorPoint() {
+    point := 0
+    DllCall('GetCursorPos', 'int64*', &point)
+    return point
+}
+
 PalMouseMove(wParam, lParam, msg, hwnd) {
-    if !IsObject(Pal) || (lParam = Pal.mouse)    ; ignore synthetic moves after a redraw
+    if !IsObject(Pal) || (point := CursorPoint()) = Pal.mouse    ; ignore moves where the pointer stayed put
         return
-    Pal.mouse := lParam
+    Pal.mouse := point
     if (i := PalIndexAtCursor(hwnd)) && (i != Pal.sel) {
         Pal.sel := i
         PalDraw()
@@ -3068,10 +3227,9 @@ $#v::Send(InTerminal() ? '^+v' : '^v')           ; paste ($: SUPER+Ctrl+V sends 
 
 ; --- Themes --------------------------------------------------------------------
 #+t::Winarchy('theme next')                      ; next theme
-#^t::Winarchy('theme gallery')                   ; theme gallery
-#+^Space::Winarchy('theme gallery')
+#^t::OpenPicker('theme')                         ; choose theme
+#^w::OpenPicker('background')                    ; choose wallpaper
 #^Space::Winarchy('background next')             ; next background
-#^w::Winarchy('background next')
 
 ; --- System settings -------------------------------------------------------------
 #^a::OpenSettings('ms-settings:sound')       ; sound
