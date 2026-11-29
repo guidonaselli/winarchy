@@ -69,17 +69,22 @@ function Update-WinarchyBackgroundThumbs {
     }
 }
 
-function Show-WinarchyPicker {
-    <# El selector es de la paleta de AHK: se lo pide por flag. #>
-    param([Parameter(Mandatory)][ValidateSet('theme', 'background')][string]$Kind)
+function Send-WinarchyAhkRequest {
+    <# La paleta es de AHK: se le pide por flag, y solo si está vivo para leerlo. #>
+    param([Parameter(Mandatory)][string]$Flag, [string]$Value = '1')
     $state = Get-WinarchyStateDir
     $pidPath = Join-Path $state 'ahk.pid'
     $ahkPid = if (Test-Path $pidPath) { (Get-Content $pidPath -Raw).Trim() -as [int] } else { $null }
     $ahk = if ($ahkPid) { Get-Process -Id $ahkPid -ErrorAction SilentlyContinue } else { $null }
     if (-not $ahk -or $ahk.ProcessName -notlike 'AutoHotkey*') {
-        throw 'The picker needs the Winarchy hotkeys (AutoHotkey) running; run `winarchy reload`.'
+        throw 'The menu needs the Winarchy hotkeys (AutoHotkey) running; run `winarchy reload`.'
     }
-    Set-Content -LiteralPath (Join-Path $state 'show-picker.flag') -Value $Kind -NoNewline
+    Set-Content -LiteralPath (Join-Path $state $Flag) -Value $Value -NoNewline
+}
+
+function Show-WinarchyPicker {
+    param([Parameter(Mandatory)][ValidateSet('theme', 'background')][string]$Kind)
+    Send-WinarchyAhkRequest -Flag 'show-picker.flag' -Value $Kind
 }
 
 function Get-WinarchyLockScreenImage {

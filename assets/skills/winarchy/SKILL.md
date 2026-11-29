@@ -29,7 +29,7 @@ metadata:
 - **Generated configs carry a "managed by winarchy" header and are never edited
   by hand.** They are regenerated from `templates\*.tpl` via `winarchy theme set`.
   User customization goes in override files, not in generated ones.
-- **WezTerm is the default terminal** (`SUPER+Return`, coding agents, `winarchy menu`).
+- **WezTerm is the default terminal** (`SUPER+Return` and coding agents).
   Its whole config is generated at `config\wezterm\wezterm.lua`; user customization
   goes in `config\wezterm\user.lua` (gitignored, never touched by an update).
 - Windows Terminal stays installed and themed, but Winarchy never launches it. Its
@@ -66,7 +66,7 @@ winarchy background gallery        # wallpaper picker for the active theme (Wina
 winarchy update                    # update third-party apps (winget+scoop); warns if a new Winarchy release exists
 winarchy update --core             # also bump pinned komorebi/YASB and rewrite versions.lock.toml
 winarchy update --self             # update Winarchy itself (git pull release + idempotent migration)
-winarchy menu                      # navigable menu
+winarchy menu                      # open the Winarchy menu
 winarchy webapp install <n> <url>  # create a webapp as a dedicated window
 winarchy webapp remove <n>         # remove a webapp
 winarchy webapp list               # list webapps

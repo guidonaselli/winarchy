@@ -2,8 +2,8 @@
 
 ## Terminal profile
 
-**WezTerm is the default terminal** — `SUPER+Return`, the coding-agent launcher and
-`winarchy menu` all open it. Its whole config is generated at
+**WezTerm is the default terminal** — `SUPER+Return` and the coding-agent launcher open it.
+`winarchy menu` opens the AHK menu. WezTerm's whole config is generated at
 `config\wezterm\wezterm.lua` from the active theme (colors, JetBrainsMono NF with
 ligatures, padding, opacity, 10k scrollback, tabs and panes behind the `CTRL+Space`
 leader — see [keybindings.md](keybindings.md)). Your own settings go in `config\wezterm\user.lua`
