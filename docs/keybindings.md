@@ -228,6 +228,8 @@ as soon as a non-elevated window is focused. AHK is not elevated on purpose: eve
 it launches would inherit admin rights.
 The dock's right-click menu does reach them: Close window and Close all windows behave like
 the window's own close button, and End task kills the process at once, losing unsaved work.
+End task is not offered for Store apps, Explorer or Winarchy's own session processes, nor
+when the process also owns another dock cell (a browser and its installed web apps).
 
 ## Differences vs Omarchy
 - The layout follows Omarchy 4.5, except the launcher pair: Omarchy's `SUPER+Space` menu

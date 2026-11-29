@@ -2577,6 +2577,22 @@ unsafe fn overflow_ctx(first_hidden: usize) -> Option<crate::dock_menu::Ctx> {
     Some(ctx)
 }
 
+// Finalizar un proceso se lleva todas sus ventanas: las apps web instaladas comparten el del navegador.
+pub(crate) fn group_endable(wins: &[isize]) -> bool {
+    let others: Vec<isize> = DOCKS.with(|v| v.borrow().iter().flat_map(|d| d.items.iter().flat_map(|i| i.wins.iter().copied())).filter(|w| !wins.contains(w)).collect());
+    let pid = |w: &isize| unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(HWND(*w as *mut _), Some(&mut pid));
+        pid
+    };
+    wins.iter().all(|w| crate::dock_menu::endable(&unsafe { exe_of(HWND(*w as *mut _)) }))
+        && exclusive_pids(&wins.iter().map(pid).collect::<Vec<_>>(), &others.iter().map(pid).collect::<Vec<_>>())
+}
+
+fn exclusive_pids(group: &[u32], others: &[u32]) -> bool {
+    !group.is_empty() && group.iter().all(|pid| *pid != 0 && !others.contains(pid))
+}
+
 unsafe fn window_titles(wins: &[isize]) -> Vec<String> {
     wins.iter()
         .map(|w| {
@@ -2625,7 +2641,7 @@ unsafe fn menu_ctx_at(idx: usize, picker: bool, anchor: Option<PopupAnchor>) -> 
     })?;
     ctx.closeable_wins = ctx.wins.iter().copied().filter(|w| IsWindow(HWND(*w as *mut _)).as_bool()).collect();
     ctx.closable = !ctx.closeable_wins.is_empty();
-    ctx.endable = !ctx.wins.is_empty() && ctx.wins.iter().all(|w| crate::dock_menu::endable(&exe_of(HWND(*w as *mut _))));
+    ctx.endable = group_endable(&ctx.wins);
     ctx.active = Some(GetForegroundWindow().0 as isize);
     ctx.titles = window_titles(&ctx.wins);
     if !picker {
@@ -3164,6 +3180,15 @@ mod pointer_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_process_shared_with_another_cell_cannot_be_ended() {
+        use super::exclusive_pids;
+        assert!(exclusive_pids(&[10, 10, 11], &[12]));
+        assert!(!exclusive_pids(&[10, 11], &[11]));
+        assert!(!exclusive_pids(&[0], &[]));
+        assert!(!exclusive_pids(&[], &[12]));
+    }
+
     use super::*;
 
     #[test]

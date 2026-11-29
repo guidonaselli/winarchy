@@ -65,14 +65,15 @@ pub fn acts(wins: &[isize], c: Caps) -> Vec<Act> {
     } else if pinnable {
         v.push(Act::Pin);
     }
+    // Cerrar queda al final: un clic o un `End` de memoria no tiene que caer en lo que pierde datos.
+    if endable && windows > 0 {
+        v.push(Act::EndTask);
+    }
     if closable && windows > 0 {
         v.push(Act::Close);
     }
     if closable && windows > 1 {
         v.push(Act::CloseAll);
-    }
-    if endable && windows > 0 {
-        v.push(Act::EndTask);
     }
     v
 }
@@ -775,7 +776,9 @@ fn activate(i: usize) {
         Some(Act::Pin | Act::Unpin) => crate::dock::toggle_pin(&m.key),
         Some(Act::Close) => m.target.into_iter().for_each(close),
         Some(Act::CloseAll) => m.close_all.iter().copied().for_each(close),
-        Some(Act::EndTask) => end_task(m.owners.clone()),
+        // el grupo se vuelve a mirar: otra celda pudo aparecer en el mismo proceso con el menú abierto
+        Some(Act::EndTask) if crate::dock::group_endable(&m.wins) => end_task(m.owners.clone()),
+        Some(Act::EndTask) => crate::notify(t(K::EndTaskFailed)),
         None => {}
     });
     if !is_open() { crate::dock::end_keyboard(false); }
@@ -789,7 +792,9 @@ fn close_window(id: isize, owners: &[(isize, u32)]) {
         if pid != 0 && owners.contains(&(id, pid)) && IsWindow(h).as_bool() {
             // UIPI rechaza WM_CLOSE hacia una ventana elevada, pero deja pasar el comando de su propia X.
             if PostMessageW(h, WM_CLOSE, WPARAM(0), LPARAM(0)).is_err() {
-                let _ = PostMessageW(h, WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0));
+                if let Err(error) = PostMessageW(h, WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0)) {
+                    log(&format!("dock: close rejected for pid {pid}: {error}"));
+                }
             }
         }
     }
@@ -813,18 +818,35 @@ fn end_task(owners: Vec<(isize, u32)>) {
     // espera al sistema mientras muere el proceso: nunca en el hilo de UI
     std::thread::spawn(move || unsafe {
         let mut ended = Vec::new();
+        let mut failed = false;
         for (id, owner) in owners {
             let h = HWND(id as *mut _);
             let mut pid = 0;
             GetWindowThreadProcessId(h, Some(&mut pid));
-            if pid != 0 && pid == owner && !ended.contains(&pid) && endable(&crate::dock::exe_of(h)) {
+            // sin pid la ventana ya no existe
+            if pid == 0 || ended.contains(&pid) {
+                continue;
+            }
+            if pid != owner || !endable(&crate::dock::exe_of(h)) {
+                log(&format!("dock: end task skipped, window now belongs to pid {pid}"));
+                failed = true;
+            } else if EndTask(h, false.into(), true.into()).as_bool() {
                 ended.push(pid);
-                if !EndTask(h, false.into(), true.into()).as_bool() {
-                    crate::notify(t(K::EndTaskFailed));
-                }
+            } else {
+                log(&format!("dock: end task failed for pid {pid}: {}", std::io::Error::last_os_error()));
+                failed = true;
             }
         }
+        if failed {
+            crate::notify(t(K::EndTaskFailed));
+        }
     });
+}
+
+fn log(text: &str) {
+    if let Some(host) = crate::HOST.get() {
+        crate::boot_log(&host.root, text);
+    }
 }
 
 fn activate_close(id: isize) {
@@ -1196,9 +1218,9 @@ mod tests {
     }
 
     #[test]
-    fn end_task_goes_last_and_only_with_windows_outside_the_picker() {
+    fn end_task_goes_before_close_and_only_with_windows_outside_the_picker() {
         let on = |picker| Caps { endable: true, ..caps(true, false, false, picker) };
-        assert_eq!(acts(&[1, 2], on(false)), [Act::Focus(1), Act::Focus(2), Act::Open, Act::Close, Act::CloseAll, Act::EndTask]);
+        assert_eq!(acts(&[1, 2], on(false)), [Act::Focus(1), Act::Focus(2), Act::Open, Act::EndTask, Act::Close, Act::CloseAll]);
         assert_eq!(acts(&[], on(false)), [Act::Open]);
         assert_eq!(acts(&[1], on(true)), [Act::Focus(1)]);
     }
