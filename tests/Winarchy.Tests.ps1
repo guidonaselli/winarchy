@@ -6002,3 +6002,15 @@ Describe 'Lock screen Spotlight flag' {
         Test-Path TestRegistry:\Missing | Should -BeFalse
     }
 }
+
+Describe 'Power actions' {
+    It 'shuts down and restarts so Windows can sign in and lock on the next boot, from both menus' {
+        $ahk = Get-Content (Join-Path $script:Root 'config\ahk\winarchy.ahk') -Raw
+        $start = Get-Content (Join-Path $script:Root 'shell\src\start.rs') -Raw
+        foreach ($flag in 'sg', 'g') {
+            $ahk | Should -Match "shutdown\.exe /$flag /t 0"
+            $start | Should -Match "`"/$flag`", `"/t`", `"0`""
+        }
+        "$ahk$start" | Should -Not -Match 'shutdown\.exe /[sr] /t|"/[sr]", "/t"'
+    }
+}

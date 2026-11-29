@@ -894,11 +894,12 @@ SignOutSystem() {
 }
 
 RestartSystem() {
-    Run('shutdown.exe /r /t 0', , 'Hide')
+    Run('shutdown.exe /g /t 0', , 'Hide')
 }
 
+; /sg y /g: como el menú de Windows, al prender inicia la sesión bloqueada si el usuario lo permite
 ShutdownSystem() {
-    Run('shutdown.exe /s /t 0', , 'Hide')
+    Run('shutdown.exe /sg /t 0', , 'Hide')
 }
 
 ScreensaverPath() {

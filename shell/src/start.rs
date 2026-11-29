@@ -721,8 +721,9 @@ unsafe fn power_menu() {
             std::thread::spawn(|| unsafe { windows::Win32::System::Power::SetSuspendState(false, false, false) });
             None
         }
-        3 => Some(("shutdown.exe", &["/s", "/t", "0"])),
-        4 => Some(("shutdown.exe", &["/r", "/t", "0"])),
+        // /sg y /g: como el menú de Windows, al prender inicia la sesión bloqueada si el usuario lo permite
+        3 => Some(("shutdown.exe", &["/sg", "/t", "0"])),
+        4 => Some(("shutdown.exe", &["/g", "/t", "0"])),
         5 => Some(("shutdown.exe", &["/l"])),
         _ => None,
     };
