@@ -295,8 +295,13 @@ function Get-WinarchyLiveSlotKeys {
     <# Slot vivo de cada ventana, por `exe|device_id|workspace`. La clave es compuesta y no
        sólo el exe: una app puede tener ventanas en varios workspaces. #>
     param([Parameter(Mandatory)]$State)
+    # cada ventana responde también por los ids viejos de su monitor, sin reescribir lo guardado (puede ser un gemelo desconectado)
+    $map = Get-WinarchyMonitorIndexMap -State $State
     $live = @{}
+    $monitorIndex = -1
     foreach ($monitor in $State.monitors.elements) {
+        $monitorIndex++
+        $ids = @($map.Keys | Where-Object { $map[$_] -eq $monitorIndex })
         $workspaceIndex = -1
         foreach ($workspace in $monitor.workspaces.elements) {
             $workspaceIndex++
@@ -305,8 +310,10 @@ function Get-WinarchyLiveSlotKeys {
                 $slot++
                 foreach ($window in $container.windows.elements) {
                     if (-not $window.exe) { continue }
-                    $key = "$($window.exe)|$($monitor.device_id)|$workspaceIndex"
-                    if (-not $live.ContainsKey($key)) { $live[$key] = $slot }
+                    foreach ($id in $ids) {
+                        $key = "$($window.exe)|$id|$workspaceIndex"
+                        if (-not $live.ContainsKey($key)) { $live[$key] = $slot }
+                    }
                 }
             }
         }
@@ -319,17 +326,13 @@ function Get-WinarchyLearnedSlots {
        sin preferencia previa no adquiere una por haber sido movida. $null = nada cambió. #>
     param([Parameter(Mandatory)]$State, [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Pref)
     $live = Get-WinarchyLiveSlotKeys -State $State
-    $map = Get-WinarchyMonitorIndexMap -State $State
-    $monitors = @($State.monitors.elements)
     $changed = $false
     # `$entry` y no `$pref`: las variables de PowerShell son case-insensitive, así que un
     # `foreach ($pref in $Pref)` le asigna cada elemento al propio parámetro, y la restricción
     # [object[]] lo reenvuelve en un array de uno.
     foreach ($entry in $Pref) {
         if ($null -eq $entry.Slot) { continue }
-        # un id viejo se traduce solo para buscar: el guardado puede ser de un monitor gemelo desconectado
-        $monitor = if ($map.ContainsKey($entry.Monitor)) { $monitors[$map[$entry.Monitor]].device_id } else { $entry.Monitor }
-        $key = "$($entry.Exe)|$monitor|$($entry.Workspace)"
+        $key = "$($entry.Exe)|$($entry.Monitor)|$($entry.Workspace)"
         if (-not $live.ContainsKey($key)) { continue }
         if ($live[$key] -eq $entry.Slot) { continue }
         $entry.Slot = $live[$key]

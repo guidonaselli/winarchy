@@ -2932,6 +2932,23 @@ Describe 'Window slots' {
         }
     }
 
+    It 'gives a running app the slot over a closed one when both are saved under a stale id' {
+        InModuleScope Winarchy -Parameters @{ State = $script:State } {
+            param($State)
+            $stale = 'BBB2222-5&bbbbbbb&1&UID9999'
+            $script:saved = @(
+                [pscustomobject]@{ Exe = 'Code.exe'; Monitor = $stale; Workspace = 0; WorkspaceName = 'A'; Slot = 0; Pin = $true }
+                [pscustomobject]@{ Exe = 'Absent.exe'; Monitor = $stale; Workspace = 0; WorkspaceName = 'A'; Slot = 1; Pin = $true })
+            Mock Import-WinarchyWindowPrefs { $script:saved }
+            Mock Get-WinarchyWindowPrefsPath { Join-Path $TestDrive 'conflict.toml' }
+            Set-Content (Join-Path $TestDrive 'conflict.toml') "[[windows]]`nexe = 'Code.exe'`nmonitor = '$stale'`nworkspace = 0"
+            Mock Export-WinarchyWindowPrefs { }
+            Update-WinarchySlotFromState -Quiet -State $State | Should -BeTrue
+            $script:saved.Slot | Should -Be 1, 2
+            Update-WinarchySlotFromState -Quiet -State $State | Should -BeNullOrEmpty
+        }
+    }
+
     It 'wakes up on the events that can change the layout, and only those' {
         InModuleScope Winarchy {
             foreach ($type in 'Show', 'ManageWindow', 'Uncloak', 'UnmanageWindow',
