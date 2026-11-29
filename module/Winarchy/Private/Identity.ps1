@@ -90,8 +90,26 @@ function Save-WinarchyFlowSettings {
         if ($WhileStopped) { & $WhileStopped }
     }
     finally {
-        $exe = "$env:LOCALAPPDATA\FlowLauncher\Flow.Launcher.exe"
-        if ($flow -and (Test-Path $exe)) { Start-Process $exe }
+        if ($flow) { Start-WinarchyFlow }
+    }
+}
+
+function Start-WinarchyFlow {
+    param([int]$TimeoutMs = 4000)
+    $exe = "$env:LOCALAPPDATA\FlowLauncher\Flow.Launcher.exe"
+    if (-not (Test-Path $exe)) { return }
+    $api = Get-WinarchyForegroundApi
+    $previous = $api::GetForegroundWindow()
+    Start-Process $exe
+    # Flow se activa con su ventana oculta ~1 s después de arrancar y el teclado queda sin destino
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while ($clock.ElapsedMilliseconds -lt $TimeoutMs) {
+        Start-Sleep -Milliseconds 50
+        $id = $api::HiddenForegroundProcessId()
+        if ($id -and (Get-Process -Id $id -ErrorAction SilentlyContinue).ProcessName -eq 'Flow.Launcher') {
+            if (-not $api::SetForegroundWindow($previous)) { Write-WinarchyLog 'flow: could not give the focus back after the restart' }
+            return
+        }
     }
 }
 

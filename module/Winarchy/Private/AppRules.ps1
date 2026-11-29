@@ -293,17 +293,14 @@ function Restore-WinarchyFloatingApps {
     <# Pasa a flotante las ventanas ya abiertas que una regla `floating` debería tener así. Enfoca cada una un instante
        (komorebi solo alterna la enfocada) y devuelve el foco a la ventana de antes. #>
     param([Parameter(Mandatory)][string]$ConfigPath)
-    Add-Type -Namespace Winarchy.Native -Name Fg -ErrorAction SilentlyContinue -MemberDefinition @'
-[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
-'@
+    $api = Get-WinarchyForegroundApi
     if (-not (Test-Path -LiteralPath $ConfigPath)) { return }
     $config = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json -ErrorAction SilentlyContinue
     $state = Get-WinarchyKomorebiJson state
     if (-not $config -or -not $state) { return }
     $exes = @(Get-WinarchyTiledFloatingExes -State $state -Config $config)
     if (-not $exes) { return }
-    $fg = [Winarchy.Native.Fg]::GetForegroundWindow()
+    $fg = $api::GetForegroundWindow()
     :apps foreach ($exe in $exes) {
         for ($n = 0; $n -lt 8; $n++) {
             try { $null = Invoke-WinarchyKomorebic eager-focus $exe } catch { break apps }
@@ -314,7 +311,24 @@ function Restore-WinarchyFloatingApps {
             if (-not $state -or $exe -notin @(Get-WinarchyTiledFloatingExes -State $state -Config $config)) { break }
         }
     }
-    $null = [Winarchy.Native.Fg]::SetForegroundWindow($fg)
+    $null = $api::SetForegroundWindow($fg)
+}
+
+function Get-WinarchyForegroundApi {
+    if (-not ('Winarchy.Native.Fg' -as [type])) {
+        Add-Type -Namespace Winarchy.Native -Name Fg -MemberDefinition @'
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+[DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+[DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+public static int HiddenForegroundProcessId() {
+    IntPtr h = GetForegroundWindow(); uint pid = 0;
+    if (!IsWindowVisible(h)) GetWindowThreadProcessId(h, out pid);
+    return (int)pid;
+}
+'@
+    }
+    [Winarchy.Native.Fg]
 }
 
 function Write-WinarchyStaleIgnoreWarning {
