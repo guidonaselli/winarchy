@@ -2210,6 +2210,14 @@ unsafe fn replay(act: Replay, tries: u8) {
 }
 
 unsafe fn click(idx: usize) {
+    // como en la taskbar de Windows: Ctrl+Shift+clic abre como administrador
+    if GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 && GetAsyncKeyState(VK_SHIFT.0 as i32) < 0 {
+        let launch = with(|d| d.items.get(idx).and_then(|i| launch_of(&d.pins, i)));
+        if let Some((path, args)) = launch.filter(|(path, _)| crate::dock_menu::elevatable(path)) {
+            crate::dock_menu::launch_elevated(&path, &args);
+            return;
+        }
+    }
     if let Some(key) = with(|d| d.items.get(idx).map(|i| i.key.clone())) { replay(Replay::Click(key), 0); }
 }
 

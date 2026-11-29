@@ -624,8 +624,13 @@ fn open_at(position: usize) -> Option<String> {
 
 fn launch_at(position: usize) {
     if let Some(open) = open_at(position) {
+        let elevate = crate::dock_menu::elevatable(&open) && unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 && GetKeyState(VK_SHIFT.0 as i32) < 0 };
         close();
-        crate::dock_menu::launch(&open, "");
+        if elevate {
+            crate::dock_menu::launch_elevated(&open, "");
+        } else {
+            crate::dock_menu::launch(&open, "");
+        }
     }
 }
 
@@ -633,13 +638,22 @@ fn launch_at(position: usize) {
 unsafe fn item_menu(position: usize, at: (i32, i32)) {
     let Some(open) = open_at(position) else { return };
     let pinned = PINS_PATH.get().is_some_and(|p| matches!(model::read_pins(p), model::Saved::Ok(v) if v.iter().any(|o| o.eq_ignore_ascii_case(&open))));
-    let places_only = !model::is_app(&open);
-    if !pinned && places_only {
+    let pinnable = pinned || model::is_app(&open);
+    let elevatable = crate::dock_menu::elevatable(&open);
+    let mut entries = Vec::new();
+    if pinnable {
+        entries.push((t(if pinned { K::StartUnpin } else { K::StartPin }).to_string(), false));
+    }
+    if elevatable {
+        entries.push((t(K::MenuElevate).to_string(), true));
+    }
+    if entries.is_empty() {
         return;
     }
     with(|m| m.in_menu = true);
     let (theme, scale) = with(|m| (m.theme.clone(), m.scale)).unwrap_or_default();
-    let picked = crate::menu::pick(&[(if pinned { t(K::StartUnpin) } else { t(K::StartPin) }).to_string()], at, crate::menu::Anchor::TopLeft, &theme, scale).map_or(0, |i| i as i32 + 1);
+    let labels: Vec<String> = entries.iter().map(|(label, _)| label.clone()).collect();
+    let picked = crate::menu::pick(&labels, at, crate::menu::Anchor::TopLeft, &theme, scale).and_then(|i| entries.get(i as usize).map(|(_, elevate)| *elevate));
     if let Some(hw) = with(|m| m.hwnd) {
         let _ = SetForegroundWindow(hw);
     }
@@ -647,10 +661,17 @@ unsafe fn item_menu(position: usize, at: (i32, i32)) {
         m.in_menu = false;
         m.opened_at = std::time::Instant::now();
     });
-    if picked == 1 {
-        edit_pins(|base| if pinned { model::unpin(base, &open) } else { model::pin(base, &open) });
-        with(|m| m.sel = None);
-        paint();
+    match picked {
+        Some(true) => {
+            close();
+            crate::dock_menu::launch_elevated(&open, "");
+        }
+        Some(false) => {
+            edit_pins(|base| if pinned { model::unpin(base, &open) } else { model::pin(base, &open) });
+            with(|m| m.sel = None);
+            paint();
+        }
+        None => {}
     }
 }
 

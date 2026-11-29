@@ -22,6 +22,7 @@ pub enum Act {
     Group(usize),
     Recent(usize),
     Open,
+    Elevate,
     Pin,
     Unpin,
     Close,
@@ -32,6 +33,7 @@ pub enum Act {
 #[derive(Clone, Copy)]
 pub struct Caps {
     pub launchable: bool,
+    pub elevatable: bool,
     pub pinned: bool,
     pub pinnable: bool,
     pub picker: bool,
@@ -40,7 +42,7 @@ pub struct Caps {
 }
 
 pub fn acts(wins: &[isize], c: Caps) -> Vec<Act> {
-    let Caps { launchable, pinned, pinnable, picker, closable, recents } = c;
+    let Caps { launchable, elevatable, pinned, pinnable, picker, closable, recents } = c;
     let windows = wins.len();
     let mut v = Vec::new();
     if picker || windows > 1 {
@@ -52,6 +54,9 @@ pub fn acts(wins: &[isize], c: Caps) -> Vec<Act> {
     v.extend((0..recents).map(Act::Recent));
     if launchable {
         v.push(Act::Open);
+    }
+    if elevatable {
+        v.push(Act::Elevate);
     }
     if pinned {
         v.push(Act::Unpin);
@@ -74,6 +79,7 @@ fn label(a: Act, windows: usize) -> &'static str {
         Act::Recent(_) => K::MenuOpen,
         Act::Open if windows > 0 => K::MenuNewWindow,
         Act::Open => K::MenuOpen,
+        Act::Elevate => K::MenuElevate,
         Act::Pin => K::MenuPin,
         Act::Unpin => K::MenuUnpin,
         Act::Close => K::MenuClose,
@@ -292,7 +298,7 @@ pub fn launch(path: &str, args: &str) {
                 report_unlaunched(&fallback.0, hresult);
                 // un plazo vencido puede completar después: relanzar abriría la app dos veces
                 if !session && hresult.is_some() {
-                    shell_execute(&fallback.0, &fallback.1);
+                    shell_execute(w!("open"), &fallback.0, &fallback.1);
                 }
             }
         });
@@ -303,7 +309,33 @@ pub fn launch(path: &str, args: &str) {
     std::thread::spawn(move || unsafe {
         use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        shell_execute(&path, &args);
+        shell_execute(w!("open"), &path, &args);
+        CoUninitialize();
+    });
+}
+
+// shortcut: una app empaquetada (AUMID con `!`) no se ofrece; sumarla cuando se pruebe `runas` sobre AppsFolder sin Explorer
+pub(crate) fn elevatable(path: &str) -> bool {
+    if let Some(id) = path.strip_prefix(r"shell:AppsFolder\") {
+        return !id.contains('!');
+    }
+    let extension = std::path::Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or_default();
+    ["exe", "lnk", "bat", "cmd", "msc"].iter().any(|known| extension.eq_ignore_ascii_case(known))
+}
+
+pub(crate) fn launch_elevated(path: &str, args: &str) {
+    let (path, args) = (path.to_owned(), args.to_owned());
+    // el pedido de UAC bloquea hasta que el usuario responde: nunca en el hilo de UI
+    std::thread::spawn(move || unsafe {
+        use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+        let (target, args) = match path.starts_with(r"shell:AppsFolder\").then(|| link_target(&path)).flatten() {
+            Some(resolved) => resolved,
+            None => (path, args),
+        };
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        if shell_execute(w!("runas"), &target, &args) == Some(false) {
+            report_unlaunched(&target, None);
+        }
         CoUninitialize();
     });
 }
@@ -333,7 +365,8 @@ fn link_target(path: &str) -> Option<(String, String)> {
     }
 }
 
-fn shell_execute(path: &str, args: &str) {
+// None: el usuario canceló el pedido de permisos
+fn shell_execute(verb: PCWSTR, path: &str, args: &str) -> Option<bool> {
     let wide = |t: &str| -> Vec<u16> { t.encode_utf16().chain(std::iter::once(0)).collect() };
     let (p, a) = (wide(path), wide(args));
     // como Explorer: un ancla .exe/.bat con rutas relativas corre desde su carpeta
@@ -342,10 +375,17 @@ fn shell_execute(path: &str, args: &str) {
         let params = if args.is_empty() { PCWSTR::null() } else { PCWSTR(a.as_ptr()) };
         let directory = dir.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr()));
         // ShellExecute informa el error con un valor de hasta 32
-        let code = ShellExecuteW(None, w!("open"), PCWSTR(p.as_ptr()), params, directory, SW_SHOWNORMAL).0 as usize;
-        if let Some(host) = crate::HOST.get().filter(|_| code <= 32) {
+        let code = ShellExecuteW(None, verb, PCWSTR(p.as_ptr()), params, directory, SW_SHOWNORMAL).0 as usize;
+        if code > 32 {
+            return Some(true);
+        }
+        if GetLastError() == ERROR_CANCELLED {
+            return None;
+        }
+        if let Some(host) = crate::HOST.get() {
             crate::boot_log(&host.root, &format!("launch failed: {path} shellexecute={code}"));
         }
+        Some(false)
     }
 }
 
@@ -357,7 +397,7 @@ unsafe fn font_for(theme: &Theme, scale: f32) -> HFONT {
 pub(crate) unsafe fn show(c: Ctx) {
     dismiss();
     let (target, close_all) = close_actions(&c.wins, &c.closeable_wins, c.last);
-    let mut list = if c.groups.is_empty() { acts(&c.wins, Caps { launchable: c.launch.is_some(), pinned: c.pinned, pinnable: c.pinnable, picker: c.picker, closable: c.closable, recents: c.recents.len() }) } else { (0..c.groups.len()).map(Act::Group).collect() };
+    let mut list = if c.groups.is_empty() { acts(&c.wins, Caps { launchable: c.launch.is_some(), elevatable: c.launch.as_ref().is_some_and(|(path, _)| elevatable(path)), pinned: c.pinned, pinnable: c.pinnable, picker: c.picker, closable: c.closable, recents: c.recents.len() }) } else { (0..c.groups.len()).map(Act::Group).collect() };
     list.retain(|action| match action { Act::Close => target.is_some(), Act::CloseAll => !close_all.is_empty(), _ => true });
     if list.is_empty() {
         return;
@@ -447,6 +487,7 @@ fn a11y_row_keys(action: Act, owner: Option<(isize, u32)>, group: Option<&crate:
         },
         Act::Recent(i) => vec![format!("action:recent:{i}")],
         Act::Open => vec!["action:open".into()],
+        Act::Elevate => vec!["action:elevate".into()],
         Act::Pin => vec!["action:pin".into()],
         Act::Unpin => vec!["action:unpin".into()],
         Act::Close => vec!["action:close".into()],
@@ -683,6 +724,7 @@ fn activate(i: usize) {
         },
         Some(Act::Recent(index)) => if let Some((_, path)) = m.recents.get(*index) { launch(path, ""); },
         Some(Act::Open) => m.launch.iter().for_each(|(o, a)| launch(o, a)),
+        Some(Act::Elevate) => m.launch.iter().for_each(|(o, a)| launch_elevated(o, a)),
         Some(Act::Pin | Act::Unpin) => crate::dock::toggle_pin(&m.key),
         Some(Act::Close) => m.target.into_iter().for_each(close),
         Some(Act::CloseAll) => m.close_all.iter().copied().for_each(close),
@@ -908,8 +950,20 @@ mod tests {
         assert_eq!(activate_with_deadline(|| { std::thread::sleep(std::time::Duration::from_secs(30)); Ok(()) }, wait), Err(None));
     }
 
+    #[test]
+    fn only_programs_and_shortcuts_offer_elevation() {
+        for path in [r"C:\tools\app.EXE", r"C:\Menu\App.lnk", r"shell:AppsFolder\{6D809377}\WezTerm\wezterm-gui.exe", r"shell:AppsFolder\org.wezfurlong.wezterm"] {
+            assert!(elevatable(path), "{path}");
+        }
+        for path in [r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", "ms-settings:sound", r"C:\docs\notes.txt", r"C:\folder"] {
+            assert!(!elevatable(path), "{path}");
+        }
+        assert_eq!(acts(&[], Caps { elevatable: true, ..caps(true, false, true, false) }), [Act::Open, Act::Elevate, Act::Pin]);
+        assert!(!acts(&[1, 2], Caps { elevatable: true, ..caps(true, false, true, true) }).contains(&Act::Elevate));
+    }
+
     fn caps(l: bool, pinned: bool, pinnable: bool, picker: bool) -> Caps {
-        Caps { launchable: l, pinned, pinnable, picker, closable: true, recents: 0 }
+        Caps { launchable: l, elevatable: false, pinned, pinnable, picker, closable: true, recents: 0 }
     }
 
     #[test]
