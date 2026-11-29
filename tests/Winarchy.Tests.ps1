@@ -6152,7 +6152,10 @@ ExitApp
         $params.ttl_ms | Should -Be 6000
     }
 
-    It 'keeps Home and End from the empty search box, where they erase its cue text' {
+    It 'jumps with Home and End while the search box is empty and repaints its cue after any key' {
+        $script:Ahk | Should -Match '(?s)PalKeyUp\(wParam, lParam, msg, hwnd\) \{.*?hwnd = Pal\.edit\.Hwnd && Pal\.edit\.Value = ''''\s+DllCall\(''InvalidateRect'''
+        $script:Ahk | Should -Match 'OnMessage\(0x101, PalKeyUp\)'
+        $script:Ahk | Should -Match 'OnMessage\(0x101, PalKeyUp, 0\)'
         $block = [regex]::Match($script:Ahk, "(?s)#HotIf PalActive\(\) && Pal\.edit\.Value = ''(.*?)#HotIf").Groups[1].Value
         $block | Should -Match '(?m)^NumpadHome::\s+\+Home::\s+\^Home::\s+Home::PalMove\(-Pal\.list\.Length\)'
         $block | Should -Match '(?m)^NumpadEnd::\s+\+End::\s+\^End::\s+End::PalMove\(Pal\.list\.Length\)'
