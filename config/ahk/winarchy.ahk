@@ -220,12 +220,12 @@ AltTabStep(dir, cancel := false) {
         try {
             list := []
             AltTabRemember()
-            active := DllCall('user32\GetAncestor', 'ptr', WinExist('A'), 'uint', 3, 'ptr')
+            active := AltTabActive()
             list := OpenWindows(active)
             if list.Length > 64   ; tope que acepta la shell
                 list.Length := 64
             ; sin ventana activa en la lista, el primer Tab no saltea la primera
-            current := list.Length && list[1] = active
+            current := list.Length && AltTabRoot(list[1]) = active
             if list.Length < (current ? 2 : 1) {
                 return
             }
@@ -250,8 +250,32 @@ AltTabHistory() {
     return history
 }
 
+; El historial y la lista se ordenan por la dueña raíz: formularios y diálogos de una app son una sola entrada.
+AltTabRoot(hwnd) {
+    while owner := DllCall('user32\GetWindow', 'ptr', hwnd, 'uint', 4, 'ptr')
+        hwnd := owner
+    return hwnd
+}
+
+AltTabActive() {
+    return AltTabRoot(WinExist('A'))
+}
+
+; La ventana que se muestra y se activa. Delphi y Lazarus ponen de raíz una ventana sin área: va el último formulario usado.
+AltTabEntry(root, managed) {
+    try {
+        WinGetPos(, , &w, &h, root)
+        popup := DllCall('user32\GetLastActivePopup', 'ptr', root, 'ptr')
+        if popup != root && (!w || !h || !(DllCall('user32\IsWindowVisible', 'ptr', root) || managed.Has(root)))
+            && (DllCall('user32\IsWindowVisible', 'ptr', popup) || managed.Has(popup))
+            && AltTabCandidate(popup, managed.Has(popup))
+            return popup
+    }
+    return root
+}
+
 AltTabRemember() {
-    hwnd := DllCall('user32\GetAncestor', 'ptr', WinExist('A'), 'uint', 3, 'ptr')
+    hwnd := AltTabActive()
     if !hwnd
         return
     history := AltTabHistory()
@@ -301,16 +325,21 @@ OpenWindows(active) {
     managed := KomorebiWindows()
     prev := A_DetectHiddenWindows
     DetectHiddenWindows(true)
-    list := [], away := []
+    list := [], away := [], entries := Map()
     for hwnd in WinGetList() {
         visible := DllCall('user32\IsWindowVisible', 'ptr', hwnd)
         ; las ocultas solo cuentan si son de otro workspace de komorebi
-        if hwnd = active || ((visible || managed.Has(hwnd)) && AltTabCandidate(hwnd, managed.Has(hwnd)) && !DllCall('user32\GetWindow', 'ptr', hwnd, 'uint', 4, 'ptr'))
-            (visible ? list : away).Push(hwnd)
+        if hwnd = active || ((visible || managed.Has(hwnd)) && AltTabCandidate(hwnd, managed.Has(hwnd)) && !DllCall('user32\GetWindow', 'ptr', hwnd, 'uint', 4, 'ptr')) {
+            entries[hwnd] := AltTabEntry(hwnd, managed)
+            (DllCall('user32\IsWindowVisible', 'ptr', entries[hwnd]) ? list : away).Push(hwnd)
+        }
     }
     DetectHiddenWindows(prev)
     list.Push(away*)
-    return AltTabOrder(list, AltTabHistory())
+    ordered := []
+    for hwnd in AltTabOrder(list, AltTabHistory())
+        ordered.Push(entries[hwnd])
+    return ordered
 }
 
 ; hwnds que komorebi gestiona en cualquier workspace; vacío si no contesta.
@@ -1992,7 +2021,8 @@ OpenMainMenu(target, inside := false, *) {
 ; Se captura antes de abrir la paleta, que le saca el foco.
 WindowTarget() {
     candidates := [WinExist('A')]
-    candidates.Push(AltTabHistory()*)
+    for root in AltTabHistory()
+        candidates.Push(AltTabEntry(root, Map()))
     for hwnd in candidates {
         try {
             if hwnd && DllCall('user32\IsWindowVisible', 'ptr', hwnd) && AltTabCandidate(hwnd) && WinGetMinMax(hwnd) != -1
