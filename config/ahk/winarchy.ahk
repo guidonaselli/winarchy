@@ -2558,6 +2558,7 @@ PalOpen(mode, items, title) {
     OnMessage(0x200, PalMouseMove)       ; WM_MOUSEMOVE
     OnMessage(0x202, PalClick)           ; WM_LBUTTONUP
     OnMessage(0x20A, PalWheel)           ; WM_MOUSEWHEEL
+    OnMessage(0x101, PalKeyUp)           ; WM_KEYUP
     SetTimer(PalWatch, 250)              ; closes when it loses focus
 }
 
@@ -2575,9 +2576,16 @@ PalClose() {
     OnMessage(0x200, PalMouseMove, 0)
     OnMessage(0x202, PalClick, 0)
     OnMessage(0x20A, PalWheel, 0)
+    OnMessage(0x101, PalKeyUp, 0)
     if IsObject(Pal)
         try Pal.gui.Destroy()
     Pal := ''
+}
+
+; con la caja vacía, Home y End (con cualquier modificador) borran el texto guía hasta el próximo repintado
+PalKeyUp(wParam, lParam, msg, hwnd) {
+    if IsObject(Pal) && hwnd = Pal.edit.Hwnd && Pal.edit.Value = ''
+        DllCall('InvalidateRect', 'ptr', hwnd, 'ptr', 0, 'int', true)
 }
 
 PalWatch() {
@@ -2914,7 +2922,6 @@ NumpadEnter::PalEnter()
 Esc::PalEscape()
 #HotIf PalActive() && Pal.edit.Value = ''
 Backspace::PalBack()
-; con la caja vacía el control borraría el texto guía
 NumpadHome::
 +Home::
 ^Home::
