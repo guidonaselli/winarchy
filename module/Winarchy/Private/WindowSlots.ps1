@@ -295,8 +295,13 @@ function Get-WinarchyLiveSlotKeys {
     <# Slot vivo de cada ventana, por `exe|device_id|workspace`. La clave es compuesta y no
        sólo el exe: una app puede tener ventanas en varios workspaces. #>
     param([Parameter(Mandatory)]$State)
+    # cada ventana responde también por los ids viejos de su monitor, sin reescribir lo guardado (puede ser un gemelo desconectado)
+    $map = Get-WinarchyMonitorIndexMap -State $State
     $live = @{}
+    $monitorIndex = -1
     foreach ($monitor in $State.monitors.elements) {
+        $monitorIndex++
+        $ids = @($map.Keys | Where-Object { $map[$_] -eq $monitorIndex })
         $workspaceIndex = -1
         foreach ($workspace in $monitor.workspaces.elements) {
             $workspaceIndex++
@@ -305,8 +310,10 @@ function Get-WinarchyLiveSlotKeys {
                 $slot++
                 foreach ($window in $container.windows.elements) {
                     if (-not $window.exe) { continue }
-                    $key = "$($window.exe)|$($monitor.device_id)|$workspaceIndex"
-                    if (-not $live.ContainsKey($key)) { $live[$key] = $slot }
+                    foreach ($id in $ids) {
+                        $key = "$($window.exe)|$id|$workspaceIndex"
+                        if (-not $live.ContainsKey($key)) { $live[$key] = $slot }
+                    }
                 }
             }
         }

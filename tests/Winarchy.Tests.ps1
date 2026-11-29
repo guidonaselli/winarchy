@@ -166,11 +166,12 @@ Describe 'Get-WinarchyMonitorIndexMap' {
     It 'resolves a saved id by model when Windows reassigned the UID suffix, and leaves ambiguous ones alone' {
         InModuleScope Winarchy {
             $file = Join-Path $TestDrive 'windows.toml'
-            Set-Content $file "[[windows]]`nexe = 'a.exe'`nmonitor = 'MSI3BA4-5&1&UID1'`nworkspace = 0`n[[windows]]`nexe = 'b.exe'`nmonitor = 'GONE000-5&1&UID9'`nworkspace = 0"
+            Set-Content $file "[[windows]]`nexe = 'a.exe'`nmonitor = 'MSI3BA4-5&1&UID1'`nworkspace = 0`n[[windows]]`nexe = 'b.exe'`nmonitor = 'GONE000-5&1&UID9'`nworkspace = 0`n[[workspaces]]`nmonitor = 'MSI3BA4-5&1&UID7'`nworkspace = 0"
             Mock Get-WinarchyWindowPrefsPath { $file }
             $state = '{"monitors":{"elements":[{"device_id":"SAC2763-5&1&UID2"},{"device_id":"MSI3BA4-5&1&UID3"}]}}' | ConvertFrom-Json
             $map = Get-WinarchyMonitorIndexMap -State $state
             $map['MSI3BA4-5&1&UID1'] | Should -Be 1
+            $map['MSI3BA4-5&1&UID7'] | Should -Be 1
             $map.ContainsKey('GONE000-5&1&UID9') | Should -BeFalse
         }
     }
@@ -1396,6 +1397,23 @@ Describe 'Window placement' {
         }
     }
 
+    It 'applies the entry saved with the live monitor id over one saved with a stale id' {
+        InModuleScope Winarchy {
+            Mock Set-WinarchyConfigLiveView { }
+            Mock Test-WinarchyProcess { $true }
+            Mock Get-WinarchyKomorebiState { [pscustomobject]@{ monitors = [pscustomobject]@{ elements = @([pscustomobject]@{ device_id = 'AAA-new' }) } } }
+            Mock Get-WinarchyMonitorIndexMap { @{ 'AAA-new' = 0; 'AAA-old' = 0 } }
+            Mock Import-WinarchyWindowPrefs { }
+            Mock Import-WinarchyWorkspaceLayouts {
+                [pscustomobject]@{ Monitor = 'AAA-new'; Workspace = 0; Layout = 'Columns'; Mode = 'tiling' }
+                [pscustomobject]@{ Monitor = 'AAA-old'; Workspace = 0; Layout = 'Rows'; Mode = 'floating' }
+            }
+            $workspace = (Add-WinarchyWindowRulesToKomorebiJson -Json '{"monitors":[{"workspaces":[{"name":"1"}]}]}' | ConvertFrom-Json).monitors[0].workspaces[0]
+            $workspace.layout | Should -Be 'Columns'
+            $workspace.PSObject.Properties['tile'] | Should -BeNullOrEmpty
+        }
+    }
+
     It 'lets the live view win over saved modes unless the live view is skipped' {
         InModuleScope Winarchy {
             Mock Test-WinarchyProcess { $true }
@@ -1508,6 +1526,23 @@ Describe 'Window placement' {
             $out.monitors[0].workspaces[1].workspace_rules.id | Should -Be 'Code.exe'
             # un monitor ausente no debe caer en otra pantalla
             ($out | ConvertTo-Json -Depth 20) | Should -Not -Match 'Ghost.exe'
+        }
+    }
+
+    It 'prefers only the live monitor ids, never the saved ids resolved to them' {
+        InModuleScope Winarchy {
+            Mock Get-WinarchyRoot { $TestDrive }
+            Mock Test-WinarchyProcess { $true }
+            Mock Get-WinarchyKomorebiState { '{"monitors":{"elements":[{"device_id":"LIVE0"},{"device_id":"LIVE1"}]}}' | ConvertFrom-Json }
+            Mock Get-WinarchyMonitorIndexMap { $map = @{ LIVE0 = 0; LIVE1 = 1 }; foreach ($i in 1..20) { $map["OLD0-$i"] = 0; $map["OLD1-$i"] = 1 }; $map }
+            Mock Import-WinarchyWindowPrefs { }
+            Mock Import-WinarchyWorkspaceLayouts { }
+            Mock Import-WinarchyDefaultMode { 'tiling' }
+            Mock Set-WinarchyConfigLiveView { }
+            $order = (Add-WinarchyWindowRulesToKomorebiJson -Json '{"monitors":[{"workspaces":[]},{"workspaces":[]}]}' | ConvertFrom-Json).display_index_preferences
+
+            $order.'0' | Should -Be 'LIVE0'
+            $order.'1' | Should -Be 'LIVE1'
         }
     }
 
@@ -2876,6 +2911,41 @@ Describe 'Window slots' {
                     WorkspaceName = 'A'; Slot = 0; Pin = $false })
             $learned = Get-WinarchyLearnedSlots -State $State -Pref $prefs
             @($learned)[0].Slot | Should -Be 1
+        }
+    }
+
+    # un gemelo desconectado se ve igual que un UID reasignado: su id no se puede reescribir
+    It 'learns a slot saved under a stale monitor id without rewriting any saved id' {
+        InModuleScope Winarchy -Parameters @{ State = $script:State } {
+            param($State)
+            Mock Import-WinarchyWindowPrefs {
+                [pscustomobject]@{ Exe = 'Code.exe'; Monitor = 'BBB2222-5&bbbbbbb&1&UID9999'; Workspace = 0; WorkspaceName = 'A'; Slot = 0; Pin = $true }
+                [pscustomobject]@{ Exe = 'idle.exe'; Monitor = 'BBB2222-5&bbbbbbb&1&UID7777'; Workspace = 3; WorkspaceName = 'D'; Slot = $null; Pin = $false }
+            }
+            Mock Get-WinarchyWindowPrefsPath { Join-Path $TestDrive 'stale.toml' }
+            Set-Content (Join-Path $TestDrive 'stale.toml') "[[windows]]`nexe = 'Code.exe'`nmonitor = 'BBB2222-5&bbbbbbb&1&UID9999'`nworkspace = 0"
+            $script:written = $null
+            Mock Export-WinarchyWindowPrefs { $script:written = @($Pref) }
+            Update-WinarchySlotFromState -Quiet -State $State | Should -BeTrue
+            $script:written[0].Slot | Should -Be 1
+            $script:written.Monitor | Should -Be 'BBB2222-5&bbbbbbb&1&UID9999', 'BBB2222-5&bbbbbbb&1&UID7777'
+        }
+    }
+
+    It 'gives a running app the slot over a closed one when both are saved under a stale id' {
+        InModuleScope Winarchy -Parameters @{ State = $script:State } {
+            param($State)
+            $stale = 'BBB2222-5&bbbbbbb&1&UID9999'
+            $script:saved = @(
+                [pscustomobject]@{ Exe = 'Code.exe'; Monitor = $stale; Workspace = 0; WorkspaceName = 'A'; Slot = 0; Pin = $true }
+                [pscustomobject]@{ Exe = 'Absent.exe'; Monitor = $stale; Workspace = 0; WorkspaceName = 'A'; Slot = 1; Pin = $true })
+            Mock Import-WinarchyWindowPrefs { $script:saved }
+            Mock Get-WinarchyWindowPrefsPath { Join-Path $TestDrive 'conflict.toml' }
+            Set-Content (Join-Path $TestDrive 'conflict.toml') "[[windows]]`nexe = 'Code.exe'`nmonitor = '$stale'`nworkspace = 0"
+            Mock Export-WinarchyWindowPrefs { }
+            Update-WinarchySlotFromState -Quiet -State $State | Should -BeTrue
+            $script:saved.Slot | Should -Be 1, 2
+            Update-WinarchySlotFromState -Quiet -State $State | Should -BeNullOrEmpty
         }
     }
 

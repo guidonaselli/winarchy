@@ -49,10 +49,11 @@ function Add-WinarchyWindowRulesToKomorebiJson {
     }
 
     $config = $Json | ConvertFrom-Json
-    # display_index_preferences con el orden vivo de los monitores
-    if ($map.Count -gt 1) {
+    # display_index_preferences solo con ids vivos: $map además trae los guardados que ya no existen
+    $live = @($state.monitors.elements)
+    if ($live.Count -gt 1) {
         $order = [ordered]@{}
-        foreach ($id in ($map.Keys | Sort-Object { $map[$_] })) { $order["$($map[$id])"] = $id }
+        for ($i = 0; $i -lt $live.Count; $i++) { if ($live[$i].device_id) { $order["$i"] = $live[$i].device_id } }
         $config | Add-Member -NotePropertyName display_index_preferences -NotePropertyValue ([pscustomobject]$order) -Force
     }
 
@@ -71,14 +72,16 @@ function Add-WinarchyWindowRulesToKomorebiJson {
             $workspace | Add-Member -NotePropertyName $key -NotePropertyValue @($rule)
         }
     }
-    $savedModes = @(Import-WinarchyWorkspaceLayouts)
+    # primero las entradas con id vivo: si otra con un id viejo cae en el mismo workspace, manda la viva
+    $liveIds = @($live.device_id)
+    $savedModes = @(Import-WinarchyWorkspaceLayouts | Sort-Object { $_.Monitor -notin $liveIds } -Stable)
     $defaultMode = Import-WinarchyDefaultMode
     $explicit = [System.Collections.Generic.HashSet[string]]::new()
     foreach ($saved in $savedModes) {
         if (-not $map.ContainsKey($saved.Monitor)) { continue }
         $monitor = $config.monitors[$map[$saved.Monitor]]
         if (-not $monitor -or $saved.Workspace -ge @($monitor.workspaces).Count) { continue }
-        $null = $explicit.Add("$($map[$saved.Monitor]):$($saved.Workspace)")
+        if (-not $explicit.Add("$($map[$saved.Monitor]):$($saved.Workspace)")) { continue }
         Set-WinarchyWorkspaceConfigMode -Workspace $monitor.workspaces[$saved.Workspace] -Layout $saved.Layout -Mode $saved.Mode
     }
     if ($defaultMode -ne 'tiling') {
@@ -245,6 +248,7 @@ function Get-WinarchyMonitorIndexMap {
     # Windows reasigna el sufijo UID del device_id al reconectar o reordenar pantallas, y el id guardado deja de
     # coincidir con un monitor que sigue ahí. El modelo (lo que va antes del primer '-') es estable: un id guardado
     # sin coincidencia exacta se resuelve por modelo, solo si hay un único monitor vivo de ese modelo.
+    $live = @($map.Keys)
     $path = Get-WinarchyWindowPrefsPath
     if (Test-Path $path) {
         $data = Import-WinarchyToml -Path $path
@@ -252,7 +256,7 @@ function Get-WinarchyMonitorIndexMap {
         foreach ($id in @($saved | Select-Object -Unique)) {
             if ($map.ContainsKey($id)) { continue }
             $model = ($id -split '-')[0]
-            $candidates = @($map.Keys | Where-Object { ($_ -split '-')[0] -eq $model })
+            $candidates = @($live | Where-Object { ($_ -split '-')[0] -eq $model })
             if ($candidates.Count -eq 1) { $map[$id] = $map[$candidates[0]] }
         }
     }
