@@ -67,6 +67,7 @@ messages! {
     PowerShutdown => ("Shut down", "Apagar"),
     PowerRestart => ("Restart", "Reiniciar"),
     PowerSignOut => ("Sign out", "Cerrar sesión"),
+    PowerRefused => ("Windows refused: another user is signed in or a shutdown is pending", "Windows lo rechazó: hay otro usuario con sesión o un apagado pendiente"),
     MoreApps => ("More applications", "Más aplicaciones"),
     Applications => ("Applications", "Aplicaciones"),
     SystemTray => ("System tray", "Bandeja del sistema"),

@@ -1,7 +1,7 @@
 //! Apagar y reiniciar como el menú de Windows.
 
 use windows::core::w;
-use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_SUCCESS, HANDLE, LUID};
+use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_SHUTDOWN_IS_SCHEDULED, ERROR_SHUTDOWN_USERS_LOGGED_ON, ERROR_SUCCESS, HANDLE, LUID};
 use windows::Win32::Security::{AdjustTokenPrivileges, LookupPrivilegeValueW, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY};
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::System::Shutdown::{InitiateShutdownW, SHTDN_REASON_FLAG_PLANNED, SHUTDOWN_ARSO, SHUTDOWN_FLAGS, SHUTDOWN_POWEROFF, SHUTDOWN_RESTART, SHUTDOWN_RESTARTAPPS};
@@ -45,9 +45,20 @@ pub(crate) fn off(restart: bool) {
     if let Some(host) = crate::HOST.get() {
         crate::boot_log(&host.root, &format!("shutdown refused: InitiateShutdownW={code}"));
     }
+    let Some(verb) = fallback_verb(code, restart) else {
+        crate::notify(crate::i18n::t(crate::i18n::K::PowerRefused));
+        return;
+    };
     use std::os::windows::process::CommandExt;
-    let verb = if restart { "/r" } else { "/s" };
     let _ = std::process::Command::new("shutdown.exe").args([verb, "/t", "0"]).creation_flags(0x0800_0000).spawn();
+}
+
+// con otra sesión abierta o un apagado programado, shutdown.exe fallaría igual sin avisar
+fn fallback_verb(code: u32, restart: bool) -> Option<&'static str> {
+    if code == ERROR_SHUTDOWN_USERS_LOGGED_ON.0 || code == ERROR_SHUTDOWN_IS_SCHEDULED.0 {
+        return None;
+    }
+    Some(if restart { "/r" } else { "/s" })
 }
 
 #[cfg(test)]
@@ -59,6 +70,14 @@ mod tests {
         assert_eq!(flags(false, false).0, 0x2008);
         assert_eq!(flags(true, false).0, 0x2004);
         assert_eq!(flags(true, true).0, 0x2084);
+    }
+
+    #[test]
+    fn a_refusal_falls_back_to_the_same_action_unless_it_would_fail_too() {
+        assert_eq!(fallback_verb(5, false), Some("/s"));
+        assert_eq!(fallback_verb(5, true), Some("/r"));
+        assert_eq!(fallback_verb(1190, false), None);
+        assert_eq!(fallback_verb(1191, true), None);
     }
 
     #[test]

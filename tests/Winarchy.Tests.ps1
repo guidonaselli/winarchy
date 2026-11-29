@@ -6024,6 +6024,15 @@ Describe 'Lock screen Spotlight flag' {
         Test-Path (Join-Path $script:SpotlightState 'lockscreen-spotlight') | Should -BeFalse
     }
 
+    It 'leaves the flag alone when the image could not be set' {
+        Mock -ModuleName Winarchy powershell.exe { $global:LASTEXITCODE = 1; 'refused' }
+        Mock -ModuleName Winarchy Write-WinarchyWarn { }
+        Mock -ModuleName Winarchy Disable-WinarchyLockSpotlight { }
+        InModuleScope Winarchy { Set-WinarchyLockScreen -ImagePath 'C:\missing.png' }
+        Should -Invoke -ModuleName Winarchy Disable-WinarchyLockSpotlight -Times 0 -Exactly
+        Should -Invoke -ModuleName Winarchy Write-WinarchyWarn -Times 1 -Exactly
+    }
+
     It 'creates nothing when Windows has no such key' {
         $key = "$((Get-Item TestRegistry:\).PSPath)Missing"
         InModuleScope Winarchy -Parameters @{ Key = $key } { param($Key) Disable-WinarchyLockSpotlight -Key $Key }
