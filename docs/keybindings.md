@@ -25,7 +25,7 @@
 |---|---|
 | `SUPER+Alt+R` | Run dialog (Win+R is retile; works without Explorer) |
 | `SUPER+Alt+Space` | Winarchy menu (This window/System tray/Appearance/Reload/Doctor/Update/System/Quit) — same content as right-clicking the tray icon, or the rightmost button on the YASB bar |
-| `SUPER+Esc` | System / power submenu directly (Lock/Screensaver/Sleep/Hibernate/Switch user/Sign out/Restart/Shut down/Project; Screensaver and Hibernate only when the machine has them). Restart and Shut down let Windows sign you in locked on the next boot, so startup apps load before you unlock (Settings > Accounts > Sign-in options > "Use my sign-in info"); apps that registered themselves for restart reopen too |
+| `SUPER+Esc` | System / power submenu directly (Lock/Screensaver/Sleep/Hibernate/Switch user/Sign out/Restart/Shut down/Project; Screensaver and Hibernate only when the machine has them). Restart and Shut down let Windows sign you in locked on the next boot, so startup apps load before you unlock (Settings > Accounts > Sign-in options > "Use my sign-in info"); other apps reopen only if "Automatically save my restartable apps" is on, as in the Windows menu |
 
 Typing `app ` in Flow Launcher scopes it to the `Program` plugin
 (action keyword `app`), and `SUPER+S` opens it pre-scoped to the `Explorer` plugin's

@@ -894,12 +894,32 @@ SignOutSystem() {
 }
 
 RestartSystem() {
-    Run('shutdown.exe /g /t 0', , 'Hide')
+    PowerOff(0x4, '/r')
 }
 
-; /sg y /g: al prender inicia la sesión bloqueada si el usuario lo permite y reabre las apps registradas para reinicio
 ShutdownSystem() {
-    Run('shutdown.exe /sg /t 0', , 'Hide')
+    PowerOff(0x8, '/s')
+}
+; como el menú de Windows: ARSO (0x2000) inicia la sesión bloqueada al prender; las apps solo se reabren (0x80) si el usuario lo pidió
+PowerOff(flags, fallback) {
+    flags |= 0x2000
+    try {
+        if RegRead('HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon', 'RestartApps') = 1
+            flags |= 0x80
+    }
+    EnableShutdownPrivilege()
+    if DllCall('advapi32\InitiateShutdownW', 'ptr', 0, 'ptr', 0, 'uint', 0, 'uint', flags, 'uint', 0x80000000, 'uint')
+        Run('shutdown.exe ' fallback ' /t 0', , 'Hide')
+}
+EnableShutdownPrivilege() {
+    if !DllCall('advapi32\OpenProcessToken', 'ptr', DllCall('GetCurrentProcess', 'ptr'), 'uint', 0x28, 'ptr*', &token := 0)
+        return false
+    DllCall('advapi32\LookupPrivilegeValueW', 'ptr', 0, 'str', 'SeShutdownPrivilege', 'int64*', &luid := 0)
+    privileges := Buffer(16, 0)
+    NumPut('uint', 1, privileges, 0), NumPut('int64', luid, privileges, 4), NumPut('uint', 2, privileges, 12)
+    enabled := DllCall('advapi32\AdjustTokenPrivileges', 'ptr', token, 'int', 0, 'ptr', privileges, 'uint', 0, 'ptr', 0, 'ptr', 0) && !A_LastError
+    DllCall('CloseHandle', 'ptr', token)
+    return enabled
 }
 
 ScreensaverPath() {

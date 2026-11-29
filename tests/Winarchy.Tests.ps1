@@ -6033,12 +6033,15 @@ Describe 'Lock screen Spotlight flag' {
 }
 
 Describe 'Power actions' {
-    It 'shuts down and restarts so Windows can sign in and lock on the next boot, from both menus' {
+    It 'shuts down and restarts like the Windows menu, from both menus' {
         $ahk = Get-Content (Join-Path $script:Root 'config\ahk\winarchy.ahk') -Raw
+        $power = Get-Content (Join-Path $script:Root 'shell\src\power.rs') -Raw
         $start = Get-Content (Join-Path $script:Root 'shell\src\start.rs') -Raw
-        $ahk | Should -Match "ShutdownSystem\(\) \{\s+Run\('shutdown\.exe /sg /t 0'"
-        $ahk | Should -Match "RestartSystem\(\) \{\s+Run\('shutdown\.exe /g /t 0'"
-        $start | Should -Match '3 => Some\(\("shutdown\.exe", &\["/sg", "/t", "0"\]\)\)'
-        $start | Should -Match '4 => Some\(\("shutdown\.exe", &\["/g", "/t", "0"\]\)\)'
+        $ahk | Should -Match "ShutdownSystem\(\) \{\s+PowerOff\(0x8, '/s'\)"
+        $ahk | Should -Match "RestartSystem\(\) \{\s+PowerOff\(0x4, '/r'\)"
+        $ahk | Should -Match 'flags \|= 0x2000'
+        $ahk | Should -Match "'RestartApps'\) = 1\s+flags \|= 0x80"
+        $power | Should -Match 'SHUTDOWN_ARSO \| if restart \{ SHUTDOWN_RESTART \} else \{ SHUTDOWN_POWEROFF \}'
+        $start | Should -Match '3 \| 4 => \{\s+close\(\);\s+crate::power::off\(picked == 4\);'
     }
 }
