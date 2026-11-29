@@ -48,6 +48,7 @@ messages! {
     NotificationDismiss => ("Dismiss notification", "Descartar notificación"),
     MenuOpen => ("Open", "Abrir"),
     MenuNewWindow => ("New window", "Nueva ventana"),
+    MenuElevate => ("Run as administrator", "Ejecutar como administrador"),
     MenuPin => ("Pin to dock", "Anclar al dock"),
     MenuUnpin => ("Unpin from dock", "Desanclar del dock"),
     MenuClose => ("Close window", "Cerrar ventana"),

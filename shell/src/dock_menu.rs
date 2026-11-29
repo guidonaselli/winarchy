@@ -11,7 +11,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SPACE, VK_UP};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_LOCAL_SERVER};
-use windows::Win32::UI::Shell::{ApplicationActivationManager, IApplicationActivationManager, ShellExecuteW, AO_NONE};
+use windows::Win32::UI::Shell::{ApplicationActivationManager, IApplicationActivationManager, ShellExecuteExW, ShellExecuteW, AO_NONE, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 type MonRect = (i32, i32, i32, i32);
@@ -22,6 +22,7 @@ pub enum Act {
     Group(usize),
     Recent(usize),
     Open,
+    Elevate,
     Pin,
     Unpin,
     Close,
@@ -32,6 +33,7 @@ pub enum Act {
 #[derive(Clone, Copy)]
 pub struct Caps {
     pub launchable: bool,
+    pub elevatable: bool,
     pub pinned: bool,
     pub pinnable: bool,
     pub picker: bool,
@@ -40,7 +42,7 @@ pub struct Caps {
 }
 
 pub fn acts(wins: &[isize], c: Caps) -> Vec<Act> {
-    let Caps { launchable, pinned, pinnable, picker, closable, recents } = c;
+    let Caps { launchable, elevatable, pinned, pinnable, picker, closable, recents } = c;
     let windows = wins.len();
     let mut v = Vec::new();
     if picker || windows > 1 {
@@ -52,6 +54,9 @@ pub fn acts(wins: &[isize], c: Caps) -> Vec<Act> {
     v.extend((0..recents).map(Act::Recent));
     if launchable {
         v.push(Act::Open);
+    }
+    if elevatable {
+        v.push(Act::Elevate);
     }
     if pinned {
         v.push(Act::Unpin);
@@ -74,6 +79,7 @@ fn label(a: Act, windows: usize) -> &'static str {
         Act::Recent(_) => K::MenuOpen,
         Act::Open if windows > 0 => K::MenuNewWindow,
         Act::Open => K::MenuOpen,
+        Act::Elevate => K::MenuElevate,
         Act::Pin => K::MenuPin,
         Act::Unpin => K::MenuUnpin,
         Act::Close => K::MenuClose,
@@ -308,6 +314,80 @@ pub fn launch(path: &str, args: &str) {
     });
 }
 
+fn is_program(path: &str) -> bool {
+    let extension = std::path::Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or_default();
+    ["exe", "bat", "cmd", "msc"].iter().any(|known| extension.eq_ignore_ascii_case(known))
+}
+
+// lo que `runas` va a abrir; None cuando detrás no hay un programa
+// shortcut: una app empaquetada (AUMID con `!`) no se ofrece; sumarla cuando se pruebe `runas` sobre AppsFolder sin Explorer
+fn resolve_program(path: &str, args: &str) -> Option<(String, String)> {
+    if path.starts_with(r"shell:AppsFolder\") {
+        return link_target(path).filter(|(target, _)| is_program(target));
+    }
+    let shortcut = std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+    let program = if shortcut { link_target(path).is_some_and(|(target, _)| is_program(&target)) } else { is_program(path) };
+    program.then(|| (path.to_owned(), args.to_owned()))
+}
+
+pub(crate) fn elevatable(path: &str) -> bool {
+    if path.starts_with(r"shell:AppsFolder\") && path.contains('!') {
+        return false;
+    }
+    let path = path.to_owned();
+    let (sender, found) = std::sync::mpsc::sync_channel(1);
+    // un acceso directo a un destino de red caído no puede colgar el hilo de interfaz
+    // shortcut: si resolver tarda más de 300 ms la opción no aparece y cada intento deja un hilo esperando; cachear por ruta si se nota
+    std::thread::spawn(move || sender.send(resolve_program(&path, "").is_some()));
+    found.recv_timeout(std::time::Duration::from_millis(300)).unwrap_or(false)
+}
+
+pub(crate) fn launch_elevated(path: &str, args: &str) {
+    let (path, args) = (path.to_owned(), args.to_owned());
+    // el pedido de UAC bloquea hasta que el usuario responde: nunca en el hilo de UI
+    std::thread::spawn(move || unsafe {
+        use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        // el pedido de permisos solo sale al frente si su ventana dueña es visible y tiene el primer plano; al destruirla Windows devuelve el foco
+        let owner = CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), PCWSTR::null(), WS_POPUP | WS_VISIBLE, 0, 0, 1, 1, None, None, None, None).unwrap_or_default();
+        let _ = SetForegroundWindow(owner);
+        let result = match resolve_program(&path, &args) {
+            Some((target, args)) => run_as(owner, &target, &args).map_err(|e| (e.code() != ERROR_CANCELLED.to_hresult()).then(|| format!("hr=0x{:08X}", e.code().0 as u32))),
+            None => Err(Some("not a program".to_owned())),
+        };
+        if let Err(Some(why)) = result {
+            if let Some(host) = crate::HOST.get() {
+                crate::boot_log(&host.root, &format!("elevated launch failed: {path} {why}"));
+            }
+            crate::notify(t(K::LaunchFailed));
+        }
+        let _ = DestroyWindow(owner);
+        CoUninitialize();
+    });
+}
+
+unsafe fn run_as(owner: HWND, path: &str, args: &str) -> windows::core::Result<()> {
+    let wide = |t: &str| -> Vec<u16> { t.encode_utf16().chain(std::iter::once(0)).collect() };
+    let (file, params, directory) = (wide(path), wide(args), working_directory(path));
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        hwnd: owner,
+        lpVerb: w!("runas"),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: if args.is_empty() { PCWSTR::null() } else { PCWSTR(params.as_ptr()) },
+        lpDirectory: directory.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    ShellExecuteExW(&mut info)
+}
+
+// como Explorer: un ancla .exe/.bat con rutas relativas corre desde su carpeta
+fn working_directory(path: &str) -> Option<Vec<u16>> {
+    std::path::Path::new(path).parent().filter(|d| d.is_dir()).map(|d| d.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect())
+}
+
 // destino y argumentos del acceso directo detrás de una entrada de AppsFolder; una app de la Tienda no tiene
 fn link_target(path: &str) -> Option<(String, String)> {
     use windows::Win32::Storage::EnhancedStorage::{PKEY_Link_Arguments, PKEY_Link_TargetParsingPath};
@@ -336,8 +416,7 @@ fn link_target(path: &str) -> Option<(String, String)> {
 fn shell_execute(path: &str, args: &str) {
     let wide = |t: &str| -> Vec<u16> { t.encode_utf16().chain(std::iter::once(0)).collect() };
     let (p, a) = (wide(path), wide(args));
-    // como Explorer: un ancla .exe/.bat con rutas relativas corre desde su carpeta
-    let dir = std::path::Path::new(path).parent().filter(|d| d.is_dir()).map(|d| wide(&d.to_string_lossy()));
+    let dir = working_directory(path);
     unsafe {
         let params = if args.is_empty() { PCWSTR::null() } else { PCWSTR(a.as_ptr()) };
         let directory = dir.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr()));
@@ -357,7 +436,7 @@ unsafe fn font_for(theme: &Theme, scale: f32) -> HFONT {
 pub(crate) unsafe fn show(c: Ctx) {
     dismiss();
     let (target, close_all) = close_actions(&c.wins, &c.closeable_wins, c.last);
-    let mut list = if c.groups.is_empty() { acts(&c.wins, Caps { launchable: c.launch.is_some(), pinned: c.pinned, pinnable: c.pinnable, picker: c.picker, closable: c.closable, recents: c.recents.len() }) } else { (0..c.groups.len()).map(Act::Group).collect() };
+    let mut list = if c.groups.is_empty() { acts(&c.wins, Caps { launchable: c.launch.is_some(), elevatable: c.launch.as_ref().is_some_and(|(path, _)| elevatable(path)), pinned: c.pinned, pinnable: c.pinnable, picker: c.picker, closable: c.closable, recents: c.recents.len() }) } else { (0..c.groups.len()).map(Act::Group).collect() };
     list.retain(|action| match action { Act::Close => target.is_some(), Act::CloseAll => !close_all.is_empty(), _ => true });
     if list.is_empty() {
         return;
@@ -447,6 +526,7 @@ fn a11y_row_keys(action: Act, owner: Option<(isize, u32)>, group: Option<&crate:
         },
         Act::Recent(i) => vec![format!("action:recent:{i}")],
         Act::Open => vec!["action:open".into()],
+        Act::Elevate => vec!["action:elevate".into()],
         Act::Pin => vec!["action:pin".into()],
         Act::Unpin => vec!["action:unpin".into()],
         Act::Close => vec!["action:close".into()],
@@ -683,6 +763,7 @@ fn activate(i: usize) {
         },
         Some(Act::Recent(index)) => if let Some((_, path)) = m.recents.get(*index) { launch(path, ""); },
         Some(Act::Open) => m.launch.iter().for_each(|(o, a)| launch(o, a)),
+        Some(Act::Elevate) => m.launch.iter().for_each(|(o, a)| launch_elevated(o, a)),
         Some(Act::Pin | Act::Unpin) => crate::dock::toggle_pin(&m.key),
         Some(Act::Close) => m.target.into_iter().for_each(close),
         Some(Act::CloseAll) => m.close_all.iter().copied().for_each(close),
@@ -908,8 +989,48 @@ mod tests {
         assert_eq!(activate_with_deadline(|| { std::thread::sleep(std::time::Duration::from_secs(30)); Ok(()) }, wait), Err(None));
     }
 
+    #[test]
+    fn only_programs_and_shortcuts_to_programs_offer_elevation() {
+        for path in [r"C:\tools\app.EXE", r"C:\tools\run.cmd", r"C:\Windows\System32\services.msc"] {
+            assert!(elevatable(path), "{path}");
+        }
+        for path in [r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", r"shell:AppsFolder\https://example.com", r"shell:AppsFolder\Winarchy.Missing", "ms-settings:sound", r"C:\docs\notes.txt", r"C:\folder", r"C:\missing\App.lnk"] {
+            assert!(!elevatable(path), "{path}");
+        }
+        let dir = std::env::temp_dir().join(format!("winarchy-elevate-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = std::env::current_exe().unwrap();
+        for (name, target, expected) in [("program.lnk", program.as_path(), true), ("folder.lnk", dir.as_path(), false)] {
+            let link = dir.join(name);
+            shortcut(&link, target);
+            // sin el plazo de `elevatable`: un runner frío puede tardar más en responder
+            assert_eq!(resolve_program(&link.to_string_lossy(), "").is_some(), expected, "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(acts(&[], Caps { elevatable: true, ..caps(true, false, true, false) }), [Act::Open, Act::Elevate, Act::Pin]);
+        assert!(!acts(&[1, 2], Caps { elevatable: true, ..caps(true, false, true, true) }).contains(&Act::Elevate));
+    }
+
+    fn shortcut(link: &std::path::Path, target: &std::path::Path) {
+        use windows::core::Interface;
+        use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+        use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+        let wide = |p: &std::path::Path| -> Vec<u16> { p.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect() };
+        unsafe {
+            let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            {
+                let item: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+                item.SetPath(PCWSTR(wide(target).as_ptr())).unwrap();
+                item.cast::<IPersistFile>().unwrap().Save(PCWSTR(wide(link).as_ptr()), true).unwrap();
+            }
+            if com.is_ok() {
+                CoUninitialize();
+            }
+        }
+    }
+
     fn caps(l: bool, pinned: bool, pinnable: bool, picker: bool) -> Caps {
-        Caps { launchable: l, pinned, pinnable, picker, closable: true, recents: 0 }
+        Caps { launchable: l, elevatable: false, pinned, pinnable, picker, closable: true, recents: 0 }
     }
 
     #[test]
