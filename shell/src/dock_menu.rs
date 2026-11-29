@@ -27,6 +27,7 @@ pub enum Act {
     Unpin,
     Close,
     CloseAll,
+    EndTask,
 }
 
 // `picker`: solo la lista de ventanas (clic izquierdo en un grupo con varias). El menú contextual la antepone cuando hay más de una.
@@ -38,11 +39,12 @@ pub struct Caps {
     pub pinnable: bool,
     pub picker: bool,
     pub closable: bool,
+    pub endable: bool,
     pub recents: usize,
 }
 
 pub fn acts(wins: &[isize], c: Caps) -> Vec<Act> {
-    let Caps { launchable, elevatable, pinned, pinnable, picker, closable, recents } = c;
+    let Caps { launchable, elevatable, pinned, pinnable, picker, closable, endable, recents } = c;
     let windows = wins.len();
     let mut v = Vec::new();
     if picker || windows > 1 {
@@ -63,7 +65,10 @@ pub fn acts(wins: &[isize], c: Caps) -> Vec<Act> {
     } else if pinnable {
         v.push(Act::Pin);
     }
-    // Una ventana elevada ignora WM_CLOSE de un proceso que no lo está (UIPI): ofrecer cerrar sería mentir.
+    // Cerrar queda al final: un clic o un `End` de memoria no tiene que caer en lo que pierde datos.
+    if endable && windows > 0 {
+        v.push(Act::EndTask);
+    }
     if closable && windows > 0 {
         v.push(Act::Close);
     }
@@ -84,6 +89,7 @@ fn label(a: Act, windows: usize) -> &'static str {
         Act::Unpin => K::MenuUnpin,
         Act::Close => K::MenuClose,
         Act::CloseAll => K::MenuCloseAll,
+        Act::EndTask => K::MenuEndTask,
     })
 }
 
@@ -160,6 +166,7 @@ pub(crate) struct Ctx {
     pub pinnable: bool,
     pub closable: bool,
     pub closeable_wins: Vec<isize>,
+    pub endable: bool,
     pub recents: Vec<(String, String)>,
 }
 
@@ -437,7 +444,7 @@ unsafe fn font_for(theme: &Theme, scale: f32) -> HFONT {
 pub(crate) unsafe fn show(c: Ctx) {
     dismiss();
     let (target, close_all) = close_actions(&c.wins, &c.closeable_wins, c.last);
-    let mut list = if c.groups.is_empty() { acts(&c.wins, Caps { launchable: c.launch.is_some(), elevatable: c.launch.as_ref().is_some_and(|(path, _)| elevatable(path)), pinned: c.pinned, pinnable: c.pinnable, picker: c.picker, closable: c.closable, recents: c.recents.len() }) } else { (0..c.groups.len()).map(Act::Group).collect() };
+    let mut list = if c.groups.is_empty() { acts(&c.wins, Caps { launchable: c.launch.is_some(), elevatable: c.launch.as_ref().is_some_and(|(path, _)| elevatable(path)), pinned: c.pinned, pinnable: c.pinnable, picker: c.picker, closable: c.closable, endable: c.endable, recents: c.recents.len() }) } else { (0..c.groups.len()).map(Act::Group).collect() };
     list.retain(|action| match action { Act::Close => target.is_some(), Act::CloseAll => !close_all.is_empty(), _ => true });
     if list.is_empty() {
         return;
@@ -532,6 +539,7 @@ fn a11y_row_keys(action: Act, owner: Option<(isize, u32)>, group: Option<&crate:
         Act::Unpin => vec!["action:unpin".into()],
         Act::Close => vec!["action:close".into()],
         Act::CloseAll => vec!["action:close_all".into()],
+        Act::EndTask => vec!["action:end_task".into()],
     }
 }
 
@@ -768,6 +776,12 @@ fn activate(i: usize) {
         Some(Act::Pin | Act::Unpin) => crate::dock::toggle_pin(&m.key),
         Some(Act::Close) => m.target.into_iter().for_each(close),
         Some(Act::CloseAll) => m.close_all.iter().copied().for_each(close),
+        // el grupo se vuelve a mirar: otra celda pudo aparecer en el mismo proceso con el menú abierto
+        Some(Act::EndTask) if crate::dock::group_endable(&m.wins) => end_task(m.owners.clone()),
+        Some(Act::EndTask) => {
+            log("dock: end task refused, the process is protected or owns another cell");
+            crate::notify(t(K::EndTaskFailed));
+        }
         None => {}
     });
     if !is_open() { crate::dock::end_keyboard(false); }
@@ -778,9 +792,63 @@ fn close_window(id: isize, owners: &[(isize, u32)]) {
         let h = HWND(id as *mut _);
         let mut pid = 0;
         GetWindowThreadProcessId(h, Some(&mut pid));
-        if pid != 0 && owners.contains(&(id, pid)) && IsWindow(h).as_bool() && !crate::dock::is_elevated(h) {
-            let _ = PostMessageW(h, WM_CLOSE, WPARAM(0), LPARAM(0));
+        if pid != 0 && owners.contains(&(id, pid)) && IsWindow(h).as_bool() {
+            // UIPI rechaza WM_CLOSE hacia una ventana elevada, pero deja pasar el comando de su propia X.
+            if PostMessageW(h, WM_CLOSE, WPARAM(0), LPARAM(0)).is_err() {
+                if let Err(error) = PostMessageW(h, WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0)) {
+                    log(&format!("dock: close rejected for pid {pid}: {error}"));
+                }
+            }
         }
+    }
+}
+
+// Terminar estos procesos tira la sesión o el stack; ApplicationFrameHost aloja todas las apps de la Tienda a la vez.
+pub(crate) fn endable(exe: &str) -> bool {
+    let name = exe.rsplit(['\\', '/']).next().unwrap_or("").to_ascii_lowercase();
+    !name.is_empty()
+        && !["explorer.exe", "applicationframehost.exe", "komorebi.exe", "winarchy-shell.exe", "winarchy-uwphost.exe"].contains(&name.as_str())
+        && !name.starts_with("autohotkey")
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn EndTask(hwnd: HWND, shutdown: BOOL, force: BOOL) -> BOOL;
+}
+
+// EndTask forzado es el «Finalizar tarea» de Windows y alcanza también a las ventanas elevadas.
+fn end_task(owners: Vec<(isize, u32)>) {
+    // espera al sistema mientras muere el proceso: nunca en el hilo de UI
+    std::thread::spawn(move || unsafe {
+        let mut ended = Vec::new();
+        let mut failed = false;
+        for (id, owner) in owners {
+            let h = HWND(id as *mut _);
+            let mut pid = 0;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            // sin pid la ventana ya no existe
+            if pid == 0 || ended.contains(&pid) {
+                continue;
+            }
+            if pid != owner || !endable(&crate::dock::exe_of(h)) {
+                log(&format!("dock: end task skipped for pid {pid}: the window changed owner or the process is protected"));
+                failed = true;
+            } else if EndTask(h, false.into(), true.into()).as_bool() {
+                ended.push(pid);
+            } else {
+                log(&format!("dock: end task failed for pid {pid}: {}", std::io::Error::last_os_error()));
+                failed = true;
+            }
+        }
+        if failed {
+            crate::notify(t(K::EndTaskFailed));
+        }
+    });
+}
+
+fn log(text: &str) {
+    if let Some(host) = crate::HOST.get() {
+        crate::boot_log(&host.root, text);
     }
 }
 
@@ -1049,7 +1117,7 @@ mod tests {
     }
 
     fn caps(l: bool, pinned: bool, pinnable: bool, picker: bool) -> Caps {
-        Caps { launchable: l, elevatable: false, pinned, pinnable, picker, closable: true, recents: 0 }
+        Caps { launchable: l, elevatable: false, pinned, pinnable, picker, closable: true, endable: false, recents: 0 }
     }
 
     #[test]
@@ -1081,7 +1149,7 @@ mod tests {
     }
 
     #[test]
-    fn close_actions_do_not_replace_an_elevated_target_with_another_window() {
+    fn close_actions_do_not_replace_an_ineligible_target_with_another_window() {
         assert_eq!(close_actions(&[7, 8], &[7], Some(8)), (None, vec![]));
     }
 
@@ -1096,7 +1164,7 @@ mod tests {
     }
 
     #[test]
-    fn close_actions_do_not_skip_an_elevated_first_window_when_last_is_stale() {
+    fn close_actions_do_not_skip_an_ineligible_first_window_when_last_is_stale() {
         assert_eq!(close_actions(&[7, 8], &[8], Some(99)), (None, vec![]));
     }
 
@@ -1153,12 +1221,29 @@ mod tests {
     }
 
     #[test]
+    fn end_task_goes_before_close_and_only_with_windows_outside_the_picker() {
+        let on = |picker| Caps { endable: true, ..caps(true, false, false, picker) };
+        assert_eq!(acts(&[1, 2], on(false)), [Act::Focus(1), Act::Focus(2), Act::Open, Act::EndTask, Act::Close, Act::CloseAll]);
+        assert_eq!(acts(&[], on(false)), [Act::Open]);
+        assert_eq!(acts(&[1], on(true)), [Act::Focus(1)]);
+    }
+
+    #[test]
+    fn session_and_stack_processes_cannot_be_ended() {
+        for exe in ["", r"C:\Windows\explorer.exe", r"C:\Windows\System32\ApplicationFrameHost.exe", "komorebi.exe", r"D:\x\winarchy-shell.exe", "winarchy-uwphost.exe", "AutoHotkey64.exe"] {
+            assert!(!endable(exe), "{exe}");
+        }
+        assert!(endable(r"C:\Windows\System32\charmap.exe"));
+        assert!(endable("winarchy-files.exe"));
+    }
+
+    #[test]
     fn the_picker_lists_only_the_windows() {
         assert_eq!(acts(&[7, 8], caps(true, true, true, true)), [Act::Focus(7), Act::Focus(8)]);
     }
 
     #[test]
-    fn elevated_windows_cannot_be_closed_and_app_actions_stay_in_the_app_menu() {
+    fn an_app_without_closeable_windows_keeps_only_its_app_actions() {
         let c = Caps { closable: false, ..caps(true, false, false, false) };
         assert_eq!(acts(&[1, 2], c), [Act::Focus(1), Act::Focus(2), Act::Open]);
     }

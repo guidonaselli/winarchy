@@ -911,39 +911,6 @@ fn request_start() {
     let _ = std::fs::OpenOptions::new().write(true).create_new(true).open(path);
 }
 
-pub(crate) unsafe fn is_elevated(h: HWND) -> bool {
-    use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
-    let mut pid = 0u32;
-    GetWindowThreadProcessId(h, Some(&mut pid));
-    // Sin proceso que abrir no hay nada que bloquear; un token que no se abre con el proceso abierto es el caso típico de uno elevado.
-    let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
-    let mut tok = HANDLE::default();
-    let mut elevated = true;
-    if OpenProcessToken(p, TOKEN_QUERY, &mut tok).is_ok() {
-        let (mut e, mut n) = (TOKEN_ELEVATION::default(), 0u32);
-        if GetTokenInformation(tok, TokenElevation, Some(&mut e as *mut _ as *mut _), std::mem::size_of::<TOKEN_ELEVATION>() as u32, &mut n).is_ok() {
-            elevated = e.TokenIsElevated != 0;
-        }
-        let _ = CloseHandle(tok);
-    }
-    let _ = CloseHandle(p);
-    elevated && !self_elevated()
-}
-
-fn self_elevated() -> bool {
-    use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
-    unsafe {
-        let mut tok = HANDLE::default();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok).is_err() {
-            return false;
-        }
-        let (mut e, mut n) = (TOKEN_ELEVATION::default(), 0u32);
-        let ok = GetTokenInformation(tok, TokenElevation, Some(&mut e as *mut _ as *mut _), std::mem::size_of::<TOKEN_ELEVATION>() as u32, &mut n).is_ok() && e.TokenIsElevated != 0;
-        let _ = CloseHandle(tok);
-        ok
-    }
-}
-
 unsafe fn start_anim(h: HWND) {
     with(|d| {
         d.anim_at = std::time::Instant::now();
@@ -2600,6 +2567,7 @@ unsafe fn overflow_ctx(first_hidden: usize) -> Option<crate::dock_menu::Ctx> {
             pinnable: false,
             launch: None,
             closable: false,
+            endable: false,
             recents: Vec::new(),
         }, groups))
     })?;
@@ -2613,6 +2581,25 @@ unsafe fn overflow_ctx(first_hidden: usize) -> Option<crate::dock_menu::Ctx> {
         (id, if count > 1 { format!("{title} · {count}") } else { title }, witness)
     }).collect();
     Some(ctx)
+}
+
+// Finalizar un proceso se lleva todas sus ventanas: las apps web instaladas comparten el del navegador.
+// shortcut: solo cuenta las ventanas que el dock ya lista; enumerarlas todas si una sin título o de otro escritorio se pierde así.
+pub(crate) fn group_endable(wins: &[isize]) -> bool {
+    let others: Vec<isize> = DOCKS.with(|v| v.borrow().iter().flat_map(|d| d.items.iter().filter(|i| !i.wins.iter().any(|w| wins.contains(w))).flat_map(|i| i.wins.iter().copied())).collect());
+    // una ventana cerrada con el menú abierto no impide finalizar las demás
+    let wins: Vec<isize> = wins.iter().copied().filter(|w| unsafe { IsWindow(HWND(*w as *mut _)) }.as_bool()).collect();
+    let pid = |w: &isize| unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(HWND(*w as *mut _), Some(&mut pid));
+        pid
+    };
+    wins.iter().all(|w| crate::dock_menu::endable(&unsafe { exe_of(HWND(*w as *mut _)) }))
+        && exclusive_pids(&wins.iter().map(pid).collect::<Vec<_>>(), &others.iter().map(pid).collect::<Vec<_>>())
+}
+
+fn exclusive_pids(group: &[u32], others: &[u32]) -> bool {
+    !group.is_empty() && group.iter().all(|pid| *pid != 0 && !others.contains(pid))
 }
 
 unsafe fn window_titles(wins: &[isize]) -> Vec<String> {
@@ -2657,11 +2644,15 @@ unsafe fn menu_ctx_at(idx: usize, picker: bool, anchor: Option<PopupAnchor>) -> 
             pinnable: pin_for(it, |p| p.exists()).is_some(),
             launch: launch_of(&d.pins, it),
             closable: true,
+            endable: false,
             recents: Vec::new(),
         }, it.aumid.clone()))
     })?;
-    ctx.closeable_wins = ctx.wins.iter().copied().filter(|w| IsWindow(HWND(*w as *mut _)).as_bool() && !is_elevated(HWND(*w as *mut _))).collect();
+    // una ventana recién cerrada no puede quitar Cerrar y dejar «Finalizar tarea» en su lugar
+    ctx.wins.retain(|w| IsWindow(HWND(*w as *mut _)).as_bool());
+    ctx.closeable_wins = ctx.wins.clone();
     ctx.closable = !ctx.closeable_wins.is_empty();
+    ctx.endable = group_endable(&ctx.wins);
     ctx.active = Some(GetForegroundWindow().0 as isize);
     ctx.titles = window_titles(&ctx.wins);
     if !picker {
@@ -3200,6 +3191,15 @@ mod pointer_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_process_shared_with_another_cell_cannot_be_ended() {
+        use super::exclusive_pids;
+        assert!(exclusive_pids(&[10, 10, 11], &[12]));
+        assert!(!exclusive_pids(&[10, 11], &[11]));
+        assert!(!exclusive_pids(&[0], &[]));
+        assert!(!exclusive_pids(&[], &[12]));
+    }
+
     #[test]
     fn ctrl_shift_click_counts_keys_from_either_source() {
         use super::elevate_chord;

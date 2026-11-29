@@ -75,13 +75,13 @@ fn accessible_group_without_a_stable_identity_is_omitted() {
 
 #[test]
 fn accessible_commands_have_distinct_keys_without_window_close_children() {
-    let keys: Vec<Vec<String>> = [Act::Open, Act::Pin, Act::Unpin, Act::Close, Act::CloseAll]
+    let keys: Vec<Vec<String>> = [Act::Open, Act::Pin, Act::Unpin, Act::Close, Act::CloseAll, Act::EndTask]
         .into_iter()
         .map(|action| a11y_row_keys(action, Some((21, 100)), None, true))
         .collect();
     assert_eq!(keys, vec![
         vec!["action:open"], vec!["action:pin"], vec!["action:unpin"],
-        vec!["action:close"], vec!["action:close_all"],
+        vec!["action:close"], vec!["action:close_all"], vec!["action:end_task"],
     ]);
 }
 
