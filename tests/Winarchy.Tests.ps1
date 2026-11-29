@@ -3206,6 +3206,43 @@ Describe 'Runtime configuration environment' {
     }
 }
 
+Describe 'Flow restart focus' {
+    BeforeAll {
+        Add-Type -TypeDefinition @'
+public static class WinarchyFakeFg {
+    public static int Current, Restored, Checks;
+    public static void Reset() { Current = 42; Restored = 0; Checks = 0; }
+    public static System.IntPtr GetForegroundWindow() { return (System.IntPtr)Current; }
+    public static bool SetForegroundWindow(System.IntPtr h) { Restored = (int)h; return true; }
+    // en el primer sondeo el usuario cambia de ventana; recién después toma el foco el proceso nuevo
+    public static int HiddenForegroundProcessId() { if (++Checks == 1) { Current = 43; return 0; } if (Checks == 2) return 0; Current = 99; return 7; }
+}
+'@
+    }
+
+    It 'gives the focus back to the last window in front when the hidden window is <Owner>' -ForEach @(
+        @{ Owner = 'Flow.Launcher'; Expected = 43 }
+        @{ Owner = 'notepad'; Expected = 0 }
+    ) {
+        InModuleScope Winarchy -Parameters @{ Owner = $Owner; Expected = $Expected } {
+            param($Owner, $Expected)
+            [WinarchyFakeFg]::Reset()
+            Mock Get-WinarchyForegroundApi { [WinarchyFakeFg] }
+            Mock Test-Path { $true }
+            Mock Start-Process {}
+            Mock Wait-Process {}
+            Mock Write-WinarchyLog {}
+            Mock Get-Process { [pscustomobject]@{ ProcessName = $Owner } }
+
+            Start-WinarchyFlow -TimeoutMs 400
+
+            Should -Invoke Start-Process -Times 1 -Exactly
+            [WinarchyFakeFg]::Restored | Should -Be $Expected
+            Should -Invoke Write-WinarchyLog -Times ([int]($Expected -eq 0)) -Exactly
+        }
+    }
+}
+
 Describe 'Config environment diagnostics' {
     It 'reports only the current process as stale when user registration is correct' {
         InModuleScope Winarchy {
@@ -4673,6 +4710,7 @@ Describe 'Monitor health' {
                 Mock Start-WinarchyWindowSlots { }
                 Mock Get-WinarchyAhkExe { $null }
                 Mock Invoke-WinarchyKomorebiStaticReload { }
+                Mock Start-WinarchyFlow { }
             }
         }
 
@@ -4689,6 +4727,7 @@ Describe 'Monitor health' {
                 Mock Repair-WinarchyKomorebiMonitors { $false }
                 Invoke-WinarchyReload
                 Should -Invoke Invoke-WinarchyKomorebiStaticReload -Times 1 -ParameterFilter { $ConfigPath -eq (Join-Path $TestDrive 'config\komorebi\komorebi.json') }
+                Should -Invoke Start-WinarchyFlow -Times 1 -Exactly
             }
         }
 
@@ -5323,6 +5362,7 @@ Describe 'Stop-WinarchyShell' {
                 if (-not (Get-Command komorebic -ErrorAction SilentlyContinue)) { function komorebic { } }
                 Mock komorebic { }
                 Mock Invoke-WinarchyKomorebiStaticReload { }
+                Mock Start-WinarchyFlow { }
                 Mock komorebic { throw 'monitor information unavailable' } -ParameterFilter { $args[0] -eq 'monitor-information' }
                 $script:ShellQuitWaitMs = 0
                 $inhibitPath = Join-Path $state "shell-relaunch-inhibit-$sessionId"
@@ -5375,6 +5415,7 @@ Describe 'Stop-WinarchyShell' {
                 if (-not (Get-Command komorebic -ErrorAction SilentlyContinue)) { function komorebic { } }
                 Mock komorebic { }
                 Mock Invoke-WinarchyKomorebiStaticReload { }
+                Mock Start-WinarchyFlow { }
                 Mock komorebic { throw 'monitor information unavailable' } -ParameterFilter { $args[0] -eq 'monitor-information' }
 
                 { Invoke-WinarchyReload } | Should -Throw '*shell could not reload*'

@@ -896,8 +896,7 @@ function Invoke-WinarchyReload {
     }
     if (Test-WinarchyProcess 'Flow.Launcher') {
         Stop-Process -Name 'Flow.Launcher' -Force -ErrorAction SilentlyContinue
-        $flow = "$env:LOCALAPPDATA\FlowLauncher\Flow.Launcher.exe"
-        if (Test-Path $flow) { Start-Process $flow }
+        Start-WinarchyFlow
     }
 }
 
