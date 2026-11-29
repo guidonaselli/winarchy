@@ -226,6 +226,8 @@ window has focus: Task Manager, regedit, an admin terminal, and any app that run
 the native Windows snipping tool and the other SUPER hotkeys do nothing. They work again
 as soon as a non-elevated window is focused. AHK is not elevated on purpose: everything
 it launches would inherit admin rights.
+The dock's right-click menu does reach them: Close window and Close all windows behave like
+the window's own close button, and End task kills the process at once, losing unsaved work.
 
 ## Differences vs Omarchy
 - The layout follows Omarchy 4.5, except the launcher pair: Omarchy's `SUPER+Space` menu

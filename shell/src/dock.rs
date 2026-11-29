@@ -911,39 +911,6 @@ fn request_start() {
     let _ = std::fs::OpenOptions::new().write(true).create_new(true).open(path);
 }
 
-pub(crate) unsafe fn is_elevated(h: HWND) -> bool {
-    use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
-    let mut pid = 0u32;
-    GetWindowThreadProcessId(h, Some(&mut pid));
-    // Sin proceso que abrir no hay nada que bloquear; un token que no se abre con el proceso abierto es el caso típico de uno elevado.
-    let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
-    let mut tok = HANDLE::default();
-    let mut elevated = true;
-    if OpenProcessToken(p, TOKEN_QUERY, &mut tok).is_ok() {
-        let (mut e, mut n) = (TOKEN_ELEVATION::default(), 0u32);
-        if GetTokenInformation(tok, TokenElevation, Some(&mut e as *mut _ as *mut _), std::mem::size_of::<TOKEN_ELEVATION>() as u32, &mut n).is_ok() {
-            elevated = e.TokenIsElevated != 0;
-        }
-        let _ = CloseHandle(tok);
-    }
-    let _ = CloseHandle(p);
-    elevated && !self_elevated()
-}
-
-fn self_elevated() -> bool {
-    use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
-    unsafe {
-        let mut tok = HANDLE::default();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok).is_err() {
-            return false;
-        }
-        let (mut e, mut n) = (TOKEN_ELEVATION::default(), 0u32);
-        let ok = GetTokenInformation(tok, TokenElevation, Some(&mut e as *mut _ as *mut _), std::mem::size_of::<TOKEN_ELEVATION>() as u32, &mut n).is_ok() && e.TokenIsElevated != 0;
-        let _ = CloseHandle(tok);
-        ok
-    }
-}
-
 unsafe fn start_anim(h: HWND) {
     with(|d| {
         d.anim_at = std::time::Instant::now();
@@ -2594,6 +2561,7 @@ unsafe fn overflow_ctx(first_hidden: usize) -> Option<crate::dock_menu::Ctx> {
             pinnable: false,
             launch: None,
             closable: false,
+            endable: false,
             recents: Vec::new(),
         }, groups))
     })?;
@@ -2651,11 +2619,13 @@ unsafe fn menu_ctx_at(idx: usize, picker: bool, anchor: Option<PopupAnchor>) -> 
             pinnable: pin_for(it, |p| p.exists()).is_some(),
             launch: launch_of(&d.pins, it),
             closable: true,
+            endable: false,
             recents: Vec::new(),
         }, it.aumid.clone()))
     })?;
-    ctx.closeable_wins = ctx.wins.iter().copied().filter(|w| IsWindow(HWND(*w as *mut _)).as_bool() && !is_elevated(HWND(*w as *mut _))).collect();
+    ctx.closeable_wins = ctx.wins.iter().copied().filter(|w| IsWindow(HWND(*w as *mut _)).as_bool()).collect();
     ctx.closable = !ctx.closeable_wins.is_empty();
+    ctx.endable = !ctx.wins.is_empty() && ctx.wins.iter().all(|w| crate::dock_menu::endable(&exe_of(HWND(*w as *mut _))));
     ctx.active = Some(GetForegroundWindow().0 as isize);
     ctx.titles = window_titles(&ctx.wins);
     if !picker {

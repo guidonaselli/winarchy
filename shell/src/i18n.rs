@@ -53,6 +53,8 @@ messages! {
     MenuUnpin => ("Unpin from dock", "Desanclar del dock"),
     MenuClose => ("Close window", "Cerrar ventana"),
     MenuCloseAll => ("Close all windows", "Cerrar todas las ventanas"),
+    MenuEndTask => ("End task", "Finalizar tarea"),
+    EndTaskFailed => ("Windows could not end the task", "Windows no pudo finalizar la tarea"),
     StartMenu => ("Start · right-click: Winarchy menu", "Inicio · clic derecho: menú de Winarchy"),
     Start => ("Start", "Inicio"),
     StartSearch => ("Type to search apps", "Escribí para buscar apps"),
