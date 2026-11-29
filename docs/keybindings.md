@@ -147,7 +147,8 @@ control panels. `SUPER+Ctrl+W` is the wallpaper picker, so Network is on `N`.
 In a session without Explorer `ms-settings:` links do not open: Sound, Network and Power open their classic
 Control Panel applets, and Bluetooth and Display show a "needs Explorer" notice. The Winarchy menu has a
 **Windows tools** submenu (Device, Disk and Task managers, network, power, Event viewer, admin terminal,
-Magnifier, on-screen keyboard).
+Magnifier, on-screen keyboard). In its menus, `Home` and `End` jump to the first and last entry while the
+search box is empty.
 
 ## Themes
 | Keybinding | Action |

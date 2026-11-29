@@ -2914,6 +2914,9 @@ NumpadEnter::PalEnter()
 Esc::PalEscape()
 #HotIf PalActive() && Pal.edit.Value = ''
 Backspace::PalBack()
+; con la caja vacía el control borraría el texto guía
+Home::PalMove(-Pal.list.Length)
+End::PalMove(Pal.list.Length)
 #HotIf
 
 WorkAreaUnderMouse(&wl, &wt, &wr, &wb) {
