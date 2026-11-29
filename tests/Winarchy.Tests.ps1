@@ -3207,31 +3207,38 @@ Describe 'Runtime configuration environment' {
 }
 
 Describe 'Flow restart focus' {
-    It 'gives the focus back only when the hidden Flow window takes it (<Owner>)' -ForEach @(
-        @{ Owner = 'Flow.Launcher'; Restored = 1 }
-        @{ Owner = 'notepad'; Restored = 0 }
-    ) {
-        InModuleScope Winarchy -Parameters @{ Owner = $Owner; Restored = $Restored } {
-            param($Owner, $Restored)
-            $script:fakeFg = [pscustomobject]@{ Set = [Collections.Generic.List[int]]::new() }
-            Add-Type -TypeDefinition @'
+    BeforeAll {
+        Add-Type -TypeDefinition @'
 public static class WinarchyFakeFg {
-    public static int Restores;
-    public static System.IntPtr GetForegroundWindow() { return (System.IntPtr)42; }
-    public static bool SetForegroundWindow(System.IntPtr h) { if (h == (System.IntPtr)42) Restores++; return true; }
-    public static int HiddenForegroundProcessId() { return 7; }
+    public static int Current, Restored, Checks;
+    public static void Reset() { Current = 42; Restored = 0; Checks = 0; }
+    public static System.IntPtr GetForegroundWindow() { return (System.IntPtr)Current; }
+    public static bool SetForegroundWindow(System.IntPtr h) { Restored = (int)h; return true; }
+    // en el primer sondeo el usuario cambia de ventana; recién después toma el foco el proceso nuevo
+    public static int HiddenForegroundProcessId() { if (++Checks == 1) { Current = 43; return 0; } if (Checks == 2) return 0; Current = 99; return 7; }
 }
-'@ -ErrorAction SilentlyContinue
-            [WinarchyFakeFg]::Restores = 0
+'@
+    }
+
+    It 'gives the focus back to the last window in front when the hidden window is <Owner>' -ForEach @(
+        @{ Owner = 'Flow.Launcher'; Expected = 43 }
+        @{ Owner = 'notepad'; Expected = 0 }
+    ) {
+        InModuleScope Winarchy -Parameters @{ Owner = $Owner; Expected = $Expected } {
+            param($Owner, $Expected)
+            [WinarchyFakeFg]::Reset()
             Mock Get-WinarchyForegroundApi { [WinarchyFakeFg] }
             Mock Test-Path { $true }
             Mock Start-Process {}
+            Mock Wait-Process {}
+            Mock Write-WinarchyLog {}
             Mock Get-Process { [pscustomobject]@{ ProcessName = $Owner } }
 
-            Start-WinarchyFlow -TimeoutMs 200
+            Start-WinarchyFlow -TimeoutMs 400
 
             Should -Invoke Start-Process -Times 1 -Exactly
-            [WinarchyFakeFg]::Restores | Should -Be $Restored
+            [WinarchyFakeFg]::Restored | Should -Be $Expected
+            Should -Invoke Write-WinarchyLog -Times ([int]($Expected -eq 0)) -Exactly
         }
     }
 }
@@ -4720,6 +4727,7 @@ Describe 'Monitor health' {
                 Mock Repair-WinarchyKomorebiMonitors { $false }
                 Invoke-WinarchyReload
                 Should -Invoke Invoke-WinarchyKomorebiStaticReload -Times 1 -ParameterFilter { $ConfigPath -eq (Join-Path $TestDrive 'config\komorebi\komorebi.json') }
+                Should -Invoke Start-WinarchyFlow -Times 1 -Exactly
             }
         }
 
