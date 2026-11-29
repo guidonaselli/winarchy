@@ -624,7 +624,7 @@ fn open_at(position: usize) -> Option<String> {
 
 fn launch_at(position: usize) {
     if let Some(open) = open_at(position) {
-        let elevate = crate::dock_menu::elevatable(&open) && unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 && GetKeyState(VK_SHIFT.0 as i32) < 0 };
+        let elevate = unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 && GetKeyState(VK_SHIFT.0 as i32) < 0 } && crate::dock_menu::elevatable(&open);
         close();
         if elevate {
             crate::dock_menu::launch_elevated(&open, "");

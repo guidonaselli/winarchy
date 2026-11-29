@@ -2177,7 +2177,7 @@ pub(crate) unsafe fn focus_window(hwnd: HWND) {
     }
 }
 
-enum Replay { Click(String), Menu(String), Overflow }
+enum Replay { Elevate(String), Click(String), Menu(String), Overflow }
 
 // Con Inicio al frente Windows rechaza el foco y el menú: la acción espera a que Inicio deje el frente (lo cierra la
 // activación del dock en WM_MOUSEACTIVATE); sobre un juego tarda más de un segundo, de ahí hasta 10 ticks (~2 s).
@@ -2200,6 +2200,11 @@ unsafe fn replay(act: Replay, tries: u8) {
             if let Some(i) = index(&key) { activate(i, tries > 0); }
             return;
         }
+        Replay::Elevate(key) => {
+            let launch = index(&key).and_then(|i| with(|d| d.items.get(i).and_then(|item| launch_of(&d.pins, item))));
+            launch.iter().for_each(|(path, args)| crate::dock_menu::launch_elevated(path, args));
+            return;
+        }
         Replay::Menu(key) => index(&key).and_then(|i| menu_ctx(i, false)),
         Replay::Overflow => with(|d| (d.layout.overflow > 0).then(|| d.layout.cells.len() - 1)).and_then(|first| overflow_ctx(first)),
     };
@@ -2212,9 +2217,9 @@ unsafe fn replay(act: Replay, tries: u8) {
 unsafe fn click(idx: usize) {
     // como en la taskbar de Windows: Ctrl+Shift+clic abre como administrador
     if GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 && GetAsyncKeyState(VK_SHIFT.0 as i32) < 0 {
-        let launch = with(|d| d.items.get(idx).and_then(|i| launch_of(&d.pins, i)));
-        if let Some((path, args)) = launch.filter(|(path, _)| crate::dock_menu::elevatable(path)) {
-            crate::dock_menu::launch_elevated(&path, &args);
+        let target = with(|d| d.items.get(idx).and_then(|i| launch_of(&d.pins, i).map(|launch| (i.key.clone(), launch))));
+        if let Some((key, _)) = target.filter(|(_, (path, _))| crate::dock_menu::elevatable(path)) {
+            replay(Replay::Elevate(key), 0);
             return;
         }
     }
