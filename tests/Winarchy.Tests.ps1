@@ -6081,8 +6081,14 @@ ExitApp
 
     It 'keeps Home and End from the empty search box, where they erase its cue text' {
         $block = [regex]::Match($script:Ahk, "(?s)#HotIf PalActive\(\) && Pal\.edit\.Value = ''(.*?)#HotIf").Groups[1].Value
-        $block | Should -Match '(?m)^Home::PalMove\(-Pal\.list\.Length\)'
-        $block | Should -Match '(?m)^End::PalMove\(Pal\.list\.Length\)'
+        $block | Should -Match '(?m)^NumpadHome::?
+\+Home::?
+\^Home::?
+Home::PalMove\(-Pal\.list\.Length\)'
+        $block | Should -Match '(?m)^NumpadEnd::?
+\+End::?
+\^End::?
+End::PalMove\(Pal\.list\.Length\)'
     }
 
     It 'maps every literal SUPER menu hint to an existing AHK hotkey' {
