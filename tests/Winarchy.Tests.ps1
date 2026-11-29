@@ -5833,6 +5833,7 @@ plain := Gui(, 'plain')
 plain.Show('x300 y0 w200 h100')
 Use(plain)
 out := 'idle=' Places()
+out .= ' history=' (AltTabHistory()[2] = app.Hwnd)
 Use(form)
 dialog := Gui('+Owner' form.Hwnd, 'dialog')
 dialog.Show('x0 y0 w100 h50')
@@ -5842,6 +5843,10 @@ out .= ' dialog=' Places()
 WinMinimize(app.Hwnd)
 Use(plain)
 out .= ' minimized=' Places()
+sheet := Gui('+Owner' plain.Hwnd, 'sheet')
+sheet.Show('x300 y0 w100 h50')
+Use(sheet)
+out .= ' plain=' (AltTabEntry(plain.Hwnd, Map()) = plain.Hwnd)
 FileAppend(out, '$out')
 ExitApp
 Use(window) {
@@ -5868,7 +5873,7 @@ $functions
 "@
         $process = Start-Process $exe -ArgumentList '/ErrorStdOut', "`"$script`"" -PassThru
         if (-not $process.WaitForExit(30000)) { $process.Kill(); throw 'AutoHotkey did not finish' }
-        Get-Content $out -Raw | Should -Be 'idle=2:form:1 dialog=2:dialog:1 minimized=2:app:1'
+        Get-Content $out -Raw | Should -Be 'idle=2:form:1 history=1 dialog=2:dialog:1 minimized=2:app:1 plain=1'
     }
 }
 

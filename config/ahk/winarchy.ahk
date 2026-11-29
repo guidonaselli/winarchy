@@ -2025,7 +2025,8 @@ WindowTarget() {
         candidates.Push(AltTabEntry(root, Map()))
     for hwnd in candidates {
         try {
-            if hwnd && DllCall('user32\IsWindowVisible', 'ptr', hwnd) && AltTabCandidate(hwnd) && WinGetMinMax(hwnd) != -1
+            WinGetPos(, , &w, &h, hwnd)   ; sin área: la raíz vacía de una app con sus formularios en otro workspace
+            if w && h && DllCall('user32\IsWindowVisible', 'ptr', hwnd) && AltTabCandidate(hwnd) && WinGetMinMax(hwnd) != -1
                 && (info := WindowInfo(hwnd))
                 return info
         }
