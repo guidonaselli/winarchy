@@ -830,10 +830,13 @@ fn end_task(owners: Vec<(isize, u32)>) {
             if pid == 0 || ended.contains(&pid) {
                 continue;
             }
-            if pid != owner || !endable(&crate::dock::exe_of(h)) {
+            let exe = crate::dock::exe_of(h);
+            if pid != owner || !endable(&exe) {
                 log(&format!("dock: end task skipped for pid {pid}: the window changed owner or the process is protected"));
                 failed = true;
             } else if EndTask(h, false.into(), true.into()).as_bool() {
+                // queda quién cerró el proceso cuando una app «desaparece»; solo el nombre, sin la ruta
+                log(&format!("dock: ended task for pid {pid}: {}", exe.rsplit(['\\', '/']).next().unwrap_or("")));
                 ended.push(pid);
             } else {
                 log(&format!("dock: end task failed for pid {pid}: {}", std::io::Error::last_os_error()));

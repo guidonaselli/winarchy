@@ -4202,27 +4202,31 @@ fn install() -> Result<PathBuf, String> {
     Ok(folder)
 }
 
-// Sin consola, un panic no deja rastro: va a %LOCALAPPDATA%\winarchy\files.log.
-fn log_panics() {
-    let Some(base) = std::env::var_os("LOCALAPPDATA") else { return };
-    let path = PathBuf::from(base).join("winarchy").join("files.log");
-    std::panic::set_hook(Box::new(move |info| {
-        use std::io::Write;
-        if let Some(folder) = path.parent() {
-            let _ = std::fs::create_dir_all(folder);
-        }
-        if std::fs::metadata(&path).is_ok_and(|m| m.len() > 512 * 1024) {
-            let _ = std::fs::rename(&path, path.with_extension("log.1"));
-        }
-        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-            let _ = writeln!(file, "t={t} panic: {info}");
-        }
-    }));
+// Sin consola, un panic o un cierre no dejan rastro: van a %LOCALAPPDATA%\winarchy\files.log, sin rutas ni nombres del usuario.
+const LOG_CAP: u64 = 512 * 1024;
+
+fn log(text: &str) {
+    if let Some(base) = std::env::var_os("LOCALAPPDATA") {
+        append_log(&PathBuf::from(base).join("winarchy").join("files.log"), text);
+    }
+}
+
+fn append_log(path: &std::path::Path, text: &str) {
+    use std::io::Write;
+    if let Some(folder) = path.parent() {
+        let _ = std::fs::create_dir_all(folder);
+    }
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > LOG_CAP) {
+        let _ = std::fs::rename(path, path.with_extension("log.1"));
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let _ = writeln!(file, "t={t} pid={} {text}", std::process::id());
+    }
 }
 
 fn main() {
-    log_panics();
+    std::panic::set_hook(Box::new(|info| log(&format!("panic: {info}"))));
     if let Some(code) = handler_command() {
         std::process::exit(code);
     }
@@ -4234,7 +4238,34 @@ fn main() {
         .unwrap_or_else(|| PathBuf::from("C:\\"));
     shell::apply_window_icon(Theme::load().ok().flatten().and_then(|theme| theme.icon_colors()), true);
     shell::stay_above_tiling_border();
-    App::run_component::<Explorer>(path).unwrap();
+    // un inicio sin su cierre en el log es un proceso que mataron o que Windows abortó
+    log(concat!("start ", env!("CARGO_PKG_VERSION")));
+    let outcome = App::run_component::<Explorer>(path);
+    log(&match &outcome {
+        Ok(_) => "exit: window closed".to_owned(),
+        Err(error) => format!("exit: {error:?}"),
+    });
+    outcome.unwrap();
+}
+
+#[cfg(test)]
+mod log_tests {
+    use super::{append_log, LOG_CAP};
+
+    #[test]
+    fn the_log_keeps_one_previous_file_once_it_passes_the_cap() {
+        let folder = std::env::temp_dir().join(format!("winarchy-files-log-{}", std::process::id()));
+        let path = folder.join("files.log");
+        append_log(&path, "first");
+        assert!(std::fs::read_to_string(&path).unwrap().trim_end().ends_with("first"));
+        std::fs::write(&path, vec![b'x'; LOG_CAP as usize + 1]).unwrap();
+        append_log(&path, "second");
+        assert_eq!(std::fs::metadata(path.with_extension("log.1")).unwrap().len(), LOG_CAP + 1);
+        assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 1);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_file(path.with_extension("log.1")).unwrap();
+        std::fs::remove_dir(&folder).unwrap();
+    }
 }
 
 #[cfg(test)]

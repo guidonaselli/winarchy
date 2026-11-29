@@ -143,7 +143,7 @@ function Show-WinarchyLogs {
     param([int]$Lines = 20)
     $state = Get-WinarchyStateDir
     $paths = @(
-        'winarchy.log', 'shell-boot.log', 'proc-exits.log', 'session-autostart.log' | ForEach-Object { Join-Path $state $_ }
+        'winarchy.log', 'shell-boot.log', 'uwphost.log', 'proc-exits.log', 'session-autostart.log' | ForEach-Object { Join-Path $state $_ }
         Get-ChildItem "$env:LOCALAPPDATA\winarchy\*.log", "$env:LOCALAPPDATA\komorebi\komorebi*.log" -ErrorAction SilentlyContinue | ForEach-Object FullName
     )
     foreach ($path in $paths | Where-Object { Test-Path $_ }) {
