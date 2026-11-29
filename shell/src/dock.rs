@@ -1359,12 +1359,13 @@ fn variant_string(store: &windows::Win32::UI::Shell::PropertiesSystem::IProperty
 }
 
 unsafe fn is_eligible(h: HWND, own_pid: u32, shell: HWND) -> bool {
-    if h == shell || GetWindowTextLengthW(h) == 0 {
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(h, Some(&mut pid));
+    // una ventana propia se descarta antes de leer su texto: pedirlo a otro hilo del proceso bloquea hasta que atienda mensajes
+    if h == shell || pid == own_pid || GetWindowTextLengthW(h) == 0 {
         return false;
     }
     let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
-    let mut pid = 0u32;
-    GetWindowThreadProcessId(h, Some(&mut pid));
     apps::eligible(&WinAttrs {
         visible: IsWindowVisible(h).as_bool(),
         owned: GetWindow(h, GW_OWNER).is_ok_and(|o| !o.0.is_null()),
