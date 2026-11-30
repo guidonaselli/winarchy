@@ -3578,7 +3578,8 @@ mod tests {
             let rect = RECT { left: -32000, top: -32000, right: -30080, bottom: -30920 };
             let theme = crate::theme::Theme::default();
             let mut d = create_dock(&rect, &theme, &std::env::temp_dir().join("winarchy-no-pins.json")).unwrap();
-            let busy = 0x7E57;
+            // una ventana real: la poda de otra prueba borra del mapa de progreso las que no existen
+            let busy = d.hwnd.0 as isize;
             d.items = (0..80).map(|n| item(&format!("exe:{n}"), "a.exe")).collect();
             d.items[0] = Item { active: true, wins: vec![busy], ..d.items[0].clone() };
             d.flashing.insert(1);
@@ -3598,6 +3599,7 @@ mod tests {
                 render();
             });
             DOCKS.with(|v| v.borrow_mut().clear());
+            crate::taskbar::handle(WM_USER + 65, WPARAM(busy as usize), LPARAM(0));
             crate::dock_drop::revoke(hwnd);
             crate::accessibility::destroy(hwnd);
             let _ = DestroyWindow(tip);
