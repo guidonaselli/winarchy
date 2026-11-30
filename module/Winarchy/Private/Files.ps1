@@ -62,6 +62,22 @@ function Restore-WinarchyFilesPrevious {
     if (Test-Path -LiteralPath $swap) { Move-Item -LiteralPath $swap -Destination $prev -Force }
 }
 
+function Update-WinarchyFiles {
+    <# Migración de update --self: solo si Files ya se había instalado desde un release. #>
+    $root = Get-WinarchyRoot
+    $exe = Join-Path $root 'state\bin\winarchy-files.exe'
+    if (-not (Test-Path -LiteralPath $exe)) { return }
+    $pin = (Import-WinarchyToml -Path (Join-Path $root 'versions.lock.toml'))['files']?['sha256']
+    if (-not $pin -or (Get-FileHash $exe -Algorithm SHA256).Hash -eq $pin.ToUpperInvariant()) { return }
+    # con Files abierto la copia falla después de pisar el .prev
+    if (Get-Process -Name 'winarchy-files' -ErrorAction SilentlyContinue) {
+        Write-WinarchyWarn 'Files is open, so it was not updated. Close every Files window and run: winarchy update --self'
+        return
+    }
+    try { Install-WinarchyFilesRelease }
+    catch { Write-WinarchyWarn "Could not update Files ($($_.Exception.Message)). Retry later with: winarchy update --self" }
+}
+
 function Install-WinarchyFilesRelease {
     $url = "https://github.com/$script:WinarchyRepo/releases/download/v$((Get-WinarchyVersion).Version)/winarchy-files.exe"
     $tmp = Join-Path ([IO.Path]::GetTempPath()) "winarchy-files-$([guid]::NewGuid().ToString('N')).exe"

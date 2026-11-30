@@ -142,6 +142,8 @@ if ($WithYasb -and -not (Test-Path (Join-Path (Get-WinarchyStateDir) 'bar'))) {
 }
 Initialize-WinarchyBar
 Update-WinarchyUwphost
+Update-WinarchyAssistant
+Update-WinarchyFiles
 
 # --- 3c. Skill "winarchy" en los agentes de IA detectados (estilo Omarchy) ----------
 Install-WinarchySkill

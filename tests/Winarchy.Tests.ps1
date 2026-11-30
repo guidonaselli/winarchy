@@ -4555,6 +4555,217 @@ Describe 'Invoke-WinarchyAssistant' {
     }
 }
 
+Describe 'Sync-WinarchyAssistantBinary' {
+    BeforeEach {
+        $repo = Join-Path $TestDrive ('sync-' + [guid]::NewGuid())
+        New-Item -ItemType Directory -Path (Join-Path $repo 'state\bin') -Force | Out-Null
+        InModuleScope Winarchy -Parameters @{ Repo = $repo } {
+            param($Repo)
+            $script:repo = $Repo
+            $script:exe = Join-Path $Repo 'state\bin\winarchy-assistant.exe'
+            $script:running = $true
+            $script:calls = [System.Collections.Generic.List[string]]::new()
+            Set-Content (Join-Path $Repo 'versions.lock.toml') "[assistant]`nsha256 = `"$('0' * 64)`""
+            Mock Get-WinarchyRoot { $script:repo }
+            Mock Get-WinarchyStateDir { Join-Path $script:repo 'state' }
+            Mock Test-WinarchyAssistantRunning { $script:running }
+            Mock Stop-WinarchyAssistant { $script:calls.Add('stop') }
+            Mock Start-WinarchyAssistant { $script:calls.Add('start') }
+            Mock Install-WinarchyAssistantRelease { $script:calls.Add('install') }
+        }
+    }
+
+    It 'leaves everything alone when a local build exists' {
+        InModuleScope Winarchy {
+            $local = Join-Path $script:repo 'assistant\target\release'
+            New-Item -ItemType Directory -Path $local -Force | Out-Null
+            Set-Content (Join-Path $local 'winarchy-assistant.exe') 'local build'
+            Sync-WinarchyAssistantBinary
+            $script:calls | Should -HaveCount 0
+        }
+    }
+
+    It 'updates an installed binary even with a local build, because the installed one is launched' {
+        InModuleScope Winarchy {
+            $local = Join-Path $script:repo 'assistant\target\release'
+            New-Item -ItemType Directory -Path $local -Force | Out-Null
+            Set-Content (Join-Path $local 'winarchy-assistant.exe') 'local build'
+            Set-Content $script:exe 'stale'
+            Sync-WinarchyAssistantBinary
+            $script:calls -join ',' | Should -Be 'stop,install,start'
+        }
+    }
+
+    It 'skips an installed binary that matches the pin' {
+        InModuleScope Winarchy {
+            Set-Content $script:exe 'current' -NoNewline
+            $hash = (Get-FileHash $script:exe -Algorithm SHA256).Hash.ToLowerInvariant()
+            Set-Content (Join-Path $script:repo 'versions.lock.toml') "[assistant]`nsha256 = `"$hash`""
+            Sync-WinarchyAssistantBinary
+            $script:calls | Should -HaveCount 0
+        }
+    }
+
+    It 'keeps an installed binary when nothing is pinned' {
+        InModuleScope Winarchy {
+            Set-Content $script:exe 'whatever'
+            Set-Content (Join-Path $script:repo 'versions.lock.toml') "[core]`nkomorebi = `"1`""
+            Sync-WinarchyAssistantBinary
+            $script:calls | Should -HaveCount 0
+        }
+    }
+
+    It 'installs a missing binary without stopping or starting a stopped assistant' {
+        InModuleScope Winarchy {
+            $script:running = $false
+            Sync-WinarchyAssistantBinary
+            $script:calls -join ',' | Should -Be 'install'
+        }
+    }
+
+    It 'replaces a stale binary without starting a stopped assistant' {
+        InModuleScope Winarchy {
+            $script:running = $false
+            Set-Content $script:exe 'stale'
+            Sync-WinarchyAssistantBinary
+            $script:calls -join ',' | Should -Be 'install'
+        }
+    }
+
+    It 'stops a running assistant before replacing a stale binary and starts it afterwards' {
+        InModuleScope Winarchy {
+            Set-Content $script:exe 'stale'
+            Sync-WinarchyAssistantBinary
+            $script:calls -join ',' | Should -Be 'stop,install,start'
+        }
+    }
+
+    It 'starts the stopped assistant again when the download fails' {
+        InModuleScope Winarchy {
+            Set-Content $script:exe 'stale'
+            Mock Install-WinarchyAssistantRelease { $script:calls.Add('install'); throw [System.Net.Http.HttpRequestException]::new('offline') }
+            { Sync-WinarchyAssistantBinary } | Should -Throw -ExceptionType ([System.Net.Http.HttpRequestException])
+            $script:calls -join ',' | Should -Be 'stop,install,start'
+        }
+    }
+}
+
+Describe 'Update-WinarchyAssistant' {
+    BeforeEach {
+        $repo = Join-Path $TestDrive ('update-assistant-' + [guid]::NewGuid())
+        New-Item -ItemType Directory -Path (Join-Path $repo 'state') -Force | Out-Null
+        InModuleScope Winarchy -Parameters @{ Repo = $repo } {
+            param($Repo)
+            $script:repo = $Repo
+            Set-Content (Join-Path $Repo 'versions.lock.toml') "[assistant]`nsha256 = `"$('0' * 64)`""
+            Mock Get-WinarchyRoot { $script:repo }
+            Mock Get-WinarchyStateDir { Join-Path $script:repo 'state' }
+            Mock Test-WinarchyAssistantRunning { $false }
+            Mock Stop-WinarchyAssistant { }
+            Mock Start-WinarchyAssistant { }
+            Mock Install-WinarchyAssistantRelease { }
+            Mock Write-WinarchyWarn { }
+        }
+    }
+
+    It 'installs only once the assistant is enabled' {
+        InModuleScope Winarchy {
+            Update-WinarchyAssistant
+            Should -Invoke Install-WinarchyAssistantRelease -Times 0 -Exactly
+            Set-Content (Join-Path $script:repo 'state\assistant.enabled') '1'
+            Update-WinarchyAssistant
+            Should -Invoke Install-WinarchyAssistantRelease -Times 1 -Exactly
+            Should -Invoke Write-WinarchyWarn -Times 0 -Exactly
+        }
+    }
+
+    It 'only warns when the sync fails' {
+        InModuleScope Winarchy {
+            Set-Content (Join-Path $script:repo 'state\assistant.enabled') '1'
+            Mock Install-WinarchyAssistantRelease { throw 'offline' }
+            { Update-WinarchyAssistant } | Should -Not -Throw
+            Should -Invoke Install-WinarchyAssistantRelease -Times 1 -Exactly
+            Should -Invoke Write-WinarchyWarn -Times 1 -Exactly
+        }
+    }
+}
+
+Describe 'Update-WinarchyFiles' {
+    BeforeEach {
+        $repo = Join-Path $TestDrive ('update-files-' + [guid]::NewGuid())
+        New-Item -ItemType Directory -Path (Join-Path $repo 'state\bin') -Force | Out-Null
+        InModuleScope Winarchy -Parameters @{ Repo = $repo } {
+            param($Repo)
+            $script:repo = $Repo
+            $script:exe = Join-Path $Repo 'state\bin\winarchy-files.exe'
+            Set-Content (Join-Path $Repo 'versions.lock.toml') "[files]`nsha256 = `"$('0' * 64)`""
+            Mock Get-WinarchyRoot { $script:repo }
+            Mock Get-WinarchyStateDir { Join-Path $script:repo 'state' }
+            Mock Test-WinarchyAssistantRunning { $false }
+            Mock Stop-WinarchyAssistant { }
+            Mock Start-WinarchyAssistant { }
+            Mock Install-WinarchyFilesRelease { }
+            Mock Write-WinarchyWarn { }
+            Mock Get-Process { }
+        }
+    }
+
+    It 'only warns while Files is open, keeping the rollback binary' {
+        InModuleScope Winarchy {
+            Set-Content $script:exe 'stale'
+            Mock Get-Process { [pscustomobject]@{ ProcessName = 'winarchy-files' } }
+            Update-WinarchyFiles
+            Should -Invoke Install-WinarchyFilesRelease -Times 0 -Exactly
+            Should -Invoke Write-WinarchyWarn -Times 1 -Exactly
+        }
+    }
+
+    It 'does not install Files when it was never installed' {
+        InModuleScope Winarchy {
+            Update-WinarchyFiles
+            Should -Invoke Install-WinarchyFilesRelease -Times 0 -Exactly
+        }
+    }
+
+    It 'skips an installed binary that matches the pin' {
+        InModuleScope Winarchy {
+            Set-Content $script:exe 'current' -NoNewline
+            $hash = (Get-FileHash $script:exe -Algorithm SHA256).Hash.ToLowerInvariant()
+            Set-Content (Join-Path $script:repo 'versions.lock.toml') "[files]`nsha256 = `"$hash`""
+            Update-WinarchyFiles
+            Should -Invoke Install-WinarchyFilesRelease -Times 0 -Exactly
+        }
+    }
+
+    It 'keeps an installed binary when nothing is pinned' {
+        InModuleScope Winarchy {
+            Set-Content $script:exe 'whatever'
+            Set-Content (Join-Path $script:repo 'versions.lock.toml') "[core]`nkomorebi = `"1`""
+            Update-WinarchyFiles
+            Should -Invoke Install-WinarchyFilesRelease -Times 0 -Exactly
+        }
+    }
+
+    It 'installs the release over a stale binary' {
+        InModuleScope Winarchy {
+            Set-Content $script:exe 'stale'
+            Update-WinarchyFiles
+            Should -Invoke Install-WinarchyFilesRelease -Times 1 -Exactly
+            Should -Invoke Write-WinarchyWarn -Times 0 -Exactly
+        }
+    }
+
+    It 'only warns when the install fails' {
+        InModuleScope Winarchy {
+            Set-Content $script:exe 'stale'
+            Mock Install-WinarchyFilesRelease { throw 'in use' }
+            { Update-WinarchyFiles } | Should -Not -Throw
+            Should -Invoke Install-WinarchyFilesRelease -Times 1 -Exactly
+            Should -Invoke Write-WinarchyWarn -Times 1 -Exactly
+        }
+    }
+}
+
 Describe 'Monitor health' {
     BeforeAll {
         $script:HealthyJson = '[{"id":2296521,"name":"DISPLAY1","device":"SAC2763","device_id":"SAC2763-5&51cf543&1&UID4355","serial_number_id":"0000000000000","size":{"left":0,"top":0,"right":2560,"bottom":1440}},{"id":131233,"name":"DISPLAY2","device":"MSI3BA4","device_id":"MSI3BA4-5&51cf543&1&UID4353","serial_number_id":"808470350","size":{"left":-1920,"top":0,"right":1920,"bottom":1080}}]'
