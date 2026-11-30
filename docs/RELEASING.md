@@ -37,8 +37,7 @@ estar publicados antes de probar la instalación y antes de mover `release`.
    `.\tests\sandbox\Start-WinarchySandbox.ps1 -Scenario install`, `-Scenario boot` y
    `-Scenario selfupdate`. Cada uno tarda ~15 min y termina en `PASS`; los resultados quedan en
    `%TEMP%\winarchy-sandbox\`.
-7. **Promover**: `gh release edit vX.Y.Z --prerelease=false --latest`.
-8. **Fast-forward de `release`** al tag (es lo que traccionan los usuarios):
+7. **Fast-forward de `release`** al tag (es lo que traccionan los usuarios):
    ```bash
    git checkout release
    git merge --ff-only vX.Y.Z
@@ -47,6 +46,8 @@ estar publicados antes de probar la instalación y antes de mover `release`.
    ```
    Si `release` no se puede fast-forwardear (divergió), es un error de proceso: `release`
    solo debe avanzar linealmente sobre tags estables.
+8. **Promover**: `gh release edit vX.Y.Z --prerelease=false --latest`. Va después de mover `release`: si no, el chequeo de updates anuncia una
+   versión que `update --self` todavía no trae.
 9. **Verificar lo publicado**: `-Scenario published` corre el one-liner real contra GitHub.
 
 `winarchy assistant on`, `winarchy uwphost on` y `winarchy files` bajan su binario del Release
