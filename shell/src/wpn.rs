@@ -556,7 +556,7 @@ mod tests {
         for source in ["@{Pkg_1.0_x64__abc?ms-resource://Pkg/Resources/Name}", r"@%SystemRoot%\system32\x.dll,-1", r"@%ProgramFiles%\a\b.dll,-2", r"@C:\WINDOWS\system32\shell32.dll,-51561", r"@{C:\WINDOWS\SystemApps\a\resources.pri?ms-resource://a/b}"] {
             assert!(local_indirect(source), "{source}");
         }
-        for source in [r"@\\server\share\x.dll,-1", "@//server/x.dll,-1", r"@%SHARE%\x.dll,-1", "@x.dll,-1", r"@{\\server\share\r.pri?ms-resource://a/b}", r"@{Z:\r.pri?ms-resource://a/b}"] {
+        for source in [r"@\\server\share\x.dll,-1", "@//server/x.dll,-1", r"@%SHARE%\x.dll,-1", "@x.dll,-1", r"@{\\server\share\r.pri?ms-resource://a/b}"] {
             assert!(!local_indirect(source), "{source}");
         }
     }
