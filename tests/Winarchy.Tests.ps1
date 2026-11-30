@@ -4555,6 +4555,27 @@ Describe 'Invoke-WinarchyAssistant' {
     }
 }
 
+Describe 'Copy-WinarchyRunningBinary' {
+    It 'replaces a running binary without changing the name of its process, and cleans it up later' {
+        $repo = Join-Path $TestDrive ('copy-' + [guid]::NewGuid())
+        InModuleScope Winarchy -Parameters @{ Repo = $repo } {
+            param($Repo)
+            Mock Get-WinarchyStateDir { Join-Path $Repo 'state' }
+            $source = Join-Path $env:SystemRoot 'System32\PING.EXE'
+            $exe = Copy-WinarchyRunningBinary -Source $source -Name 'wa-copy-probe.exe'
+            $process = Start-Process $exe -ArgumentList '-n', '30', '127.0.0.1' -WindowStyle Hidden -PassThru
+            try {
+                $null = Copy-WinarchyRunningBinary -Source $source -Name 'wa-copy-probe.exe'
+                (Get-Process -Id $process.Id).ProcessName | Should -Be 'wa-copy-probe'
+                Test-Path $exe | Should -BeTrue
+            }
+            finally { $process.Kill(); $process.WaitForExit() }
+            $null = Copy-WinarchyRunningBinary -Source $source -Name 'wa-copy-probe.exe'
+            @(Get-ChildItem (Split-Path $exe -Parent) -Filter '*.old').Count | Should -Be 1
+        }
+    }
+}
+
 Describe 'Sync-WinarchyAssistantBinary' {
     BeforeEach {
         $repo = Join-Path $TestDrive ('sync-' + [guid]::NewGuid())

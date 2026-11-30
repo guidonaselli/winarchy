@@ -464,13 +464,17 @@ function Copy-WinarchyRunningBinary {
     param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][string]$Name)
     $dest = Join-Path (Join-Path (Get-WinarchyStateDir) 'bin') $Name
     New-Item -ItemType Directory -Path (Split-Path $dest -Parent) -Force | Out-Null
-    # un .exe en uso no se puede pisar, pero sí renombrar; un .old en uso sobrevive a esta pasada
-    Remove-Item "$dest.*.old" -Force -ErrorAction SilentlyContinue
+    # un .exe en uso no se puede pisar, pero sí mover; uno en uso sobrevive a esta pasada
+    Remove-Item "$dest.*.old" -Recurse -Force -ErrorAction SilentlyContinue
     # se copia aparte y recién ahí se renombra: un corte a mitad de la copia no deja la sesión sin binario
     $new = "$dest.new"
     Copy-Item -Path $Source -Destination $new -Force -ErrorAction Stop
-    $old = "$dest.$([guid]::NewGuid().ToString('N')).old"
-    if (Test-Path -LiteralPath $dest) { Move-Item -LiteralPath $dest -Destination $old -Force }
+    # carpeta aparte con el mismo nombre: renombrar el archivo cambia el ProcessName del que corre y nadie lo encuentra
+    $old = Join-Path "$dest.$([guid]::NewGuid().ToString('N')).old" $Name
+    if (Test-Path -LiteralPath $dest) {
+        New-Item -ItemType Directory -Path (Split-Path $old -Parent) | Out-Null
+        Move-Item -LiteralPath $dest -Destination $old -Force
+    }
     try { Move-Item -LiteralPath $new -Destination $dest -Force -ErrorAction Stop }
     catch {
         if (Test-Path -LiteralPath $old) { Move-Item -LiteralPath $old -Destination $dest -Force }
