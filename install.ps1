@@ -59,14 +59,18 @@ $coreVersions = Get-WinarchyCoreVersions -Lock $lock
 # -SkipPackages (la migración de `winarchy update --self`) igual tiene que traer los
 # componentes core que falten: si no, un core nuevo nunca llega a quien ya tenía Winarchy
 # y el stack queda apuntando a un exe inexistente.
-$packageIds = if ($SkipPackages) { @($coreVersions.Keys) } else { @($lock['winget'].Keys) }
-if ($SkipPackages) { Write-WinarchyInfo 'Checking that the core components are present...' }
+# los runtimes de Files van aparte del core: sin ellos el exe que baja `winarchy files` no arranca
+$runtimeIds = 'Microsoft.VCRedist.2015+.x64', 'Microsoft.WindowsAppRuntime.2'
+$packageIds = if ($SkipPackages) { @($coreVersions.Keys) + $runtimeIds } else { @($lock['winget'].Keys) }
+if ($SkipPackages) { Write-WinarchyInfo 'Checking that the core components and runtimes are present...' }
 $failedPackages = @()
 $optional = $lock['winget-optional']
 if ($WithYasb) { $packageIds += @($optional.Keys) }
 foreach ($id in $packageIds) {
     if (-not ($lock['winget'][$id] -or ($WithYasb -and $optional[$id]))) { continue }
     $installed = Get-WinarchyInstalledVersion -Id $id
+    # una versión del runtime anterior a la que pide Files cuenta como ausente
+    if ($id -eq 'Microsoft.WindowsAppRuntime.2' -and -not (Get-WinarchyFilesRuntime)) { $installed = $null }
     $outdated = $installed -and -not $SkipPackages -and $coreVersions.ContainsKey($id) -and
         (Test-WinarchyVersionBelow -Installed $installed -Pinned $coreVersions[$id])
     if ($installed -and -not $outdated) {
@@ -85,6 +89,9 @@ foreach ($id in $packageIds) {
         elseif ($LASTEXITCODE -notin 0, -1978335135, -1978335189) {
             Write-WinarchyWarn "winget could not install $id (exit code $LASTEXITCODE)"
             $failedPackages += $id
+        }
+        if ($id -eq 'Microsoft.WindowsAppRuntime.2' -and -not (Get-WinarchyFilesRuntime)) {
+            Write-WinarchyWarn "Winarchy Files needs the Windows App Runtime 2.4 or newer. Run: winget install --id $id"
         }
     }
     if ($coreVersions.ContainsKey($id)) {

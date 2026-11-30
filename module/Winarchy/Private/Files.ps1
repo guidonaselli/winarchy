@@ -24,6 +24,15 @@ function Start-WinarchyFiles {
     $null = [Diagnostics.Process]::Start($start)
 }
 
+function Get-WinarchyFilesRuntime {
+    # un fallo de Appx es terminante aun con SilentlyContinue y cortaría la migración
+    try {
+        Get-AppxPackage -Name 'Microsoft.WindowsAppRuntime.2*' -ErrorAction Stop |
+            Where-Object { "$($_.Architecture)" -eq 'X64' -and [version]$_.Version -ge [version]'2.4' }
+    }
+    catch { Write-WinarchyWarn "Could not query the Windows App Runtime: $($_.Exception.Message)" }
+}
+
 function Install-WinarchyFilesBinary {
     <# Copia un winarchy-files.exe a state\bin solo si su SHA256 coincide con el de versions.lock.toml; deja el anterior como .prev y lo restaura si la copia falla. #>
     param([Parameter(Mandatory)][string]$Source)
