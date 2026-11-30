@@ -18,6 +18,11 @@ mod cluster;
 mod power;
 mod world;
 mod wpn;
+mod center;
+mod center_images;
+mod center_model;
+mod center_paint;
+mod center_view;
 mod extras;
 mod rescue;
 mod i18n;
@@ -169,8 +174,6 @@ struct CalView {
     marks: Vec<bool>,
     agenda: Vec<String>,
     world: String,
-    notifs: Vec<wpn::Toast>,
-    notif_pages: usize,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -191,7 +194,6 @@ fn dock_change(previous: bool, current: bool) -> DockChange {
 }
 
 const AGENDA_LINES: usize = 3;
-const NOTIF_LINES: usize = 3;
 pub(crate) struct Host {
     hwnd: isize,
     pub(crate) session_shell: bool,
@@ -243,13 +245,6 @@ fn drive_letters(mask: u32) -> Option<String> {
     (!letters.is_empty()).then(|| letters.join(" "))
 }
 
-static NOTIF_PAGE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-fn notif_page() -> usize {
-    let pages = wpn::latest().len().div_ceil(NOTIF_LINES).max(1);
-    NOTIF_PAGE.load(std::sync::atomic::Ordering::Relaxed) % pages
-}
-
 fn day_in_month(days: i64, (y, m): (i64, u32)) -> Option<u32> {
     let (dy, dm, dd) = calendar::civil_from_days(days);
     ((dy, dm) == (y, m)).then_some(dd)
@@ -269,6 +264,14 @@ pub(crate) unsafe fn toggle_clock() {
         s.expand_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(EXPAND_SECS));
     });
     tick(with(|s| s.strip));
+}
+
+// En el monitor del cursor; sin docks, en el de la isla.
+fn toggle_center() {
+    if !dock::open_center() {
+        let (mon, scale, theme) = with(|s| (s.pill_mon, s.scale, s.theme.clone()));
+        center::toggle((mon.left, mon.top, mon.right, mon.bottom), theme.position != "bottom", scale, &theme);
+    }
 }
 
 pub(crate) fn session_shell_active() -> bool {
@@ -316,8 +319,6 @@ fn calendar_view(ym: (i64, u32), sel: i64, configured: bool, world: String) -> C
         marks,
         agenda,
         world,
-        notifs: wpn::latest().into_iter().skip(notif_page() * NOTIF_LINES).take(NOTIF_LINES).collect(),
-        notif_pages: wpn::latest().len().div_ceil(NOTIF_LINES),
     }
 }
 
@@ -358,7 +359,7 @@ impl Meter {
 
 impl Panel {
     fn shape(&self) -> PanelShape {
-        PanelShape { media: self.media.is_some(), weather: self.weather.is_some(), meters: self.meters.len(), cal_rows: self.cal.as_ref().map_or(0, |c| c.rows), agenda: if self.cal.is_some() { AGENDA_LINES } else { 0 }, world: self.cal.as_ref().is_some_and(|c| !c.world.is_empty()), notifs: self.cal.as_ref().map_or(0, |c| c.notifs.len()) }
+        PanelShape { media: self.media.is_some(), weather: self.weather.is_some(), meters: self.meters.len(), cal_rows: self.cal.as_ref().map_or(0, |c| c.rows), agenda: if self.cal.is_some() { AGENDA_LINES } else { 0 }, world: self.cal.as_ref().is_some_and(|c| !c.world.is_empty()) }
     }
 }
 
@@ -708,16 +709,6 @@ unsafe fn render_pill(pill: HWND) {
                 draw_text(mem, line, lay.place(*r), fg_c, DT_VCENTER);
             }
             draw_text(mem, &cv.world, lay.place(pr.world), muted_c, DT_VCENTER);
-            if let Some((head, rows)) = pr.notifs.split_first() {
-                let title = if cv.notif_pages > 1 { format!("{}  {}/{} ›", tr(K::RecentNotifications), notif_page() + 1, cv.notif_pages) } else { tr(K::RecentNotifications).to_string() };
-                draw_text(mem, &title, lay.place(*head), muted_c, DT_VCENTER);
-                for (n, r) in cv.notifs.iter().zip(rows) {
-                    let (hh, mm) = wpn::arrival_clock(n.arrival, calendar::utc_offset_min());
-                    let body = if n.text.is_empty() { n.title.clone() } else { format!("{}  {}", n.title, n.text.replace(char::from(10), " ")) };
-                    let body = n.app.as_deref().map_or(body.clone(), |a| format!("{} · {body}", wpn::app_label(a)));
-                    draw_text(mem, &short(&format!("{hh:02}:{mm:02}  {body}"), 44), lay.place(*r), fg_c, DT_VCENTER);
-                }
-            }
         }
         let chip_bg = tint(bg, fg, 0.07);
         for c in &pr.chips {
@@ -968,9 +959,6 @@ fn expand_step() -> bool {
             if let Some((b, ac)) = snap.battery.filter(|(b, ac)| !ac || *b < 20) {
                 notes.push(format!("{} {b}%{}", tr(K::Battery), if ac { "+" } else { "" }));
             }
-            if let Some(n) = snap.notifications.filter(|n| *n > 0) {
-                notes.push(format!("{} {n}", tr(K::Notifications)));
-            }
             if snap.online == Some(false) {
                 notes.push(tr(K::NetOff).into());
             }
@@ -1059,6 +1047,7 @@ unsafe fn tick_inner() {
     let moved = with(|s| (fm.left, fm.top) != (s.pill_mon.left, s.pill_mon.top));
     if let Some((was_dock, has_dock, theme, state_dir)) = &reloaded {
         start::set_theme(theme);
+        center::set_theme(theme);
         tray_flyout::set_theme(theme);
         switcher::set_theme(theme);
         desktop::set_fallback_color(&theme.background);
@@ -1139,7 +1128,9 @@ unsafe extern "system" fn strip_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
             LRESULT(0)
         }
         WM_CMD_NOTIFICATIONS => {
-            wpn::replay_recent();
+            if center::available() {
+                toggle_center();
+            }
             LRESULT(0)
         }
         WM_CMD_START => {
@@ -1423,16 +1414,6 @@ unsafe extern "system" fn pill_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
                     if let Some(d) = day {
                         with(|s| s.cal_sel = calendar::days_from_civil(s.cal_ym.0, s.cal_ym.1, d));
                         tick(with(|s| s.strip));
-                    }
-                }
-                Some(Hit::NotifPage) => {
-                    NOTIF_PAGE.store(notif_page() + 1, std::sync::atomic::Ordering::Relaxed);
-                    tick(with(|s| s.strip));
-                }
-                Some(Hit::Notif(n)) => {
-                    let target = with(|s| s.panel.as_ref().and_then(|p| p.cal.as_ref()).and_then(|c| c.notifs.get(n)).and_then(wpn::open_toast));
-                    if let Some(t) = target {
-                        shell_open(&t);
                     }
                 }
                 Some(Hit::Weather) => {
@@ -1733,7 +1714,8 @@ fn main() {
                 boot_log(&root, "minimized windows stay visible: taskman window not registered");
             }
             desktop::init(&theme.background, &root, com_initialized, uwphost.is_some());
-            wpn::start_relay();
+            wpn::start_relay(&state_dir);
+            center::init(&theme);
             start::init(&root, &theme);
             switcher::init();
             komorebi::spawn_ahk_watch(root.clone());

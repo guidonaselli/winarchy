@@ -644,7 +644,12 @@ pub fn open_tray() {
 
 fn activate(part: Part) {
     let name = match part {
-        Part::Clock if crate::session_shell_active() => return unsafe { crate::toggle_clock() },
+        Part::Clock if crate::center::available() => {
+            if let Some((mon, bottom, scale, theme)) = with(|c| (c.mon, c.bottom, c.scale, c.theme.clone())) {
+                crate::center::toggle(mon, bottom, scale, &theme);
+            }
+            return;
+        }
         Part::Status => "show-quick-settings.flag",
         Part::Clock => "show-notifications.flag",
         Part::Desktop => return toggle_desktop(),

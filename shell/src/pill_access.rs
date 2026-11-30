@@ -2,7 +2,7 @@
 use accesskit::{Action, Node, Role};
 use crate::i18n::{t as tr, K};
 use crate::layout::{Layout, R};
-use crate::{calendar, wpn, Panel};
+use crate::Panel;
 
 pub struct Bar<'a> {
     pub clock: &'a str,
@@ -74,14 +74,6 @@ pub fn nodes(layout: &Layout, bar: &Bar, panel: Option<&Panel>) -> Vec<(String, 
             add(format!("agenda{i}"), Role::Label, line.clone(), *r, false);
         }
         add("world".into(), Role::Label, cv.world.clone(), pr.world, false);
-        if let Some((head, rows)) = pr.notifs.split_first() {
-            add("notifs".into(), Role::Button, tr(K::RecentNotifications).into(), *head, false);
-            for (i, (n, r)) in cv.notifs.iter().zip(rows).enumerate() {
-                let (hh, mm) = wpn::arrival_clock(n.arrival, calendar::utc_offset_min());
-                let app = n.app.as_deref().map(|a| format!("{}: ", wpn::app_label(a))).unwrap_or_default();
-                add(format!("notif{i}"), Role::Button, format!("{hh:02}:{mm:02} {app}{} {}", n.title, n.text), *r, false);
-            }
-        }
     }
     for c in &pr.chips {
         add(format!("chip{}", c.ws), Role::Button, workspace(c.ws), c.r, c.focused);
@@ -121,11 +113,10 @@ mod tests {
     #[test]
     fn activating_a_node_clicks_its_own_control() {
         for flip in [false, true] {
-            let shape = PanelShape { cal_rows: 5, agenda: 3, world: true, notifs: 2, ..Default::default() };
+            let shape = PanelShape { cal_rows: 5, agenda: 3, world: true, ..Default::default() };
             let dots = [(0, true), (1, false)];
             let layout = Layout::new(&Inputs { scale: 1.0, width: 360, height: bar_h(1.0) + panel_height(1.0, shape), flip, clock_w: 40, orb: false, temp_w: 30, dots: &dots, panel: Some(shape) });
-            let toast = wpn::Toast { arrival: 0, title: "t".into(), text: "b".into(), app: None };
-            let cal = crate::CalView { title: "mayo 2026".into(), rows: 5, cells: (0..35).map(|i| (i < 31).then(|| i + 1)).collect(), today: None, sel: Some(2), marks: vec![false; 32], agenda: vec!["a".into(); 3], world: "w".into(), notifs: vec![toast.clone(), toast], notif_pages: 1 };
+            let cal = crate::CalView { title: "mayo 2026".into(), rows: 5, cells: (0..35).map(|i| (i < 31).then(|| i + 1)).collect(), today: None, sel: Some(2), marks: vec![false; 32], agenda: vec!["a".into(); 3], world: "w".into() };
             let panel = Panel { media: None, weather: None, meters: Vec::new(), notes: "n".into(), cal: Some(cal) };
             let bar = Bar { clock: "10:00", temp: "20°", island: "", pinned: false };
             let nodes = nodes(&layout, &bar, Some(&panel));
@@ -137,8 +128,6 @@ mod tests {
             assert_eq!(hit("calprev"), Some(Hit::CalPrev));
             assert_eq!(hit("calnext"), Some(Hit::CalNext));
             assert_eq!(hit("day7"), Some(Hit::CalCell(7)));
-            assert_eq!(hit("notifs"), Some(Hit::NotifPage));
-            assert_eq!(hit("notif1"), Some(Hit::Notif(1)));
             assert_eq!(click_point(&nodes, "title"), None);
             assert!(nodes.iter().any(|(k, n)| k == "title" && n.value() == Some("mayo 2026")));
             assert!(nodes.iter().all(|(k, _)| k != "day31"));

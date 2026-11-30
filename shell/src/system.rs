@@ -200,7 +200,7 @@ pub fn spawn(on_change: impl Fn() + Send + Copy + 'static) {
                     }
                 }
                 // contar cuesta ~23 ms de CPU (COM): solo cuando la base de notificaciones cambió
-                let stamp = Some(crate::wpn::stamp());
+                let stamp = Some((crate::wpn::stamp(), crate::wpn::revision()));
                 if n % EXPIRY_EVERY == 0 || stamp != toasts_stamp {
                     toasts_stamp = stamp;
                     next.notifications = metrics::notification_count();
