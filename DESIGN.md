@@ -64,5 +64,5 @@ Winarchy tiene que sentirse **otra cosa** que Windows de fábrica: una sola supe
 ## Deuda de diseño conocida
 - Menú propio sin filas deshabilitadas ni separadores (el aviso de Wi-Fi sin permiso se ve elegible y no hace nada), sin estado de pulsado y sin estado silenciado en el deslizador.
 - La superficie (DIB) se crea en cada pintado en la isla, el dock y su pista, el cluster, los menús, Inicio, la bandeja y el aviso emergente; la isla crea además sus fuentes, y la pista del dock y el menú de aplicaciones la suya.
-- La clave de una red Wi-Fi nueva se pide con el diálogo de credenciales de Windows.
+- La clave de una red Wi-Fi (nueva, o guardada que ya no conecta) se pide con el diálogo de credenciales de Windows.
 - Brillo sin control en el panel de estado: el clic en el cluster ya no expande la isla, así que solo se alcanza con el mouse sobre la isla.
