@@ -1,6 +1,7 @@
-// Texto con DirectWrite: Direct2D lo dibuja sobre una copia del fondo real de la celda.
+// Texto con DirectWrite: Direct2D lo dibuja sobre transparente, se guarda y se compone sobre el fondo.
 use crate::layout::R;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -14,6 +15,19 @@ pub const REGULAR: i32 = 400;
 pub const BOLD: i32 = 800;
 // por debajo de este tamaño los trazos se ajustan al píxel; por encima se respetan las formas de la fuente
 const SNAP_BELOW_PX: i32 = 14;
+// shortcut: al llenarse se vacía entera; pasar a LRU si un panel abierto no entra
+const CACHE_BYTES: usize = 8 << 20;
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Key {
+    text: String,
+    family: String,
+    font_px: i32,
+    weight: i32,
+    color: (u8, u8, u8),
+    format: u32,
+    size: (i32, i32),
+}
 
 struct Engine {
     write: IDWriteFactory,
@@ -23,6 +37,8 @@ struct Engine {
     smooth: IDWriteRenderingParams,
     plain: IDWriteTypography,
     scratch: Option<Scratch>,
+    drawn: HashMap<Key, Vec<u32>>,
+    held: usize,
 }
 
 impl Engine {
@@ -47,7 +63,7 @@ impl Engine {
         for tag in [DWRITE_FONT_FEATURE_TAG_STANDARD_LIGATURES, DWRITE_FONT_FEATURE_TAG_CONTEXTUAL_ALTERNATES] {
             plain.AddFontFeature(DWRITE_FONT_FEATURE { nameTag: tag, parameter: 0 })?;
         }
-        Ok(Engine { write, target, brush, snapped, smooth, plain, scratch: None })
+        Ok(Engine { write, target, brush, snapped, smooth, plain, scratch: None, drawn: HashMap::new(), held: 0 })
     }
 
     unsafe fn layout(&self, text: &str, family: &str, font_px: i32, weight: i32, size: (i32, i32), format: DRAW_TEXT_FORMAT) -> Result<IDWriteTextLayout> {
@@ -72,37 +88,54 @@ impl Engine {
         Ok(layout)
     }
 
-    unsafe fn draw(&mut self, buf: &mut [u32], (stride, rows): (i32, i32), cell: R, layout: &IDWriteTextLayout, color: (u8, u8, u8), font_px: i32) -> Result<()> {
+    // El alfa premultiplicado no depende del fondo (suavizado en grises): por eso el resultado se puede reusar.
+    unsafe fn raster(&mut self, key: &Key) -> Result<Vec<u32>> {
+        let (w, h) = key.size;
+        let layout = self.layout(&key.text, &key.family, key.font_px, key.weight, key.size, DRAW_TEXT_FORMAT(key.format))?;
         let held = self.scratch.as_ref().map_or((0, 0), |s| s.size);
-        if cell.w > held.0 || cell.h > held.1 {
-            self.scratch = Scratch::new((cell.w.max(held.0), cell.h.max(held.1)));
+        if w > held.0 || h > held.1 {
+            self.scratch = Scratch::new((w.max(held.0), h.max(held.1)));
         }
-        let Some(s) = self.scratch.as_ref() else { return Ok(()) };
+        let s = self.scratch.as_ref().ok_or_else(windows::core::Error::from_win32)?;
         let wide_row = s.size.0 as usize;
-        let pixels = std::slice::from_raw_parts_mut(s.bits, wide_row * cell.h as usize);
+        let pixels = std::slice::from_raw_parts_mut(s.bits, wide_row * h as usize);
+        pixels.fill(0);
+        let channel = |c: u8| f32::from(c) / 255.0;
+        self.brush.SetColor(&D2D1_COLOR_F { r: channel(key.color.0), g: channel(key.color.1), b: channel(key.color.2), a: 1.0 });
+        self.target.BindDC(s.dc, &RECT { left: 0, top: 0, right: w, bottom: h })?;
+        self.target.SetTextRenderingParams(if key.font_px < SNAP_BELOW_PX { &self.snapped } else { &self.smooth });
+        self.target.BeginDraw();
+        let options = D2D1_DRAW_TEXT_OPTIONS(D2D1_DRAW_TEXT_OPTIONS_CLIP.0 | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT.0);
+        self.target.DrawTextLayout(D2D_POINT_2F::default(), &layout, &self.brush, options);
+        self.target.EndDraw(None, None)?;
+        Ok(pixels.chunks(wide_row).flat_map(|row| &row[..w as usize]).copied().collect())
+    }
+
+    unsafe fn draw(&mut self, buf: &mut [u32], (stride, rows): (i32, i32), cell: R, key: Key) -> Result<()> {
         let (left, right) = (cell.x.max(0), (cell.x + cell.w).min(stride));
         let (top, bottom) = (cell.y.max(0), (cell.y + cell.h).min(rows));
         if right <= left || bottom <= top {
             return Ok(());
         }
-        let run = (right - left) as usize;
-        let at = |y: i32| ((y - cell.y) as usize * wide_row + (left - cell.x) as usize, (y * stride + left) as usize);
-        pixels.fill(0);
-        for y in top..bottom {
-            let (from, to) = at(y);
-            pixels[from..from + run].copy_from_slice(&buf[to..to + run]);
+        if !self.drawn.contains_key(&key) {
+            let pixels = self.raster(&key)?;
+            if self.held + pixels.len() * 4 > CACHE_BYTES {
+                self.drawn.clear();
+                self.held = 0;
+            }
+            self.held += pixels.len() * 4;
+            self.drawn.insert(key.clone(), pixels);
         }
-        let channel = |c: u8| f32::from(c) / 255.0;
-        self.brush.SetColor(&D2D1_COLOR_F { r: channel(color.0), g: channel(color.1), b: channel(color.2), a: 1.0 });
-        self.target.BindDC(s.dc, &RECT { left: 0, top: 0, right: cell.w, bottom: cell.h })?;
-        self.target.SetTextRenderingParams(if font_px < SNAP_BELOW_PX { &self.snapped } else { &self.smooth });
-        self.target.BeginDraw();
-        let options = D2D1_DRAW_TEXT_OPTIONS(D2D1_DRAW_TEXT_OPTIONS_CLIP.0 | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT.0);
-        self.target.DrawTextLayout(D2D_POINT_2F::default(), layout, &self.brush, options);
-        self.target.EndDraw(None, None)?;
+        let pixels = &self.drawn[&key];
+        let run = (right - left) as usize;
         for y in top..bottom {
-            let (from, to) = at(y);
-            buf[to..to + run].copy_from_slice(&pixels[from..from + run]);
+            let from = ((y - cell.y) * cell.w + left - cell.x) as usize;
+            let to = (y * stride + left) as usize;
+            for (dst, src) in buf[to..to + run].iter_mut().zip(&pixels[from..from + run]) {
+                if *src != 0 {
+                    crate::dock::blend(dst, *src);
+                }
+            }
         }
         Ok(())
     }
@@ -161,10 +194,8 @@ pub unsafe fn draw(buf: &mut [u32], size: (i32, i32), cell: R, text: &str, famil
     if text.is_empty() || cell.w <= 0 || cell.h <= 0 {
         return;
     }
-    with_engine(|e| {
-        let layout = e.layout(text, family, font_px, weight, (cell.w, cell.h), format)?;
-        e.draw(buf, size, cell, &layout, color, font_px)
-    });
+    let key = Key { text: text.into(), family: family.into(), font_px, weight, color, format: format.0, size: (cell.w, cell.h) };
+    with_engine(|e| e.draw(buf, size, cell, key));
 }
 
 /// Ancho y alto en px que ocupa el texto; sin `DT_WORDBREAK` el ancho disponible no lo corta.
@@ -203,6 +234,19 @@ mod tests {
         let mut buf = vec![0u32; 30 * 20];
         unsafe { draw(&mut buf, (30, 20), R { x: -10, y: -4, w: 100, h: 40 }, "Hola mundo", FAMILY, 16, 400, (255, 255, 255), DT_LEFT | DT_SINGLELINE) };
         assert!(buf.iter().any(|p| *p != 0));
+    }
+
+    #[test]
+    fn a_cached_text_looks_like_a_fresh_one_on_another_background() {
+        let cell = R { x: 0, y: 0, w: 120, h: 30 };
+        let paint = move |ground: u32| {
+            let mut buf = vec![ground; 120 * 30];
+            unsafe { draw(&mut buf, (120, 30), cell, "Hola ✅", FAMILY, 16, 400, (230, 200, 160), DT_LEFT | DT_SINGLELINE) };
+            buf
+        };
+        let fresh = std::thread::spawn(move || paint(0xFFE0_E0E0)).join().unwrap();
+        paint(0xFF20_2020);
+        assert_eq!(paint(0xFFE0_E0E0), fresh);
     }
 
     #[test]
