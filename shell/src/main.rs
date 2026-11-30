@@ -22,6 +22,7 @@ mod center;
 mod center_images;
 mod center_model;
 mod center_paint;
+mod text;
 mod center_view;
 mod extras;
 mod rescue;

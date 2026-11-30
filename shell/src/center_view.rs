@@ -1,7 +1,8 @@
 // Contenido del panel: qué se muestra, dónde queda, cómo se dibuja y qué ve un lector de pantalla.
 use crate::center_images::{Request, Source};
 use crate::center_model::{self as model, app_of, Placed, Section};
-use crate::center_paint::{Canvas, Palette, REGULAR};
+use crate::center_paint::{Canvas, Palette};
+use crate::text::REGULAR;
 use crate::dock::{ease, paragraph_height, style, text_width};
 use crate::i18n::{t, K};
 use crate::layout::{px, R};

@@ -1617,131 +1617,36 @@ fn draw_attention_marker(buf: &mut [u32], w: i32, h: i32, marker: R, border: i32
     fill_round_a(buf, w, h, marker, marker.h / 2, urgent, 1.0);
 }
 
-// Texto centrado en una celda: GDI dibuja blanco sobre negro y la luminancia pasa a cobertura (como el tooltip).
+// Texto centrado en una celda.
 pub(crate) unsafe fn draw_label(buf: &mut [u32], stride: i32, rows: i32, cell: R, text: &str, family: &str, scale: f32, fg: (u8, u8, u8), font_size: i32) {
     draw_text(buf, stride, rows, cell, text, family, scale, fg, font_size, DT_CENTER)
 }
 
-unsafe fn label_font(family: &str, scale: f32, font_size: i32, weight: i32) -> HFONT {
-    crate::surface::font(family, -px(font_size.max(11), scale), weight, ANTIALIASED_QUALITY)
+fn label_px(scale: f32, font_size: i32) -> i32 {
+    px(font_size.max(11), scale)
 }
 
 /// Ancho en px del texto dibujado con ese peso.
 pub(crate) unsafe fn text_width(text: &str, family: &str, scale: f32, font_size: i32, weight: i32) -> i32 {
-    let wide: Vec<u16> = text.encode_utf16().collect();
-    if wide.is_empty() {
-        return 0;
-    }
-    let screen = GetDC(None);
-    let font = label_font(family, scale, font_size, weight);
-    let old = SelectObject(screen, font);
-    let mut size = SIZE::default();
-    let _ = GetTextExtentPoint32W(screen, &wide, &mut size);
-    SelectObject(screen, old);
-    ReleaseDC(None, screen);
-    size.cx
+    crate::text::measure(text, family, label_px(scale, font_size), weight, 0, DT_SINGLELINE).0
 }
 
 pub(crate) unsafe fn draw_text(buf: &mut [u32], stride: i32, rows: i32, cell: R, text: &str, family: &str, scale: f32, fg: (u8, u8, u8), font_size: i32, align: DRAW_TEXT_FORMAT) {
-    raster(buf, stride, rows, cell, text, family, scale, fg, font_size, 600, align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS)
+    raster(buf, stride, rows, cell, text, family, scale, fg, font_size, crate::text::BOLD, align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS)
 }
 
 // Párrafo desde arriba: corta por palabras (y dentro de una palabra más ancha que la celda) y termina en puntos suspensivos si no entra.
 pub(crate) unsafe fn draw_paragraph(buf: &mut [u32], stride: i32, rows: i32, cell: R, text: &str, family: &str, scale: f32, fg: (u8, u8, u8), font_size: i32) {
-    raster(buf, stride, rows, cell, text, family, scale, fg, font_size, 500, DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS)
+    raster(buf, stride, rows, cell, text, family, scale, fg, font_size, crate::text::REGULAR, DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS)
 }
 
 /// Alto en px que ocupa `draw_paragraph` a ese ancho.
 pub(crate) unsafe fn paragraph_height(text: &str, family: &str, scale: f32, font_size: i32, width: i32) -> i32 {
-    let mut wide: Vec<u16> = text.encode_utf16().collect();
-    if wide.is_empty() {
-        return 0;
-    }
-    let screen = GetDC(None);
-    let font = label_font(family, scale, font_size, 500);
-    let old = SelectObject(screen, font);
-    let mut rc = RECT { left: 0, top: 0, right: width, bottom: 0 };
-    DrawTextW(screen, &mut wide, &mut rc, DT_CALCRECT | DT_NOPREFIX | DT_WORDBREAK | DT_EDITCONTROL);
-    SelectObject(screen, old);
-    ReleaseDC(None, screen);
-    rc.bottom
-}
-
-// Lienzo de GDI de cada hilo para rasterizar texto: crece hasta el texto más grande y se reutiliza.
-struct Scratch {
-    dc: HDC,
-    bitmap: HBITMAP,
-    bits: *mut u32,
-    size: (i32, i32),
-}
-
-impl Scratch {
-    unsafe fn new(size: (i32, i32)) -> Option<Scratch> {
-        let screen = GetDC(None);
-        let dc = CreateCompatibleDC(screen);
-        ReleaseDC(None, screen);
-        // sin DC no se guarda nada: el próximo texto vuelve a intentar
-        if dc.is_invalid() {
-            return None;
-        }
-        let bmi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: size.0, biHeight: -size.1, biPlanes: 1, biBitCount: 32, biCompression: 0, ..Default::default() }, ..Default::default() };
-        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-        let Ok(bitmap) = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
-            let _ = DeleteDC(dc);
-            return None;
-        };
-        SelectObject(dc, bitmap);
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, COLORREF(0x00FF_FFFF));
-        Some(Scratch { dc, bitmap, bits: bits as *mut u32, size })
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = DeleteDC(self.dc);
-            let _ = DeleteObject(self.bitmap);
-        }
-    }
+    crate::text::measure(text, family, label_px(scale, font_size), crate::text::REGULAR, width, DT_WORDBREAK).1
 }
 
 pub(crate) unsafe fn raster(buf: &mut [u32], stride: i32, rows: i32, cell: R, text: &str, family: &str, scale: f32, fg: (u8, u8, u8), font_size: i32, weight: i32, format: DRAW_TEXT_FORMAT) {
-    // DrawTextW con un slice vacío recibe un puntero colgante y termina la shell
-    if text.is_empty() || cell.w <= 0 || cell.h <= 0 {
-        return;
-    }
-    thread_local! { static SCRATCH: std::cell::RefCell<Option<Scratch>> = const { std::cell::RefCell::new(None) }; }
-    let (w, h) = (cell.w, cell.h);
-    let mut wide: Vec<u16> = text.encode_utf16().collect();
-    SCRATCH.with(|scratch| {
-        let mut scratch = scratch.borrow_mut();
-        let held = scratch.as_ref().map_or((0, 0), |s| s.size);
-        if w > held.0 || h > held.1 {
-            *scratch = Scratch::new((w.max(held.0), h.max(held.1)));
-        }
-        let Some(s) = scratch.as_ref() else { return };
-        let wide_row = s.size.0 as usize;
-        // GDI puede tener dibujo pendiente del texto anterior sobre los mismos píxeles
-        let _ = GdiFlush();
-        let src = std::slice::from_raw_parts_mut(s.bits, wide_row * h as usize);
-        src.chunks_mut(wide_row).for_each(|row| row[..w as usize].fill(0));
-        let old_font = SelectObject(s.dc, label_font(family, scale, font_size, weight));
-        let mut rc = RECT { left: 0, top: 0, right: w, bottom: h };
-        DrawTextW(s.dc, &mut wide, &mut rc, format | DT_NOPREFIX);
-        SelectObject(s.dc, old_font);
-        let _ = GdiFlush();
-        for y in 0..h {
-            for x in 0..w {
-                let p = src[y as usize * wide_row + x as usize];
-                let c = ((p >> 16) & 255).max((p >> 8) & 255).max(p & 255);
-                let (dx, dy) = (cell.x + x, cell.y + y);
-                if c > 0 && dx >= 0 && dy >= 0 && dx < stride && dy < rows {
-                    blend(&mut buf[(dy * stride + dx) as usize], premul(fg, c as f32 / 255.0));
-                }
-            }
-        }
-    })
+    crate::text::draw(buf, (stride, rows), cell, text, family, label_px(scale, font_size), weight, fg, format)
 }
 
 fn render() {
