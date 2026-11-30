@@ -52,3 +52,69 @@ fn bench_fill_round_dock_pill() {
         println!("BENCH fill_round_a(dock pill {w}x{h} @{label}): {:.1} us", ns / 1000.0);
     }
 }
+
+// Lo que cuesta por cuadro crear la superficie frente a reutilizarla, en los tamaños reales.
+#[test]
+#[ignore]
+fn bench_surface_per_frame() {
+    use windows::Win32::Graphics::Gdi::*;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    use windows::Win32::Foundation::*;
+    use windows::core::w;
+    let sizes = [("island 100%", 260, 34), ("island 200%", 520, 68), ("dock 100%", 800, 64), ("dock 200%", 1600, 128), ("menu 150%", 360, 420), ("start 100%", 640, 720), ("start 200%", 1280, 1440)];
+    for (label, w, h) in sizes {
+        unsafe {
+            let hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW, w!("STATIC"), w!(""), WS_POPUP, -32000, -32000, w, h, None, None, None, None).unwrap();
+            let bmi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+            let frame = |dc: HDC, bits: *mut std::ffi::c_void| {
+                let buf = std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
+                buf.fill(0);
+                fill_round_a(black_box(buf), w, h, R { x: 0, y: 0, w, h }, 12, (24, 26, 32), 0.9);
+                let (size, src) = (SIZE { cx: w, cy: h }, POINT::default());
+                let bf = BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: 1 };
+                let _ = UpdateLayeredWindow(hwnd, None, None, Some(&size), dc, Some(&src), COLORREF(0), Some(&bf), ULW_ALPHA);
+            };
+            let fresh = median_ns(100, || {
+                let screen = GetDC(None);
+                let dc = CreateCompatibleDC(screen);
+                let mut bits = std::ptr::null_mut();
+                let dib = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
+                let old = SelectObject(dc, dib);
+                frame(dc, bits);
+                SelectObject(dc, old);
+                let _ = DeleteObject(dib);
+                let _ = DeleteDC(dc);
+                ReleaseDC(None, screen);
+            });
+            let screen = GetDC(None);
+            let dc = CreateCompatibleDC(screen);
+            let mut bits = std::ptr::null_mut();
+            let dib = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
+            let old = SelectObject(dc, dib);
+            let kept = median_ns(100, || {
+                let _ = GdiFlush();
+                frame(dc, bits);
+            });
+            SelectObject(dc, old);
+            let _ = DeleteObject(dib);
+            let _ = DeleteDC(dc);
+            ReleaseDC(None, screen);
+            let notch = median_ns(100, || {
+                let mask: Vec<f32> = (0..h * w).map(|i| crate::layout::notch_coverage((i % w) as f32 + 0.5, (i / w) as f32 + 0.5, w as f32, h as f32, 16.0, false)).collect();
+                black_box(mask);
+            });
+            println!("BENCH surface {label} {w}x{h}: fresh {:.0} us, kept {:.0} us, notch mask {:.0} us", fresh / 1000.0, kept / 1000.0, notch / 1000.0);
+            let _ = DestroyWindow(hwnd);
+        }
+    }
+    unsafe {
+        let family: Vec<u16> = "JetBrainsMono Nerd Font".encode_utf16().chain(std::iter::once(0)).collect();
+        let fonts = median_ns(1000, || {
+            for size in [13, 11, 14] {
+                let font = CreateFontW(-size, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, CLEARTYPE_QUALITY.0 as u32, 0, windows::core::PCWSTR(family.as_ptr()));
+                let _ = DeleteObject(black_box(font));
+            }
+        });
+        println!("BENCH three fonts create+delete: {:.1} us", fonts / 1000.0);
+    }
+}

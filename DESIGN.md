@@ -58,11 +58,10 @@ Winarchy tiene que sentirse **otra cosa** que Windows de fábrica: una sola supe
 
 ## Rendimiento (reglas)
 - Nada de `powershell.exe` en bucles; sondeos del cluster y de la isla a ≤ 1 s, el volumen a 4 Hz.
-- No crear fuente ni DIB por cuadro en superficies que se repintan. Lo cumplen el texto de `dock::draw_text` y `draw_paragraph` y las superficies del panel de notificaciones y del switcher; el resto figura en la deuda.
+- No crear fuente ni DIB por cuadro: las ventanas layered toman su cuadro de `surface` y las fuentes salen de `surface::font`. La isla y el dock, que cambian de tamaño al animarse, usan `growing_frame` y dibujan con el ancho de fila de la superficie. Las ventanas que se ocultan sueltan la suya.
 - Al asentarse una animación, matar su temporizador.
 
 ## Deuda de diseño conocida
 - Menú propio sin filas deshabilitadas ni separadores (el aviso de Wi-Fi sin permiso se ve elegible y no hace nada), sin estado de pulsado y sin estado silenciado en el deslizador.
-- La superficie (DIB) se crea en cada pintado en la isla, el dock y su pista, el cluster, los menús, Inicio, la bandeja y el aviso emergente; la isla crea además sus fuentes, y la pista del dock y el menú de aplicaciones la suya.
 - La clave de una red Wi-Fi (nueva, o guardada que ya no conecta) se pide con el diálogo de credenciales de Windows.
 - Brillo sin control en el panel de estado: el clic en el cluster ya no expande la isla, así que solo se alcanza con el mouse sobre la isla.

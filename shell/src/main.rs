@@ -34,6 +34,7 @@ mod komorebi;
 mod pill_access;
 mod pipe;
 mod spirit;
+mod surface;
 mod system;
 mod theme;
 mod tune;
@@ -151,6 +152,12 @@ struct State {
     cal_sel: i64,
     countdown: Option<String>,
     countdown_minute: u16,
+}
+
+impl State {
+    unsafe fn new(session_shell: bool, state_dir: PathBuf, theme: Theme, theme_path: PathBuf, scale: f32, (pill, strip): (HWND, HWND), pill_mon: RECT) -> State {
+        State { session_shell, state_dir, theme_mtime: Theme::stamp(&theme_path), theme, theme_path, scale, pill, strip, cur_w: 0.0, vel: 0.0, target_w: 0.0, cur_h: 0.0, vel_h: 0.0, target_h: 0.0, anim_last: None, last_minute: 99, hidden: false, expand_until: None, sampler: Default::default(), last_vol: None, osd_until: None, last_ws: None, flash_title: None, last_label: Vec::new(), tracking: false, pinned: false, panel: None, panel_shown: None, last_layout: String::new(), last_mode: None, layout: Layout::default(), pill_mon, layout_sig: layout_sig(), fade: 1.0, was_open: false, osd_p: None, target_p: None, clock_open: false, cal_ym: (1970, 1), cal_sel: 0, countdown: None, countdown_minute: 99 }
+    }
 }
 
 // Contenido del panel expandido; se rearma en cada tick mientras la isla está abierta.
@@ -487,12 +494,10 @@ unsafe fn render_pill(pill: HWND) {
     let flip = theme.position == "bottom";
     let screen = GetDC(None);
     let mem = CreateCompatibleDC(screen);
-    let family = widestr(&theme.font_family);
-    let icons = widestr("Segoe MDL2 Assets");
-    let mkfont = |size: i32, weight: i32, face: &[u16]| CreateFontW(-px(size, scale), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, CLEARTYPE_QUALITY.0 as u32, 0, PCWSTR(face.as_ptr()));
-    let font = mkfont(theme.font_size, 600, &family);
-    let small = mkfont((theme.font_size - 2).max(9), 400, &family);
-    let glyphs = mkfont(14, 400, &icons);
+    let mkfont = |size: i32, weight: i32, face: &str| surface::font(face, -px(size, scale), weight, CLEARTYPE_QUALITY);
+    let font = mkfont(theme.font_size, 600, &theme.font_family);
+    let small = mkfont((theme.font_size - 2).max(9), 400, &theme.font_family);
+    let glyphs = mkfont(14, 400, "Segoe MDL2 Assets");
     let old_font = SelectObject(mem, font);
     let mut ext = SIZE::default();
     let _ = GetTextExtentPoint32W(mem, &text, &mut ext);
@@ -577,22 +582,26 @@ unsafe fn render_pill(pill: HWND) {
         let _ = GetTextExtentPoint32W(mem, &label, &mut lext);
     }
     let lay = Layout::new(&Inputs { scale, width, height, flip, clock_w: ext.cx, orb, temp_w, dots: &dots, panel: panel.as_ref().map(Panel::shape) });
-    let bmi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: width, biHeight: -height, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
-    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-    let dib = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
-    let old_bmp = SelectObject(mem, dib);
-    let pixels = std::slice::from_raw_parts_mut(bits as *mut u32, (width * height) as usize);
+    SelectObject(mem, old_font);
+    let _ = DeleteDC(mem);
+    ReleaseDC(None, screen);
+    let Some(mut kept) = surface::growing_frame(pill, (width, height)) else { return };
+    let (mem, stride) = (kept.dc, kept.size.0);
+    let old_font = SelectObject(mem, font);
+    let pixels = &mut kept.pixels()[..(stride * height) as usize];
 
     let bg = rgb(&theme.background);
     let (fg, accent, muted) = (rgb(&theme.foreground), rgb(&theme.accent), rgb(&theme.muted));
     let rad = layout::corner(scale, height) as f32;
     let mask: Vec<f32> = (0..height * width).map(|i| layout::notch_coverage((i % width) as f32 + 0.5, (i / width) as f32 + 0.5, width as f32, height as f32, rad, flip)).collect();
     let premul = |c: u8, a: f32| (c as f32 * a) as u32;
-    for (p, a) in pixels.iter_mut().zip(&mask) {
-        *p = ((*a * 255.0) as u32) << 24 | premul(bg.0, *a) << 16 | premul(bg.1, *a) << 8 | premul(bg.2, *a);
+    for (row, cover) in pixels.chunks_mut(stride as usize).zip(mask.chunks(width as usize)) {
+        for (p, a) in row.iter_mut().zip(cover) {
+            *p = ((*a * 255.0) as u32) << 24 | premul(bg.0, *a) << 16 | premul(bg.1, *a) << 8 | premul(bg.2, *a);
+        }
     }
     for d in &lay.dots {
-        fill_round(pixels, width, height, lay.place(d.r), d.r.h / 2, if d.focused { accent } else { muted }, bg);
+        fill_round(pixels, stride, height, lay.place(d.r), d.r.h / 2, if d.focused { accent } else { muted }, bg);
     }
     let animate = animations_enabled();
     if assist != spirit::Assist::Idle {
@@ -606,7 +615,7 @@ unsafe fn render_pill(pill: HWND) {
             } else {
                 (0.0, 0.0)
             };
-            spirit::paint(&mut pixels[(o.y * width) as usize..], width, o.x, o.h, assist, if animate { assist_t } else { 0.0 }, look, accent);
+            spirit::paint(&mut pixels[(o.y * stride) as usize..], stride, o.x, o.h, assist, if animate { assist_t } else { 0.0 }, look, accent);
         }
         SetTimer(strip, TIMER_SPIRIT, if animate { 33 } else { 250 }, None);
     } else {
@@ -615,8 +624,8 @@ unsafe fn render_pill(pill: HWND) {
     if let Some(p) = osd_p {
         let r = lay.place(lay.progress);
         let track = tint(bg, fg, 0.12);
-        fill_round(pixels, width, height, r, r.h / 2, track, bg);
-        fill_round(pixels, width, height, R { w: (r.w as f32 * p).round() as i32, ..r }, r.h / 2, accent, track);
+        fill_round(pixels, stride, height, r, r.h / 2, track, bg);
+        fill_round(pixels, stride, height, R { w: (r.w as f32 * p).round() as i32, ..r }, r.h / 2, accent, track);
     }
     SetBkMode(mem, TRANSPARENT);
     let (fg_c, muted_c, bg_c) = (colorref(&theme.foreground), colorref(&theme.muted), colorref(&theme.background));
@@ -674,8 +683,8 @@ unsafe fn render_pill(pill: HWND) {
             draw_text(mem, name.name(), lay.place(m.label), muted_c, DT_VCENTER);
             draw_text(mem, value, lay.place(m.value), fg_c, DT_VCENTER | DT_RIGHT);
             let t = lay.place(m.track);
-            fill_round(pixels, width, height, t, t.h / 2, track, bg);
-            fill_round(pixels, width, height, R { w: t.w * (*pct).min(100) as i32 / 100, ..t }, t.h / 2, accent, track);
+            fill_round(pixels, stride, height, t, t.h / 2, track, bg);
+            fill_round(pixels, stride, height, R { w: t.w * (*pct).min(100) as i32 / 100, ..t }, t.h / 2, accent, track);
         }
         if let Some(cv) = &p.cal {
             SelectObject(mem, font);
@@ -695,14 +704,14 @@ unsafe fn render_pill(pill: HWND) {
                 let disc = R { x: r.x + (r.w - d) / 2, y: r.y + (r.h - d) / 2, w: d, h: d };
                 let is_today = cv.today == Some(day);
                 if is_today {
-                    fill_round(pixels, width, height, disc, d / 2, accent, bg);
+                    fill_round(pixels, stride, height, disc, d / 2, accent, bg);
                 } else if cv.sel == Some(day) {
-                    fill_round(pixels, width, height, disc, d / 2, sel_bg, bg);
+                    fill_round(pixels, stride, height, disc, d / 2, sel_bg, bg);
                 }
                 draw_text(mem, &day.to_string(), r, if is_today { bg_c } else { fg_c }, DT_CENTER | DT_VCENTER);
                 if cv.marks[day as usize] {
                     let dot_r = R { x: r.x + (r.w - dot) / 2, y: disc.y + disc.h - dot - 1, w: dot, h: dot };
-                    fill_round(pixels, width, height, dot_r, dot / 2, if is_today { bg } else { accent }, if is_today { accent } else if cv.sel == Some(day) { sel_bg } else { bg });
+                    fill_round(pixels, stride, height, dot_r, dot / 2, if is_today { bg } else { accent }, if is_today { accent } else if cv.sel == Some(day) { sel_bg } else { bg });
                 }
             }
             for (line, r) in cv.agenda.iter().zip(&pr.agenda) {
@@ -713,11 +722,11 @@ unsafe fn render_pill(pill: HWND) {
         let chip_bg = tint(bg, fg, 0.07);
         for c in &pr.chips {
             let r = lay.place(c.r);
-            fill_round(pixels, width, height, r, px(7, scale), if c.focused { accent } else { chip_bg }, bg);
+            fill_round(pixels, stride, height, r, px(7, scale), if c.focused { accent } else { chip_bg }, bg);
             draw_text(mem, &(c.ws + 1).to_string(), r, if c.focused { bg_c } else { muted_c }, DT_CENTER | DT_VCENTER);
         }
         let mode_r = lay.place(pr.mode);
-        fill_round(pixels, width, height, mode_r, px(7, scale), chip_bg, bg);
+        fill_round(pixels, stride, height, mode_r, px(7, scale), chip_bg, bg);
         let mode = komorebi::CURRENT.lock().unwrap().as_ref().map(|w| w.mode).unwrap_or_default();
         draw_text(mem, mode_label(mode), mode_r, fg_c, DT_CENTER | DT_VCENTER);
         draw_text(mem, &p.notes, lay.place(pr.notes), muted_c, DT_VCENTER | DT_RIGHT);
@@ -727,17 +736,19 @@ unsafe fn render_pill(pill: HWND) {
         let (y0, y1) = if flip { (0, height - bar_h) } else { (bar_h, height) };
         for y in y0.max(0)..y1.max(0) {
             for x in 0..width {
-                let i = (y * width + x) as usize;
-                if mask[i] >= 1.0 {
+                let i = (y * stride + x) as usize;
+                if mask[(y * width + x) as usize] >= 1.0 {
                     pixels[i] = layout::blend_toward(pixels[i], bg, fade);
                 }
             }
         }
     }
     // GDI no escribe alfa: dentro de la isla el texto debe quedar opaco.
-    for (p, a) in pixels.iter_mut().zip(&mask) {
-        if *a >= 1.0 {
-            *p |= 0xFF00_0000;
+    for (row, cover) in pixels.chunks_mut(stride as usize).zip(mask.chunks(width as usize)) {
+        for (p, a) in row.iter_mut().zip(cover) {
+            if *a >= 1.0 {
+                *p |= 0xFF00_0000;
+            }
         }
     }
 
@@ -758,14 +769,7 @@ unsafe fn render_pill(pill: HWND) {
     let bf = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: (theme.opacity.clamp(0.0, 1.0) * 255.0) as u8, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() };
     let _ = UpdateLayeredWindow(pill, None, Some(&pos), Some(&size), mem, Some(&src), COLORREF(0), Some(&bf), ULW_ALPHA);
 
-    SelectObject(mem, old_bmp);
     SelectObject(mem, old_font);
-    let _ = DeleteObject(dib);
-    for f in [font, small, glyphs] {
-        let _ = DeleteObject(f);
-    }
-    let _ = DeleteDC(mem);
-    ReleaseDC(None, screen);
 }
 
 // Resorte críticamente amortiguado sobre el ancho y el alto de la isla; dt real para no depender de la resolución del timer.
@@ -1702,9 +1706,7 @@ fn main() {
         let strip = CreateWindowExW(ex, strip_class.lpszClassName, w!(""), WS_POPUP, 0, 0, 1, 1, None, None, inst, None).unwrap();
         let pill = CreateWindowExW(ex | WS_EX_LAYERED, pill_class.lpszClassName, w!(""), WS_POPUP, 0, 0, 1, layout::bar_h(scale), None, None, inst, None).unwrap();
 
-        STATE.with(|s| {
-            *s.borrow_mut() = Some(State { session_shell, state_dir: state_dir.clone(), theme_mtime: Theme::stamp(&theme_path), theme: theme.clone(), theme_path: theme_path.clone(), scale, pill, strip, cur_w: 0.0, vel: 0.0, target_w: 0.0, cur_h: 0.0, vel_h: 0.0, target_h: 0.0, anim_last: None, last_minute: 99, hidden: false, expand_until: None, sampler: Default::default(), last_vol: None, osd_until: None, last_ws: None, flash_title: None, last_label: Vec::new(), tracking: false, pinned: false, panel: None, panel_shown: None, last_layout: String::new(), last_mode: None, layout: Layout::default(), pill_mon: rects[0], layout_sig: layout_sig(), fade: 1.0, was_open: false, osd_p: None, target_p: None, clock_open: false, cal_ym: (1970, 1), cal_sel: 0, countdown: None, countdown_minute: 99 })
-        });
+        STATE.with(|s| *s.borrow_mut() = Some(State::new(session_shell, state_dir.clone(), theme.clone(), theme_path.clone(), scale, (pill, strip), rects[0])));
         let uwphost = if session_shell { uwphost::helper(&root) } else { None };
         if session_shell {
             if let Err(error) = hide_minimized_stubs() {
@@ -1973,6 +1975,24 @@ mod tests {
 #[cfg(test)]
 mod draw_tests {
     use super::*;
+
+    #[test]
+    fn the_island_looks_the_same_on_a_larger_surface() {
+        unsafe {
+            let window = || CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW, w!("STATIC"), w!(""), WS_POPUP, 0, 0, 1, 1, None, None, None, None).unwrap();
+            let (pill, strip) = (window(), window());
+            let theme = Theme { opacity: 1.0, ..Theme::default() };
+            let mut state = State::new(false, std::env::temp_dir(), theme, PathBuf::new(), 1.0, (pill, strip), RECT { right: 1920, bottom: 1080, ..Default::default() });
+            state.panel = Some(Panel { media: None, weather: None, meters: Vec::new(), notes: "notes".into(), cal: None });
+            state.target_p = Some(0.5);
+            STATE.with(|s| *s.borrow_mut() = Some(state));
+            surface::assert_same_on_a_larger_surface(pill, || render_pill(pill));
+            STATE.with(|s| *s.borrow_mut() = None);
+            let _ = DestroyWindow(pill);
+            let _ = DestroyWindow(strip);
+        }
+    }
+
     #[test]
     fn empty_text_is_skipped_not_drawn() {
         unsafe {

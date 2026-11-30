@@ -285,6 +285,7 @@ fn paint() {
     unsafe {
         if vis <= 0.0 && !with(|f| f.open).unwrap_or(false) {
             let _ = ShowWindow(hwnd, SW_HIDE);
+            crate::surface::release(hwnd);
             return;
         }
         let full = tray::with_pinned(|v| v.len()) >= tray::PINNED_MAX;
@@ -298,14 +299,9 @@ fn paint() {
             let (w, h) = (g.width, g.height);
             let (bg, fg, muted) = (rgb(&theme.background), rgb(&theme.foreground), rgb(&theme.muted));
             let st = style(&theme);
-            let screen = GetDC(None);
-            let mem = CreateCompatibleDC(screen);
-            let bmi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: 0, ..Default::default() }, ..Default::default() };
-            let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-            if let Ok(dib) = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
-                let old = SelectObject(mem, dib);
-                let buf = std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
-                buf.fill(0);
+            if let Some(mut kept) = crate::surface::frame(hwnd, (w, h)) {
+                let mem = kept.dc;
+                let buf = kept.pixels();
                 fill_round_a(buf, w, h, R { x: 0, y: 0, w, h }, px(st.radius.max(10), scale), bg, st.opacity);
                 let side = px(ICON_DIP, scale);
                 for (i, (icon, cell)) in icons.iter().zip(&g.cells).enumerate() {
@@ -352,11 +348,7 @@ fn paint() {
                 let bf = BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: (vis.clamp(0.0, 1.0) * 255.0).round() as u8, AlphaFormat: 1 };
                 let _ = UpdateLayeredWindow(hwnd, None, Some(&pos), Some(&sz), mem, Some(&src), COLORREF(0), Some(&bf), ULW_ALPHA);
                 with(|f| f.pos = (x, y));
-                SelectObject(mem, old);
-                let _ = DeleteObject(dib);
             }
-            let _ = DeleteDC(mem);
-            ReleaseDC(None, screen);
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         });
     }

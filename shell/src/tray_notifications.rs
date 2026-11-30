@@ -286,14 +286,9 @@ fn show(hwnd: HWND) -> bool {
 fn render(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, theme: &Theme, scale: f32, alpha: u8) -> bool {
     let Some(request) = with(|s| s.request.clone()).flatten() else { return false };
     unsafe {
-        let screen = GetDC(None);
-        let mem = CreateCompatibleDC(screen);
-        let bmi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: 0, ..Default::default() }, ..Default::default() };
-        let mut bits = std::ptr::null_mut();
-        let Ok(dib) = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else { let _ = DeleteDC(mem); ReleaseDC(None, screen); return false };
-        let old = SelectObject(mem, dib);
-        let buf = std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
-        buf.fill(0);
+        let Some(mut kept) = crate::surface::frame(hwnd, (w, h)) else { return false };
+        let mem = kept.dc;
+        let buf = kept.pixels();
         fill_round_a(buf, w, h, R { x: 0, y: 0, w, h }, px(12, scale), rgb(&theme.background), 0.98);
         fill_round_a(buf, w, h, R { x: 0, y: 0, w: px(4, scale), h }, px(2, scale), rgb(&theme.accent), 1.0);
         let icon_rect = R { x: px(18, scale), y: px(18, scale), w: px(36, scale), h: px(36, scale) };
@@ -329,10 +324,6 @@ fn render(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, theme: &Theme, scale: f32,
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             let _ = SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
         }
-        let _ = SelectObject(mem, old);
-        let _ = DeleteObject(dib);
-        let _ = DeleteDC(mem);
-        ReleaseDC(None, screen);
         updated
     }
 }

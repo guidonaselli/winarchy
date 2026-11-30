@@ -1,4 +1,5 @@
 // Ventana del panel de notificaciones de la shell de sesión: se abre con SUPER+N o el reloj del dock y se cierra al perder el foco.
+use crate::surface::Surface;
 use crate::center_images as images;
 use crate::center_model::{self as model, app_of};
 use crate::center_view::{build, controls, next_focus, render, tab_order, transition, Data, Hit, Look, Motion, Scene, Ui};
@@ -29,45 +30,6 @@ const WM_SYNC: u32 = WM_APP + 44;
 const WM_IMAGES: u32 = WM_APP + 45;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TITLE: &str = "Winarchy notifications";
-
-// Imagen del panel: se conserva entre cuadros para que la entrada y la salida no vuelvan a dibujar.
-struct Surface {
-    dc: HDC,
-    bitmap: HBITMAP,
-    old: HGDIOBJ,
-    bits: *mut u32,
-    size: (i32, i32),
-}
-
-impl Surface {
-    unsafe fn new(size: (i32, i32)) -> Option<Surface> {
-        let screen = GetDC(None);
-        let dc = CreateCompatibleDC(screen);
-        ReleaseDC(None, screen);
-        let bmi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: size.0, biHeight: -size.1, biPlanes: 1, biBitCount: 32, biCompression: 0, ..Default::default() }, ..Default::default() };
-        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-        let Ok(bitmap) = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
-            let _ = DeleteDC(dc);
-            return None;
-        };
-        let old = SelectObject(dc, bitmap);
-        Some(Surface { dc, bitmap, old, bits: bits as *mut u32, size })
-    }
-
-    fn pixels(&mut self) -> &mut [u32] {
-        unsafe { std::slice::from_raw_parts_mut(self.bits, (self.size.0 * self.size.1) as usize) }
-    }
-}
-
-impl Drop for Surface {
-    fn drop(&mut self) {
-        unsafe {
-            SelectObject(self.dc, self.old);
-            let _ = DeleteObject(self.bitmap);
-            let _ = DeleteDC(self.dc);
-        }
-    }
-}
 
 struct Panel {
     hwnd: HWND,
