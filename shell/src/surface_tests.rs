@@ -75,11 +75,3 @@ fn released_surfaces_give_back_their_gdi_objects() {
     }
 }
 
-#[test]
-fn a_font_is_created_once_per_look() {
-    unsafe {
-        let a = font("Segoe UI", -13, 600, ANTIALIASED_QUALITY);
-        assert_eq!(a, font("Segoe UI", -13, 600, ANTIALIASED_QUALITY));
-        assert_ne!(a, font("Segoe UI", -13, 600, CLEARTYPE_QUALITY));
-    }
-}

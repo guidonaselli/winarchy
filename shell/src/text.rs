@@ -57,7 +57,7 @@ impl Engine {
         let style = self.write.CreateTextFormat(PCWSTR(family.as_ptr()), None, DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, font_px as f32, w!("en-us"))?;
         style.SetWordWrapping(if has(DT_WORDBREAK) { DWRITE_WORD_WRAPPING_EMERGENCY_BREAK } else { DWRITE_WORD_WRAPPING_NO_WRAP })?;
         style.SetTextAlignment(if has(DT_CENTER) { DWRITE_TEXT_ALIGNMENT_CENTER } else if has(DT_RIGHT) { DWRITE_TEXT_ALIGNMENT_TRAILING } else { DWRITE_TEXT_ALIGNMENT_LEADING })?;
-        style.SetParagraphAlignment(if has(DT_VCENTER) { DWRITE_PARAGRAPH_ALIGNMENT_CENTER } else { DWRITE_PARAGRAPH_ALIGNMENT_NEAR })?;
+        style.SetParagraphAlignment(if has(DT_VCENTER) { DWRITE_PARAGRAPH_ALIGNMENT_CENTER } else if has(DT_BOTTOM) { DWRITE_PARAGRAPH_ALIGNMENT_FAR } else { DWRITE_PARAGRAPH_ALIGNMENT_NEAR })?;
         if has(DT_END_ELLIPSIS) {
             let sign = self.write.CreateEllipsisTrimmingSign(&style)?;
             style.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 }, &sign)?;

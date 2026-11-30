@@ -2702,7 +2702,7 @@ unsafe fn thumb_target(idx: usize) -> Option<isize> {
     pick_target(&wins, 0, last)
 }
 
-// Tooltip propio (ventana layered chica): el texto se dibuja con GDI sobre negro y su luminancia pasa a alfa.
+// Tooltip propio (ventana layered chica).
 unsafe fn show_tip(idx: usize) {
     if crate::dock_menu::is_open() {
         return;
@@ -2711,43 +2711,21 @@ unsafe fn show_tip(idx: usize) {
     let Some(text) = text else { return hide_tip() };
     let (tip, theme, scale, bar, cell, bottom) = with(|d| (d.tip, d.theme.clone(), d.scale, d.layout.bar, if idx == HUB_INDEX { Some(d.layout.brand) } else if idx == TRAY_INDEX { Some(d.layout.tray) } else { d.layout.cells.get(idx).copied() }, d.theme.position != "bottom"));
     let Some(cell) = cell.filter(|_| !text.is_empty()) else { return hide_tip() };
-    let wide: Vec<u16> = text.encode_utf16().collect();
-    let screen = GetDC(None);
-    let mem = CreateCompatibleDC(screen);
-    let font = crate::dock_menu::font_for(&theme, scale);
-    let old_font = SelectObject(mem, font);
-    let mut ext = SIZE::default();
-    let _ = GetTextExtentPoint32W(mem, &wide, &mut ext);
+    let ext = crate::dock_menu::label_size(&theme, scale, &text);
     let pad = px(8, scale);
-    let (w, h) = (ext.cx + 2 * pad, ext.cy + pad);
-    SelectObject(mem, old_font);
-    let _ = DeleteDC(mem);
-    ReleaseDC(None, screen);
+    let (w, h) = (ext.0 + 2 * pad, ext.1 + pad);
     let Some(mut kept) = crate::surface::frame(tip, (w, h)) else { return };
     let mem = kept.dc;
-    let old_font = SelectObject(mem, font);
     let buf = kept.pixels();
-    SetBkMode(mem, TRANSPARENT);
-    SetTextColor(mem, COLORREF(0x00FF_FFFF));
-    let mut rc = RECT { left: pad, top: pad / 2, right: w - pad, bottom: h };
-    let mut tmp = wide.clone();
-    DrawTextW(mem, &mut tmp, &mut rc, DT_LEFT | DT_NOPREFIX | DT_SINGLELINE);
-    let (bg, fg) = (rgb(&theme.background), rgb(&theme.foreground));
-    let coverage: Vec<u32> = buf.iter().map(|p| ((*p >> 16) & 255).max((*p >> 8) & 255).max(*p & 255)).collect();
-    buf.fill(0);
-    fill_round_a(buf, w, h, R { x: 0, y: 0, w, h }, px(8, scale), bg, 0.96);
-    for (i, c) in coverage.iter().enumerate() {
-        if *c > 0 {
-            blend(&mut buf[i], premul(fg, *c as f32 / 255.0));
-        }
-    }
+    fill_round_a(buf, w, h, R { x: 0, y: 0, w, h }, px(8, scale), rgb(&theme.background), 0.96);
+    let line = R { x: pad, y: pad / 2, w: w - 2 * pad, h: ext.1 };
+    crate::text::draw(buf, (w, h), line, &text, &theme.font_family, crate::dock_menu::font_px(&theme, scale), crate::text::REGULAR, rgb(&theme.foreground), DT_LEFT | DT_SINGLELINE);
     let mon = with(|d| d.mon);
     let (x, y) = crate::dock_menu::popup_pos(bar.x + cell.x + cell.w / 2, bar, w, h, bottom, px(8, scale), mon);
     let (pos, sz, src) = (POINT { x, y }, SIZE { cx: w, cy: h }, POINT::default());
     let animate = with(|d| d.motion);
     let bf = BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: if animate { 0 } else { 255 }, AlphaFormat: 1 };
     let _ = UpdateLayeredWindow(tip, None, Some(&pos), Some(&sz), mem, Some(&src), COLORREF(0), Some(&bf), ULW_ALPHA);
-    SelectObject(mem, old_font);
     let _ = ShowWindow(tip, SW_SHOWNOACTIVATE);
     match (thumb_target(idx), thumb_windows(idx)) {
         (Some(target), wins) => crate::dock_thumb::show(&wins, target, bar.x + cell.x + cell.w / 2, (x, y, w, h), bottom, mon, scale, &theme),

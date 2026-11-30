@@ -377,11 +377,6 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     STATE.with(|s| f(s.borrow_mut().as_mut().expect("state")))
 }
 
-fn colorref(hex: &str) -> COLORREF {
-    let (r, g, b) = rgb(hex);
-    COLORREF(r as u32 | (g as u32) << 8 | (b as u32) << 16)
-}
-
 fn widestr(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -455,7 +450,7 @@ fn fill_shape(pixels: &mut [u32], stride: i32, rows: i32, r: R, col: (u8, u8, u8
             let cov = coverage((x - r.x) as f32 + 0.5, (y - r.y) as f32 + 0.5);
             if cov > 0.0 {
                 let mix = |b: u8, c: u8| (b as f32 * (1.0 - cov) + c as f32 * cov) as u32;
-                pixels[(y * stride + x) as usize] = mix(base.0, col.0) << 16 | mix(base.1, col.1) << 8 | mix(base.2, col.2);
+                pixels[(y * stride + x) as usize] = 0xFF00_0000 | mix(base.0, col.0) << 16 | mix(base.1, col.1) << 8 | mix(base.2, col.2);
             }
         }
     }
@@ -467,15 +462,15 @@ fn fill_round(pixels: &mut [u32], stride: i32, rows: i32, r: R, rad: i32, col: (
     fill_shape(pixels, stride, rows, r, col, base, |x, y| (rad - ((x - x.clamp(rad, w - rad)).powi(2) + (y - y.clamp(rad, h - rad)).powi(2)).sqrt() + 0.5).clamp(0.0, 1.0));
 }
 
-unsafe fn draw_text(mem: HDC, s: &str, r: R, color: COLORREF, flags: DRAW_TEXT_FORMAT) {
-    // DrawTextW con un slice vacío (puntero colgante) viola el acceso dentro de user32.
-    if s.is_empty() {
-        return;
-    }
-    let mut text: Vec<u16> = s.encode_utf16().collect();
-    let mut rc = RECT { left: r.x, top: r.y, right: r.x + r.w, bottom: r.y + r.h };
-    SetTextColor(mem, color);
-    DrawTextW(mem, &mut text, &mut rc, flags | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+#[derive(Clone, Copy)]
+struct Font<'a> {
+    family: &'a str,
+    px: i32,
+    weight: i32,
+}
+
+unsafe fn draw_text(pixels: &mut [u32], size: (i32, i32), font: Font, s: &str, r: R, color: (u8, u8, u8), flags: DRAW_TEXT_FORMAT) {
+    text::draw(pixels, size, r, s, font.family, font.px, font.weight, color, flags | DT_SINGLELINE | DT_END_ELLIPSIS)
 }
 
 unsafe fn render_pill(pill: HWND) {
@@ -492,39 +487,32 @@ unsafe fn render_pill(pill: HWND) {
         s.theme.clone()
     });
     let t = GetLocalTime();
-    let text: Vec<u16> = format!("{:02}:{:02}", t.wHour, t.wMinute).encode_utf16().collect();
+    let clock_text = format!("{:02}:{:02}", t.wHour, t.wMinute);
     let bar_h = layout::bar_h(scale);
     let flip = theme.position == "bottom";
-    let screen = GetDC(None);
-    let mem = CreateCompatibleDC(screen);
-    let mkfont = |size: i32, weight: i32, face: &str| surface::font(face, -px(size, scale), weight, CLEARTYPE_QUALITY);
-    let font = mkfont(theme.font_size, 600, &theme.font_family);
-    let small = mkfont((theme.font_size - 2).max(9), 400, &theme.font_family);
-    let glyphs = mkfont(14, 400, "Segoe MDL2 Assets");
-    let old_font = SelectObject(mem, font);
-    let mut ext = SIZE::default();
-    let _ = GetTextExtentPoint32W(mem, &text, &mut ext);
+    let mkfont = |size: i32, weight: i32, family: &'static str| Font { family, px: px(size, scale), weight };
+    let themed = |size: i32, weight: i32| Font { family: &theme.font_family, px: px(size, scale), weight };
+    let font = themed(theme.font_size, text::BOLD);
+    let small = themed((theme.font_size - 2).max(9), text::REGULAR);
+    let glyphs = mkfont(14, text::REGULAR, "Segoe MDL2 Assets");
+    let width_of = |s: &str| text::measure(s, font.family, font.px, font.weight, 0, DT_SINGLELINE).0;
+    let clock_w = width_of(&clock_text);
     let (assist, assist_t) = spirit::current();
     let island = pipe::ISLAND.lock().unwrap().clone().or_else(|| (assist != spirit::Assist::Idle).then(|| pipe::Island { title: assist.label().into(), ..Default::default() }))
         .or_else(|| with(|s| s.countdown.clone()).map(|title| pipe::Island { title, ..Default::default() }));
     let label: Vec<u16> = island.as_ref().map(|i| if i.detail.is_empty() { i.title.clone() } else { format!("{}  {}", i.title, i.detail) }).unwrap_or_default().encode_utf16().collect();
-    let mut lext = SIZE::default();
-    if !label.is_empty() {
-        let _ = GetTextExtentPoint32W(mem, &label, &mut lext);
-    }
+    let label_w = width_of(&String::from_utf16_lossy(&label));
     let focused_ws = komorebi::on((mon.left, mon.top)).map(|(_, w)| w).unwrap_or_default();
     let dots: Vec<(usize, bool)> = focused_ws.occupied.iter().enumerate().filter(|(i, o)| **o || *i == focused_ws.focused).map(|(i, _)| (i, i == focused_ws.focused)).collect();
     let orb = assist != spirit::Assist::Idle && theme.pet;
     let progress = island.as_ref().and_then(|i| i.progress);
     let live_panel = with(|s| s.panel.clone());
     let temp = extras::WEATHER.lock().unwrap().as_ref().map(|w| format!("{}°", w.temp)).unwrap_or_default();
-    let temp_u16: Vec<u16> = temp.encode_utf16().collect();
-    let mut text_ext = SIZE::default();
-    let temp_w = if temp.is_empty() { 0 } else { let _ = GetTextExtentPoint32W(mem, &temp_u16, &mut text_ext); text_ext.cx };
-    let need_raw = layout::bar_width(scale, orb, temp_w, &dots, lext.cx, ext.cx) + if live_panel.is_some() { layout::pin_w(scale) } else { 0 };
+    let temp_w = width_of(&temp);
+    let need_raw = layout::bar_width(scale, orb, temp_w, &dots, label_w, clock_w) + if live_panel.is_some() { layout::pin_w(scale) } else { 0 };
     let widest = need_raw.max(if live_panel.is_some() { px(layout::PANEL_W_DIP, scale) } else { 0 });
     let need = widest.min(px(PILL_MAX_W, scale)).min((mon.right - mon.left) * 3 / 4);
-    let base = layout::bar_width(scale, orb, temp_w, &dots, 0, ext.cx);
+    let base = layout::bar_width(scale, orb, temp_w, &dots, 0, clock_w);
     let animate = dock::motion_enabled(&theme);
     let (width, height, animating, strip, label, panel, osd_p) = with(|s| {
         if live_panel.is_some() != s.was_open {
@@ -578,19 +566,12 @@ unsafe fn render_pill(pill: HWND) {
     if animating {
         SetTimer(strip, TIMER_ANIM, 8, None);
     } else {
-        let name = widestr(&format!("Winarchy {} {}", String::from_utf16_lossy(&text), String::from_utf16_lossy(&label)));
+        let name = widestr(&format!("Winarchy {} {}", clock_text, String::from_utf16_lossy(&label)));
         let _ = SetWindowTextW(pill, PCWSTR(name.as_ptr()));
     }
-    if lext.cx == 0 && !label.is_empty() {
-        let _ = GetTextExtentPoint32W(mem, &label, &mut lext);
-    }
-    let lay = Layout::new(&Inputs { scale, width, height, flip, clock_w: ext.cx, orb, temp_w, dots: &dots, panel: panel.as_ref().map(Panel::shape) });
-    SelectObject(mem, old_font);
-    let _ = DeleteDC(mem);
-    ReleaseDC(None, screen);
+    let lay = Layout::new(&Inputs { scale, width, height, flip, clock_w, orb, temp_w, dots: &dots, panel: panel.as_ref().map(Panel::shape) });
     let Some(mut kept) = surface::growing_frame(pill, (width, height)) else { return };
     let (mem, stride) = (kept.dc, kept.size.0);
-    let old_font = SelectObject(mem, font);
     let pixels = &mut kept.pixels()[..(stride * height) as usize];
 
     let bg = rgb(&theme.background);
@@ -635,74 +616,59 @@ unsafe fn render_pill(pill: HWND) {
         fill_round(pixels, stride, height, r, r.h / 2, track, bg);
         fill_round(pixels, stride, height, R { w: (r.w as f32 * p).round() as i32, ..r }, r.h / 2, accent, track);
     }
-    SetBkMode(mem, TRANSPARENT);
-    let (fg_c, muted_c, bg_c) = (colorref(&theme.foreground), colorref(&theme.muted), colorref(&theme.background));
+    let canvas = (stride, height);
+    let (fg_c, muted_c, bg_c) = (fg, muted, bg);
     if temp_w > 0 {
-        draw_text(mem, &temp, lay.place(lay.temp), muted_c, DT_CENTER | DT_VCENTER);
+        draw_text(pixels, canvas, font, &temp, lay.place(lay.temp), muted_c, DT_CENTER | DT_VCENTER);
     }
     if !label.is_empty() && lay.label.w > 0 {
         let clip = lay.place(lay.label);
         if need_raw > need && width >= need {
-            draw_text(mem, &String::from_utf16_lossy(&label), clip, fg_c, DT_VCENTER);
+            draw_text(pixels, canvas, font, &String::from_utf16_lossy(&label), clip, fg_c, DT_VCENTER);
         } else {
-            let (mut x, y) = (clip.x, clip.y + (bar_h - lext.cy) / 2);
-            let clip_rc = RECT { left: clip.x, top: clip.y, right: clip.x + clip.w, bottom: clip.y + clip.h };
+            let mut x = clip.x;
             for (seg, dim) in segments(&String::from_utf16_lossy(&label)) {
-                let w: Vec<u16> = seg.encode_utf16().collect();
-                SetTextColor(mem, if dim { muted_c } else { fg_c });
-                let _ = ExtTextOutW(mem, x, y, ETO_CLIPPED, Some(&clip_rc), PCWSTR(w.as_ptr()), w.len() as u32, None);
-                let mut e = SIZE::default();
-                let _ = GetTextExtentPoint32W(mem, &w, &mut e);
-                x += e.cx;
+                let cell = R { x, w: clip.x + clip.w - x, ..clip };
+                text::draw(pixels, canvas, cell, &seg, font.family, font.px, font.weight, if dim { muted_c } else { fg_c }, DT_VCENTER | DT_SINGLELINE);
+                x += width_of(&seg);
             }
         }
     }
     if lay.pin.w > 0 {
-        SelectObject(mem, glyphs);
-        draw_text(mem, "\u{E718}", lay.place(lay.pin), if with(|s| s.pinned) { colorref(&theme.accent) } else { muted_c }, DT_CENTER | DT_VCENTER);
+        draw_text(pixels, canvas, glyphs, "\\u{E718}", lay.place(lay.pin), if with(|s| s.pinned) { accent } else { muted_c }, DT_CENTER | DT_VCENTER);
     }
-    SelectObject(mem, font);
-    SetTextColor(mem, fg_c);
-    let clock = lay.place(lay.clock);
-    let _ = TextOutW(mem, clock.x, clock.y + (bar_h - ext.cy) / 2, &text);
+    let clock = R { h: bar_h, ..lay.place(lay.clock) };
+    text::draw(pixels, canvas, clock, &clock_text, font.family, font.px, font.weight, fg_c, DT_VCENTER | DT_SINGLELINE);
 
     if let (Some(p), Some(pr)) = (&panel, &lay.panel) {
         if let Some(m) = &p.media {
-            draw_text(mem, &m.title, lay.place(pr.title), fg_c, DT_BOTTOM);
-            SelectObject(mem, small);
-            draw_text(mem, &m.artist, lay.place(pr.artist), muted_c, DT_TOP);
-            SelectObject(mem, glyphs);
+            draw_text(pixels, canvas, font, &m.title, lay.place(pr.title), fg_c, DT_BOTTOM);
+            draw_text(pixels, canvas, small, &m.artist, lay.place(pr.artist), muted_c, DT_TOP);
             for (r, g) in [(pr.prev, "\u{E892}"), (pr.toggle, if m.playing { "\u{E769}" } else { "\u{E768}" }), (pr.next, "\u{E893}")] {
-                draw_text(mem, g, lay.place(r), fg_c, DT_CENTER | DT_VCENTER);
+                draw_text(pixels, canvas, glyphs, g, lay.place(r), fg_c, DT_CENTER | DT_VCENTER);
             }
         }
         if let Some(w) = &p.weather {
-            SelectObject(mem, font);
-            draw_text(mem, &w.title(lang()), lay.place(pr.weather_title), fg_c, DT_BOTTOM);
-            draw_text(mem, &w.range(), lay.place(pr.weather_range), fg_c, DT_BOTTOM | DT_RIGHT);
-            SelectObject(mem, small);
+            draw_text(pixels, canvas, font, &w.title(lang()), lay.place(pr.weather_title), fg_c, DT_BOTTOM);
+            draw_text(pixels, canvas, font, &w.range(), lay.place(pr.weather_range), fg_c, DT_BOTTOM | DT_RIGHT);
             let [d1, d2] = w.detail(lang());
-            draw_text(mem, &d1, lay.place(pr.weather_detail), muted_c, DT_TOP);
-            draw_text(mem, &d2, lay.place(pr.weather_detail2), muted_c, DT_TOP);
+            draw_text(pixels, canvas, small, &d1, lay.place(pr.weather_detail), muted_c, DT_TOP);
+            draw_text(pixels, canvas, small, &d2, lay.place(pr.weather_detail2), muted_c, DT_TOP);
         }
-        SelectObject(mem, small);
         let track = tint(bg, fg, 0.12);
         for (m, (name, pct, value)) in pr.meters.iter().zip(&p.meters) {
-            draw_text(mem, name.name(), lay.place(m.label), muted_c, DT_VCENTER);
-            draw_text(mem, value, lay.place(m.value), fg_c, DT_VCENTER | DT_RIGHT);
+            draw_text(pixels, canvas, small, name.name(), lay.place(m.label), muted_c, DT_VCENTER);
+            draw_text(pixels, canvas, small, value, lay.place(m.value), fg_c, DT_VCENTER | DT_RIGHT);
             let t = lay.place(m.track);
             fill_round(pixels, stride, height, t, t.h / 2, track, bg);
             fill_round(pixels, stride, height, R { w: t.w * (*pct).min(100) as i32 / 100, ..t }, t.h / 2, accent, track);
         }
         if let Some(cv) = &p.cal {
-            SelectObject(mem, font);
-            draw_text(mem, &cv.title, lay.place(pr.cal_title), fg_c, DT_VCENTER);
-            SelectObject(mem, glyphs);
-            draw_text(mem, "\u{E76B}", lay.place(pr.cal_prev), muted_c, DT_CENTER | DT_VCENTER);
-            draw_text(mem, "\u{E76C}", lay.place(pr.cal_next), muted_c, DT_CENTER | DT_VCENTER);
-            SelectObject(mem, small);
+            draw_text(pixels, canvas, font, &cv.title, lay.place(pr.cal_title), fg_c, DT_VCENTER);
+            draw_text(pixels, canvas, glyphs, "\u{E76B}", lay.place(pr.cal_prev), muted_c, DT_CENTER | DT_VCENTER);
+            draw_text(pixels, canvas, glyphs, "\u{E76C}", lay.place(pr.cal_next), muted_c, DT_CENTER | DT_VCENTER);
             for (i, r) in pr.cal_heads.iter().enumerate() {
-                draw_text(mem, i18n::weekday_initial(i, lang()), lay.place(*r), muted_c, DT_CENTER | DT_VCENTER);
+                draw_text(pixels, canvas, small, i18n::weekday_initial(i, lang()), lay.place(*r), muted_c, DT_CENTER | DT_VCENTER);
             }
             let (sel_bg, dot) = (tint(bg, fg, 0.14), px(3, scale));
             for (r, day) in pr.cal_cells.iter().zip(&cv.cells) {
@@ -716,28 +682,28 @@ unsafe fn render_pill(pill: HWND) {
                 } else if cv.sel == Some(day) {
                     fill_round(pixels, stride, height, disc, d / 2, sel_bg, bg);
                 }
-                draw_text(mem, &day.to_string(), r, if is_today { bg_c } else { fg_c }, DT_CENTER | DT_VCENTER);
+                draw_text(pixels, canvas, small, &day.to_string(), r, if is_today { bg_c } else { fg_c }, DT_CENTER | DT_VCENTER);
                 if cv.marks[day as usize] {
                     let dot_r = R { x: r.x + (r.w - dot) / 2, y: disc.y + disc.h - dot - 1, w: dot, h: dot };
                     fill_round(pixels, stride, height, dot_r, dot / 2, if is_today { bg } else { accent }, if is_today { accent } else if cv.sel == Some(day) { sel_bg } else { bg });
                 }
             }
             for (line, r) in cv.agenda.iter().zip(&pr.agenda) {
-                draw_text(mem, line, lay.place(*r), fg_c, DT_VCENTER);
+                draw_text(pixels, canvas, small, line, lay.place(*r), fg_c, DT_VCENTER);
             }
-            draw_text(mem, &cv.world, lay.place(pr.world), muted_c, DT_VCENTER);
+            draw_text(pixels, canvas, small, &cv.world, lay.place(pr.world), muted_c, DT_VCENTER);
         }
         let chip_bg = tint(bg, fg, 0.07);
         for c in &pr.chips {
             let r = lay.place(c.r);
             fill_round(pixels, stride, height, r, px(7, scale), if c.focused { accent } else { chip_bg }, bg);
-            draw_text(mem, &(c.ws + 1).to_string(), r, if c.focused { bg_c } else { muted_c }, DT_CENTER | DT_VCENTER);
+            draw_text(pixels, canvas, small, &(c.ws + 1).to_string(), r, if c.focused { bg_c } else { muted_c }, DT_CENTER | DT_VCENTER);
         }
         let mode_r = lay.place(pr.mode);
         fill_round(pixels, stride, height, mode_r, px(7, scale), chip_bg, bg);
         let mode = focused_ws.mode;
-        draw_text(mem, mode_label(mode), mode_r, fg_c, DT_CENTER | DT_VCENTER);
-        draw_text(mem, &p.notes, lay.place(pr.notes), muted_c, DT_VCENTER | DT_RIGHT);
+        draw_text(pixels, canvas, small, mode_label(mode), mode_r, fg_c, DT_CENTER | DT_VCENTER);
+        draw_text(pixels, canvas, small, &p.notes, lay.place(pr.notes), muted_c, DT_VCENTER | DT_RIGHT);
     }
     let fade = layout::ease(with(|s| s.fade));
     if fade < 1.0 && panel.is_some() {
@@ -751,7 +717,7 @@ unsafe fn render_pill(pill: HWND) {
             }
         }
     }
-    // GDI no escribe alfa: dentro de la isla el texto debe quedar opaco.
+    // las formas y el fundido no escriben alfa: dentro de la isla todo queda opaco
     for (row, cover) in pixels.chunks_mut(stride as usize).zip(mask.chunks(width as usize)) {
         for (p, a) in row.iter_mut().zip(cover) {
             if *a >= 1.0 {
@@ -761,9 +727,8 @@ unsafe fn render_pill(pill: HWND) {
     }
 
     if !animating {
-        let clock = String::from_utf16_lossy(&text);
         let island = String::from_utf16_lossy(&label);
-        let bar = pill_access::Bar { clock: &clock, temp: &temp, island: &island, pinned: with(|s| s.pinned), mode: focused_ws.mode };
+        let bar = pill_access::Bar { clock: &clock_text, temp: &temp, island: &island, pinned: with(|s| s.pinned), mode: focused_ws.mode };
         accessibility::publish(pill, tr(K::BarName), (width, height), pill_access::nodes(&lay, &bar, panel.as_ref()), None);
     }
     with(|s| {
@@ -777,7 +742,6 @@ unsafe fn render_pill(pill: HWND) {
     let bf = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: (theme.opacity.clamp(0.0, 1.0) * 255.0) as u8, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() };
     let _ = UpdateLayeredWindow(pill, None, Some(&pos), Some(&size), mem, Some(&src), COLORREF(0), Some(&bf), ULW_ALPHA);
 
-    SelectObject(mem, old_font);
 }
 
 // Resorte críticamente amortiguado sobre el ancho y el alto de la isla; dt real para no depender de la resolución del timer.
@@ -2038,18 +2002,6 @@ mod draw_tests {
             STATE.with(|s| *s.borrow_mut() = None);
             let _ = DestroyWindow(pill);
             let _ = DestroyWindow(strip);
-        }
-    }
-
-    #[test]
-    fn empty_text_is_skipped_not_drawn() {
-        unsafe {
-            let mem = CreateCompatibleDC(None);
-            let bmp = CreateCompatibleBitmap(GetDC(None), 100, 50);
-            SelectObject(mem, bmp);
-            for fl in [DT_VCENTER, DT_BOTTOM, DT_TOP, DT_BOTTOM | DT_RIGHT, DT_VCENTER | DT_RIGHT, DT_CENTER | DT_VCENTER] {
-                draw_text(mem, "", layout::R { x: 0, y: 0, w: 50, h: 20 }, COLORREF(0), fl);
-            }
         }
     }
 }

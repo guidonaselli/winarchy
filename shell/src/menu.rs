@@ -90,21 +90,8 @@ pub fn place(at: (i32, i32), size: (i32, i32), anchor: Anchor, mon: (i32, i32, i
 }
 
 unsafe fn measure(labels: &[String], theme: &Theme, scale: f32) -> i32 {
-    let screen = GetDC(None);
-    let mem = CreateCompatibleDC(screen);
-    let font = crate::surface::font(&theme.font_family, -px(font_px(theme), scale), 600, ANTIALIASED_QUALITY);
-    let old = SelectObject(mem, font);
-    let mut widest = px(150, scale);
-    for l in labels {
-        let wide: Vec<u16> = l.encode_utf16().collect();
-        let mut e = SIZE::default();
-        let _ = GetTextExtentPoint32W(mem, &wide, &mut e);
-        widest = widest.max(e.cx + 2 * px(14, scale));
-    }
-    SelectObject(mem, old);
-    let _ = DeleteDC(mem);
-    ReleaseDC(None, screen);
-    widest
+    let widths = labels.iter().map(|l| crate::dock::text_width(l, &theme.font_family, scale, font_px(theme), crate::text::BOLD) + 2 * px(14, scale));
+    widths.fold(px(150, scale), i32::max)
 }
 
 fn font_px(theme: &Theme) -> i32 {
