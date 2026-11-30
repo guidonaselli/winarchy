@@ -53,15 +53,16 @@ Winarchy tiene que sentirse **otra cosa** que Windows de fábrica: una sola supe
 - Vacío: ícono (campana, o luna con No molestar), «Sin notificaciones» y nota («Las nuevas aparecen acá» / «No molestar está activado»); sin chips ni pie, «Borrar todo» deshabilitado.
 
 ## Accesibilidad
-- Las ventanas con acciones publican su árbol por `accessibility`; el menú propio todavía no (deuda).
+- Las ventanas con acciones publican su árbol por `accessibility`.
 - Contraste ≥ 4.5:1 en los themes incluidos, con test: `muted` sobre `background` (`theme.rs`) y la paleta del panel de notificaciones (`center_paint.rs`). `foreground` en las demás superficies: sin verificar.
 
 ## Rendimiento (reglas)
 - Nada de `powershell.exe` en bucles; sondeos del cluster y de la isla a ≤ 1 s, el volumen a 4 Hz.
-- No crear fuente ni DIB por cuadro en superficies que se repintan: el texto de `dock::draw_text` y `draw_paragraph` reutiliza ambos.
+- No crear fuente ni DIB por cuadro en superficies que se repintan. Lo cumplen el texto de `dock::draw_text` y `draw_paragraph` y las superficies del panel de notificaciones y del switcher; el resto figura en la deuda.
 - Al asentarse una animación, matar su temporizador.
 
 ## Deuda de diseño conocida
-- Menú propio sin árbol de accesibilidad, sin filas deshabilitadas ni separadores, sin estado de pulsado y sin estado silenciado en el deslizador.
-- Panel de red sin lista de redes ni Wi-Fi propio: muestra estado y abre los ajustes de Windows.
+- Menú propio sin filas deshabilitadas ni separadores (el aviso de Wi-Fi sin permiso se ve elegible y no hace nada), sin estado de pulsado y sin estado silenciado en el deslizador.
+- La superficie (DIB) se crea en cada pintado en la isla, el dock y su pista, el cluster, los menús, Inicio, la bandeja y el aviso emergente; la isla crea además sus fuentes, y la pista del dock y el menú de aplicaciones la suya.
+- La clave de una red Wi-Fi (nueva, o guardada que ya no conecta) se pide con el diálogo de credenciales de Windows.
 - Brillo sin control en el panel de estado: el clic en el cluster ya no expande la isla, así que solo se alcanza con el mouse sobre la isla.
