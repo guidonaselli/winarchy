@@ -47,7 +47,8 @@ impl Drop for Surface {
 }
 
 thread_local! {
-    static KEPT: RefCell<HashMap<isize, Surface>> = Default::default();
+    // None mientras la superficie está prestada; sin entrada, soltada
+    static KEPT: RefCell<HashMap<isize, Option<Surface>>> = Default::default();
 }
 
 // Préstamo de la superficie de una ventana; vuelve a guardarse al soltarlo.
@@ -71,16 +72,20 @@ impl std::ops::DerefMut for Frame {
 
 impl Drop for Frame {
     fn drop(&mut self) {
-        if let Some(surface) = self.surface.take() {
-            KEPT.with(|kept| kept.borrow_mut().insert(self.key, surface));
-        }
+        let surface = self.surface.take();
+        // soltada durante el préstamo (ventana oculta o destruida): no vuelve a guardarse
+        KEPT.with(|kept| {
+            if let Some(slot) = kept.borrow_mut().get_mut(&self.key) {
+                *slot = surface;
+            }
+        });
     }
 }
 
 unsafe fn lease(hwnd: HWND, size: (i32, i32), fits: impl Fn((i32, i32)) -> bool, wanted: impl Fn((i32, i32)) -> (i32, i32)) -> Option<Frame> {
     let key = hwnd.0 as isize;
     // se saca del mapa: un repintado reentrante crea la suya en vez de escribir sobre esta
-    let held = KEPT.with(|kept| kept.borrow_mut().remove(&key));
+    let held = KEPT.with(|kept| kept.borrow_mut().insert(key, None)).flatten();
     let mut surface = match held {
         Some(surface) if fits(surface.size) => surface,
         held => Surface::new(wanted(held.map_or((0, 0), |s| s.size)))?,
@@ -110,7 +115,7 @@ pub fn release(hwnd: HWND) {
 /// Copia de lo último pintado en una ventana: píxeles y tamaño de su superficie.
 #[cfg(test)]
 pub fn painted(hwnd: HWND) -> Option<(Vec<u32>, (i32, i32))> {
-    KEPT.with(|kept| kept.borrow_mut().get_mut(&(hwnd.0 as isize)).map(|s| (s.pixels().to_vec(), s.size)))
+    KEPT.with(|kept| kept.borrow_mut().get_mut(&(hwnd.0 as isize)).and_then(Option::as_mut).map(|s| (s.pixels().to_vec(), s.size)))
 }
 
 /// Compara el cuadro de una ventana con superficie justa y con una más grande que lo pintado.

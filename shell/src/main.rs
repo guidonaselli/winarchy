@@ -1982,11 +1982,27 @@ mod draw_tests {
             let window = || CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW, w!("STATIC"), w!(""), WS_POPUP, 0, 0, 1, 1, None, None, None, None).unwrap();
             let (pill, strip) = (window(), window());
             let theme = Theme { opacity: 1.0, ..Theme::default() };
-            let mut state = State::new(false, std::env::temp_dir(), theme, PathBuf::new(), 1.0, (pill, strip), RECT { right: 1920, bottom: 1080, ..Default::default() });
-            state.panel = Some(Panel { media: None, weather: None, meters: Vec::new(), notes: "notes".into(), cal: None });
-            state.target_p = Some(0.5);
+            let state = State::new(false, std::env::temp_dir(), theme, PathBuf::new(), 1.0, (pill, strip), RECT { right: 1920, bottom: 1080, ..Default::default() });
             STATE.with(|s| *s.borrow_mut() = Some(state));
-            surface::assert_same_on_a_larger_surface(pill, || render_pill(pill));
+            let _turn = pipe::TEST_GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+            let meters = Panel { media: None, weather: None, meters: vec![(Meter::Cpu, 40, "40%".into()), (Meter::Vol, 80, "80%".into())], notes: "notes".into(), cal: None };
+            let calendar = Panel { meters: Vec::new(), cal: Some(calendar_view((2026, 5), calendar::days_from_civil(2026, 5, 12), false, "UTC 10:00".into())), ..meters.clone() };
+            let progress = pipe::Island { title: "copy".into(), progress: Some(0.5), ..Default::default() };
+            for (panel, island) in [(Some(meters), None), (Some(calendar), None), (None, Some(progress))] {
+                *pipe::ISLAND.lock().unwrap() = island;
+                // a medio fundido y con la caja ya abierta: recorre también el velo del panel
+                with(|s| {
+                    s.was_open = panel.is_some();
+                    s.panel = panel;
+                    (s.cur_w, s.cur_h, s.fade) = (420.0, 320.0, 0.5);
+                });
+                // el reloj no puede cambiar de minuto entre los dos pintados
+                while GetLocalTime().wSecond >= 58 {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+                surface::assert_same_on_a_larger_surface(pill, || render_pill(pill));
+            }
+            *pipe::ISLAND.lock().unwrap() = None;
             STATE.with(|s| *s.borrow_mut() = None);
             let _ = DestroyWindow(pill);
             let _ = DestroyWindow(strip);

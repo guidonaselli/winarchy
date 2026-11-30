@@ -51,6 +51,17 @@ fn a_nested_paint_gets_its_own_surface() {
 }
 
 #[test]
+fn a_release_during_a_paint_is_not_undone() {
+    unsafe {
+        let hwnd = window(14);
+        let leased = frame(hwnd, (16, 16)).unwrap();
+        release(hwnd);
+        drop(leased);
+        assert!(painted(hwnd).is_none());
+    }
+}
+
+#[test]
 fn released_surfaces_give_back_their_gdi_objects() {
     unsafe {
         let count = || GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);

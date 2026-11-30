@@ -58,7 +58,7 @@ Winarchy tiene que sentirse **otra cosa** que Windows de fábrica: una sola supe
 
 ## Rendimiento (reglas)
 - Nada de `powershell.exe` en bucles; sondeos del cluster y de la isla a ≤ 1 s, el volumen a 4 Hz.
-- No crear fuente ni DIB por cuadro: las ventanas layered toman su cuadro de `surface` y las fuentes salen de `surface::font`. La isla y el dock, que cambian de tamaño al animarse, usan `growing_frame` y dibujan con el ancho de fila de la superficie. Las ventanas que se ocultan sueltan la suya.
+- No crear fuente ni DIB por cuadro: las ventanas layered toman su cuadro de `surface` y las fuentes salen de `surface::font`. La isla y el dock, que cambian de tamaño al animarse, usan `growing_frame` y dibujan con el ancho de fila de la superficie. Toda ventana suelta la suya antes de destruirse; Inicio y la bandeja, que son grandes y se abren poco, también al ocultarse.
 - Al asentarse una animación, matar su temporizador.
 
 ## Deuda de diseño conocida

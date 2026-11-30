@@ -3570,15 +3570,23 @@ mod tests {
     fn the_dock_looks_the_same_on_a_larger_surface() {
         use super::*;
         unsafe {
-            let class = WNDCLASSW { lpfnWndProc: Some(tip_proc), lpszClassName: w!("WinarchyShellDock"), ..Default::default() };
-            RegisterClassW(&class);
-            let tip = WNDCLASSW { lpfnWndProc: Some(tip_proc), lpszClassName: w!("WinarchyShellDockTip"), ..Default::default() };
-            RegisterClassW(&tip);
+            // las clases quedan para todo el proceso: llevan los mismos procedimientos que en producción
+            for (name, proc) in [(w!("WinarchyShellDock"), dock_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT), (w!("WinarchyShellDockTip"), tip_proc)] {
+                RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), lpszClassName: name, ..Default::default() });
+            }
             // fuera de toda pantalla: el dock de prueba no se ve
             let rect = RECT { left: -32000, top: -32000, right: -30080, bottom: -30920 };
             let theme = crate::theme::Theme::default();
             let mut d = create_dock(&rect, &theme, &std::env::temp_dir().join("winarchy-no-pins.json")).unwrap();
-            d.items = vec![Item { active: true, ..item("exe:a", "a.exe") }, item("exe:b", "b.exe")];
+            let busy = 0x7E57;
+            d.items = (0..80).map(|n| item(&format!("exe:{n}"), "a.exe")).collect();
+            d.items[0] = Item { active: true, wins: vec![busy], ..d.items[0].clone() };
+            d.flashing.insert(1);
+            let side = px(style(&theme).icon, d.scale);
+            d.icons.insert(("exe:0".into(), side), Icon { w: side, h: side, px: vec![0xFF33_6699; (side * side) as usize] });
+            // estado de progreso normal al 50%, como lo informa una app por ITaskbarList3
+            crate::taskbar::handle(WM_USER + 65, WPARAM(busy as usize), LPARAM(2));
+            crate::taskbar::handle(WM_USER + 64, WPARAM(busy as usize), LPARAM(32767));
             d.hover = Some(1);
             d.motion = false;
             let hwnd = d.hwnd;
