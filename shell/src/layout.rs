@@ -408,12 +408,13 @@ pub enum Switch {
 }
 
 // `asked`: workspace recién pedido, quizá sin confirmar; el segundo clic de un doble clic no le cambia el modo
-pub fn switch(hit: Hit, focused: usize, right: bool, asked: Option<usize>) -> Option<Switch> {
-    let focused = asked.unwrap_or(focused);
+pub fn switch(hit: Hit, reported: usize, right: bool, asked: Option<usize>) -> Option<Switch> {
+    let focused = asked.unwrap_or(reported);
     match (hit, right) {
         (Hit::Workspace(i), false) if i == focused => asked.is_none().then_some(Switch::CycleMode),
         (Hit::Workspace(i), false) => Some(Switch::Focus(i)),
-        (Hit::Workspace(i), true) => Some(Switch::LayoutMenu((i != focused || asked.is_some()).then_some(i))),
+        // repetir el foco sobre lo ya confirmado le quitaría el menú abierto
+        (Hit::Workspace(i), true) => Some(Switch::LayoutMenu((i != reported || i != focused).then_some(i))),
         (Hit::Mode, false) => Some(Switch::CycleMode),
         (Hit::Mode, true) => Some(Switch::LayoutMenu(None)),
         _ => None,
@@ -502,6 +503,8 @@ mod tests {
         assert_eq!(switch(Hit::Workspace(2), 2, false, Some(2)), None);
         assert_eq!(switch(Hit::Workspace(1), 1, false, Some(2)), Some(Focus(1)));
         assert_eq!(switch(Hit::Workspace(2), 1, true, Some(2)), Some(LayoutMenu(Some(2))));
+        assert_eq!(switch(Hit::Workspace(2), 2, true, Some(2)), Some(LayoutMenu(None)));
+        assert_eq!(switch(Hit::Workspace(2), 2, true, Some(3)), Some(LayoutMenu(Some(2))));
     }
 
     #[test]

@@ -1330,7 +1330,7 @@ unsafe fn switch_workspace(hit: Hit, right: bool) {
     }
     match action {
         layout::Switch::Focus(i) => komorebi::focus_workspace(monitor, i),
-        layout::Switch::CycleMode => komorebi::cycle_mode(),
+        layout::Switch::CycleMode => komorebi::cycle_mode(monitor),
         layout::Switch::LayoutMenu(i) => komorebi::layout_menu(i.map(|i| (monitor, i)), state_dir.parent().map(Path::to_path_buf).unwrap_or_default()),
     }
 }

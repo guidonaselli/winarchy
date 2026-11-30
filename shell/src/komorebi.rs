@@ -287,8 +287,9 @@ pub fn spawn_komorebi_watch(root: std::path::PathBuf) {
     });
 }
 
-pub fn cycle_mode() {
-    tell_ahk(WM_CYCLE_MODE);
+// el monitor viaja en el mensaje: al activar por accesibilidad el puntero puede estar en otro
+pub fn cycle_mode(monitor: usize) {
+    tell_ahk(WM_CYCLE_MODE, monitor + 1);
 }
 
 static MENU_TURN: AtomicU32 = AtomicU32::new(0);
@@ -300,7 +301,7 @@ pub fn cancel_layout_menu() {
 
 // el menú se pide recién cuando komorebi confirma el cambio: antes, el foco del workspace nuevo lo cerraría
 pub fn layout_menu(switch_to: Option<(usize, usize)>, root: std::path::PathBuf) {
-    let Some((monitor, workspace)) = switch_to else { return tell_ahk(WM_LAYOUT_MENU) };
+    let Some((monitor, workspace)) = switch_to else { return tell_ahk(WM_LAYOUT_MENU, 0) };
     let turn = MENU_TURN.load(Ordering::Relaxed);
     std::thread::spawn(move || {
         focus_workspace(monitor, workspace);
@@ -310,14 +311,14 @@ pub fn layout_menu(switch_to: Option<(usize, usize)>, root: std::path::PathBuf) 
                 return;
             }
             if CURRENT.lock().unwrap().get(monitor).is_some_and(|w| w.focused == workspace) {
-                return tell_ahk(WM_LAYOUT_MENU);
+                return tell_ahk(WM_LAYOUT_MENU, 0);
             }
         }
         crate::boot_log(&root, &format!("layout menu dropped: komorebi did not report monitor {monitor} workspace {workspace} within 1 s"));
     });
 }
 
-fn tell_ahk(message: u32) {
+fn tell_ahk(message: u32, wparam: usize) {
     use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, GetWindowThreadProcessId};
     if let Some(h) = ahk_window() {
         unsafe {
@@ -325,7 +326,7 @@ fn tell_ahk(message: u32) {
             let mut pid = 0;
             GetWindowThreadProcessId(h, Some(&mut pid));
             let _ = AllowSetForegroundWindow(pid);
-            let _ = PostMessageW(h, message, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(h, message, WPARAM(wparam), LPARAM(0));
         }
     }
 }
