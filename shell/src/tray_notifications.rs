@@ -1,4 +1,4 @@
-use crate::dock::{blend, draw_label, draw_text, fill_round_a};
+use crate::dock::{blend, draw_label, draw_paragraph, draw_text, fill_round_a};
 use windows::Win32::Graphics::Gdi::DT_LEFT;
 use crate::layout::{px, R};
 use crate::theme::{rgb, Theme};
@@ -335,46 +335,6 @@ fn render(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, theme: &Theme, scale: f32,
         ReleaseDC(None, screen);
         updated
     }
-}
-
-unsafe fn draw_paragraph(buf: &mut [u32], stride: i32, rows: i32, rect: R, text: &str, family: &str, scale: f32, fg: (u8, u8, u8), font_size: i32) {
-    if text.is_empty() {
-        return;
-    }
-    let wide: Vec<u16> = text.encode_utf16().collect();
-    let family: Vec<u16> = family.encode_utf16().chain(Some(0)).collect();
-    let screen = GetDC(None);
-    let mem = CreateCompatibleDC(screen);
-    let bmi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: rect.w, biHeight: -rect.h, biPlanes: 1, biBitCount: 32, biCompression: 0, ..Default::default() }, ..Default::default() };
-    let mut bits = std::ptr::null_mut();
-    if let Ok(dib) = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
-        let old = SelectObject(mem, dib);
-        let font = CreateFontW(-px(font_size.max(11), scale), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, ANTIALIASED_QUALITY.0 as u32, 0, PCWSTR(family.as_ptr()));
-        let old_font = SelectObject(mem, font);
-        let src = std::slice::from_raw_parts_mut(bits as *mut u32, (rect.w * rect.h) as usize);
-        src.fill(0);
-        SetBkMode(mem, TRANSPARENT);
-        SetTextColor(mem, COLORREF(0x00FF_FFFF));
-        let mut copy = wide.clone();
-        let mut target = RECT { left: 0, top: 0, right: rect.w, bottom: rect.h };
-        DrawTextW(mem, &mut copy, &mut target, DT_LEFT | DT_TOP | DT_NOPREFIX | DT_WORDBREAK | DT_END_ELLIPSIS);
-        for y in 0..rect.h {
-            for x in 0..rect.w {
-                let p = src[(y * rect.w + x) as usize];
-                let coverage = ((p >> 16) & 255).max((p >> 8) & 255).max(p & 255);
-                let (dx, dy) = (rect.x + x, rect.y + y);
-                if coverage > 0 && dx >= 0 && dy >= 0 && dx < stride && dy < rows {
-                    blend(&mut buf[(dy * stride + dx) as usize], ((coverage * fg.0 as u32 / 255) << 16) | ((coverage * fg.1 as u32 / 255) << 8) | (coverage * fg.2 as u32 / 255) | (coverage << 24));
-                }
-            }
-        }
-        SelectObject(mem, old_font);
-        let _ = DeleteObject(font);
-        SelectObject(mem, old);
-        let _ = DeleteObject(dib);
-    }
-    let _ = DeleteDC(mem);
-    ReleaseDC(None, screen);
 }
 
 fn publish() {
