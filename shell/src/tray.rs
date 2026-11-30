@@ -85,6 +85,13 @@ pub struct BalloonRequest {
     pub icon: Option<(u32, u32, Vec<u8>)>,
 }
 
+impl BalloonRequest {
+    // sin ventana ni callback es un toast de Windows reenviado: el panel ya lo lista
+    pub fn relayed(&self) -> bool {
+        self.hwnd == 0 && self.callback == 0
+    }
+}
+
 #[derive(Default)]
 pub struct BalloonQueue {
     current: Option<BalloonRequest>,
@@ -112,6 +119,13 @@ impl BalloonQueue {
         self.current.take();
         self.current = self.pending.pop_front();
         self.current.clone()
+    }
+
+    // Quita los toasts que esperan turno y devuelve sus números.
+    pub fn drop_relayed(&mut self) -> Vec<u64> {
+        let dropped = self.pending.iter().filter(|r| r.relayed()).map(|r| r.sequence).collect();
+        self.pending.retain(|r| !r.relayed());
+        dropped
     }
 
     pub fn finish_if(&mut self, expected: &BalloonRequest) -> Option<(BalloonRequest, Option<BalloonRequest>)> {
@@ -479,6 +493,12 @@ fn ingest_packet(packet: Packet) -> bool {
     if removed.is_some() { crate::tray_notifications::dismiss(); }
     if next.is_some() { crate::tray_notifications::start(); }
     icon_changed || balloon_changed || has_balloon
+}
+
+// El panel ya los mostró: al cerrarlo no deben asomarse.
+pub fn drop_queued_toasts() {
+    let dropped = BALLOONS.lock().unwrap().drop_relayed();
+    toast_targets().lock().unwrap().retain(|sequence, _| !dropped.contains(sequence));
 }
 
 fn enqueue_balloon(balloon: BalloonRequest) {

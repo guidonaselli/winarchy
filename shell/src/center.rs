@@ -254,6 +254,7 @@ pub fn toggle(mon: (i32, i32, i32, i32), bottom: bool, scale: f32, theme: &Theme
     };
     images::retry_failed();
     COVERING.store(true, Ordering::Relaxed);
+    crate::tray::drop_queued_toasts();
     crate::tray_notifications::recheck();
     refresh(true);
     unsafe {
@@ -391,6 +392,10 @@ unsafe fn watch(h: HWND) {
 }
 
 fn activate(hit: Hit) {
+    // mientras se desvanece la ventana todavía recibe clics
+    if !is_open() {
+        return;
+    }
     match hit {
         Hit::Quiet => {
             wpn::set_quiet(!wpn::quiet());
@@ -426,11 +431,11 @@ fn activate(hit: Hit) {
         }
         Hit::Open(key) => {
             // sin app no hay qué abrir, y descartar sin abrir sería perder el aviso
-            let Some(target) = with(|p| p.data.find(key).and_then(wpn::open_toast)).flatten() else { return };
+            let Some((toast, target)) = with(|p| p.data.find(key).and_then(|t| Some((t.clone(), wpn::open_toast(t)?)))).flatten() else { return };
             // se descarta antes de lanzar para que un fallo inmediato no llegue primero; si no abre, vuelve
             wpn::dismiss(&[key]);
             // se lanza antes de cerrar: la app hereda el primer plano
-            crate::dock_menu::launch_or(&target, "", Box::new(move || wpn::restore(key)));
+            crate::dock_menu::launch_or(&target, "", Box::new(move || wpn::restore(toast)));
             close();
         }
         Hit::Close(key) | Hit::Dismiss(key) => {

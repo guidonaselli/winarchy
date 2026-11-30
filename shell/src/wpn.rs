@@ -56,9 +56,13 @@ impl Store {
         self.unsaved = true;
     }
 
-    // La próxima lectura de la base lo vuelve a listar.
-    fn restore(&mut self, key: Key) {
-        self.unsaved |= self.dismissed.remove(&key);
+    fn restore(&mut self, toast: Toast) {
+        if self.dismissed.remove(&toast.key()) {
+            self.unsaved = true;
+            // la lista va de la más nueva a la más vieja
+            let at = self.live.partition_point(|t| t.key() > toast.key());
+            self.live.insert(at, toast);
+        }
     }
 
     fn load(&mut self, state_dir: &Path) {
@@ -142,8 +146,10 @@ pub fn dismiss(keys: &[Key]) {
     std::thread::spawn(flush);
 }
 
-pub fn restore(key: Key) {
-    STORE.lock().unwrap().restore(key);
+pub fn restore(toast: Toast) {
+    STORE.lock().unwrap().restore(toast);
+    changed();
+    std::thread::spawn(flush);
 }
 
 // No molestar: no se asoma ningún aviso, tampoco los globos de la bandeja; los toasts siguen entrando al panel.
@@ -366,6 +372,16 @@ pub fn app_label(app: &str) -> String {
     name.rsplit('.').next().unwrap_or(name).to_string()
 }
 
+// cargar un recurso de otra ruta puede colgar el hilo de interfaz si es de red
+fn local_indirect(source: &str) -> bool {
+    let source = source.to_ascii_lowercase();
+    // "@{" admite un paquete o la ruta de un .pri
+    if let Some(resource) = source.strip_prefix("@{") {
+        return !resource.split('?').next().unwrap_or_default().contains(['\\', '/', ':']);
+    }
+    [r"@%systemroot%\", r"@%windir%\", r"@%programfiles%\", r"@%programfiles(x86)%\"].iter().any(|prefix| source.starts_with(prefix))
+}
+
 // Nombre que registra una app sin acceso en el Inicio para firmar sus toasts.
 pub fn registered_name(app: &str) -> Option<String> {
     use windows::core::{HSTRING, PCWSTR};
@@ -384,6 +400,10 @@ pub fn registered_name(app: &str) -> Option<String> {
         // "@archivo,-id" apunta al texto localizado
         if buf[0] == u16::from(b'@') {
             let source = buf;
+            let end = source.iter().position(|c| *c == 0).unwrap_or(source.len());
+            if !local_indirect(&String::from_utf16_lossy(&source[..end])) {
+                return None;
+            }
             unsafe { windows::Win32::UI::Shell::SHLoadIndirectString(PCWSTR(source.as_ptr()), &mut buf, None) }.ok()?;
         }
         let end = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
@@ -514,14 +534,25 @@ mod tests {
     }
 
     #[test]
-    fn a_restored_notification_is_listed_again() {
+    fn a_restored_notification_is_listed_again_in_its_place() {
         let mut store = Store::default();
-        let all = [Toast { id: 1, arrival: 10, ..Default::default() }];
+        let all = [1, 2, 3].map(|id| Toast { id, arrival: id * 10, ..Default::default() });
         store.refresh(&all);
-        store.dismiss(&[all[0].key()]);
-        store.restore(all[0].key());
-        assert!(store.refresh(&all));
-        assert_eq!(store.live, all);
+        let listed = store.live.clone();
+        store.dismiss(&[all[1].key()]);
+        store.restore(all[1].clone());
+        assert_eq!(store.live, listed);
+        assert!(!store.refresh(&all));
+    }
+
+    #[test]
+    fn a_registered_name_never_loads_from_the_network() {
+        for source in ["@{Pkg_1.0_x64__abc?ms-resource://Pkg/Resources/Name}", r"@%SystemRoot%\system32\x.dll,-1", r"@%ProgramFiles%\a\b.dll,-2"] {
+            assert!(local_indirect(source), "{source}");
+        }
+        for source in [r"@\\server\share\x.dll,-1", "@//server/x.dll,-1", r"@Z:\x.dll,-1", r"@%SHARE%\x.dll,-1", "@x.dll,-1", r"@{\\server\share\r.pri?ms-resource://a/b}", r"@{Z:\r.pri?ms-resource://a/b}"] {
+            assert!(!local_indirect(source), "{source}");
+        }
     }
 
     #[test]

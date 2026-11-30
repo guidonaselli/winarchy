@@ -82,9 +82,7 @@ pub fn availability(request: &BalloonRequest) -> Availability {
 }
 
 fn current_availability(request: &BalloonRequest, shown: bool) -> Availability {
-    // sin ventana ni callback es un toast reenviado: el panel ya lo lista
-    let relayed = request.hwnd == 0 && request.callback == 0;
-    availability_for_state(crate::wpn::quiet(), crate::center::covering(), relayed, notification_state(), request.flags, request.realtime, shown)
+    availability_for_state(crate::wpn::quiet(), crate::center::covering(), request.relayed(), notification_state(), request.flags, request.realtime, shown)
 }
 
 fn availability_for_state(quiet: bool, panel: bool, relayed: bool, state: Option<i32>, flags: u32, realtime: bool, shown: bool) -> Availability {
