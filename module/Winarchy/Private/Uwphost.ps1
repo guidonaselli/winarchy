@@ -38,7 +38,7 @@ function Sync-WinarchyUwphostBinary {
     $pin = (Import-WinarchyToml -Path (Join-Path $root 'versions.lock.toml'))['uwphost']?['sha256']
     if (-not $pin) {
         if (Test-Path $exe) { return }
-        throw 'No UWP host binary: no release pins one yet. Build it with: cargo build --release (in uwphost\).'
+        throw 'No UWP host binary and none is pinned in versions.lock.toml. Build it with: cargo build --release (in uwphost\).'
     }
     if ((Test-Path $exe) -and (Get-FileHash $exe -Algorithm SHA256).Hash -eq $pin.ToUpperInvariant()) { return }
     $null = Install-WinarchyUwphostRelease

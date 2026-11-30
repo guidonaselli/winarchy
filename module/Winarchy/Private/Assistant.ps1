@@ -155,7 +155,7 @@ function Test-WinarchyAssistantMigrationUncertain {
 
 function Start-WinarchyAssistant {
     $exe = Get-WinarchyAssistantExe
-    if (-not $exe) { throw 'winarchy-assistant.exe not found: build it with `cargo build --release` in assistant\ (release asset pending).' }
+    if (-not $exe) { throw 'winarchy-assistant.exe not found: build it with `cargo build --release` in assistant\.' }
     if (Test-WinarchyAssistantRunning) { return }
     if (Test-WinarchyAssistantMigrationUncertain) { throw 'Cannot safely start the assistant while a same-session process cannot be classified; retry after Windows process query access is restored.' }
     $env:WINARCHY_ROOT = Get-WinarchyRoot
