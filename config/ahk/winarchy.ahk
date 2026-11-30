@@ -3320,8 +3320,15 @@ $#v::Send(InTerminal() ? '^+v' : '^v')           ; paste ($: SUPER+Ctrl+V sends 
 #Include *i %A_ScriptDir%\user.ahk
 
 OpenFiles() {
-    exe := EnvGet('LOCALAPPDATA') '\Programs\winarchy-files\winarchy-files.exe'
-    Run(FileExist(exe) ? '"' exe '"' : 'explorer.exe')
+    for exe in [EnvGet('LOCALAPPDATA') '\Programs\winarchy-files\winarchy-files.exe', StateDir '\bin\winarchy-files.exe', RepoRoot '\files\target\release\winarchy-files.exe'] {
+        if FileExist(exe) {
+            EnvSet('WINARCHY_FILES_THEME', RepoRoot '\config\files\theme.json')
+            EnvSet('WINARCHY_FILES_SETTINGS', StateDir '\files-settings.json')
+            Run('"' exe '"')
+            return
+        }
+    }
+    Run('explorer.exe')
 }
 
 AhkStarted := true   ; fin del arranque

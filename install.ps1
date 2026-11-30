@@ -59,7 +59,9 @@ $coreVersions = Get-WinarchyCoreVersions -Lock $lock
 # -SkipPackages (la migración de `winarchy update --self`) igual tiene que traer los
 # componentes core que falten: si no, un core nuevo nunca llega a quien ya tenía Winarchy
 # y el stack queda apuntando a un exe inexistente.
-$packageIds = if ($SkipPackages) { @($coreVersions.Keys) } else { @($lock['winget'].Keys) }
+# los runtimes de Files van aparte del core: sin ellos el exe que baja `winarchy files` no arranca
+$runtimeIds = 'Microsoft.VCRedist.2015+.x64', 'Microsoft.WindowsAppRuntime.2'
+$packageIds = if ($SkipPackages) { @($coreVersions.Keys) + $runtimeIds } else { @($lock['winget'].Keys) }
 if ($SkipPackages) { Write-WinarchyInfo 'Checking that the core components are present...' }
 $failedPackages = @()
 $optional = $lock['winget-optional']
