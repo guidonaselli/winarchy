@@ -4724,10 +4724,23 @@ Describe 'Update-WinarchyAssistant' {
 }
 
 Describe 'Get-WinarchyFilesRuntime' {
-    It 'only counts a Windows App Runtime 2.4 or newer' {
+    It 'only counts an x64 Windows App Runtime 2.4 or newer' {
         InModuleScope Winarchy {
-            Mock Get-AppxPackage { [pscustomobject]@{ Version = '2.2.0.0' }; [pscustomobject]@{ Version = '2.10.0.0' } }
+            Mock Get-AppxPackage {
+                [pscustomobject]@{ Version = '2.2.0.0'; Architecture = 'X64' }
+                [pscustomobject]@{ Version = '2.9.0.0'; Architecture = 'X86' }
+                [pscustomobject]@{ Version = '2.10.0.0'; Architecture = 'X64' }
+            }
             @(Get-WinarchyFilesRuntime).Version | Should -Be '2.10.0.0'
+        }
+    }
+
+    It 'reports a failed query as no runtime instead of throwing' {
+        InModuleScope Winarchy {
+            Mock Get-AppxPackage { throw 'deployment service unavailable' }
+            Mock Write-WinarchyWarn { }
+            Get-WinarchyFilesRuntime | Should -BeNullOrEmpty
+            Should -Invoke Write-WinarchyWarn -Times 1
         }
     }
 }

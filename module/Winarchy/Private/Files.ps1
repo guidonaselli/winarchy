@@ -25,8 +25,12 @@ function Start-WinarchyFiles {
 }
 
 function Get-WinarchyFilesRuntime {
-    Get-AppxPackage -Name 'Microsoft.WindowsAppRuntime.2*' -ErrorAction SilentlyContinue |
-        Where-Object { [version]$_.Version -ge [version]'2.4' }
+    # un fallo de Appx es terminante aun con SilentlyContinue y cortaría la migración
+    try {
+        Get-AppxPackage -Name 'Microsoft.WindowsAppRuntime.2*' -ErrorAction Stop |
+            Where-Object { "$($_.Architecture)" -eq 'X64' -and [version]$_.Version -ge [version]'2.4' }
+    }
+    catch { Write-WinarchyWarn "Could not query the Windows App Runtime: $($_.Exception.Message)" }
 }
 
 function Install-WinarchyFilesBinary {
