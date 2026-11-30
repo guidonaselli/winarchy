@@ -14,8 +14,11 @@ What the shell draws and owns when Explorer is gone:
 - **Dock** per monitor with live DWM thumbnails, drag-and-drop to open files with an app, jump-list recents,
   a tray flyout with the real tray icons and a system cluster (Quick Settings, clock, show desktop).
 - **Alt+Tab** across every workspace, with live thumbnails of the visible ones; holding `Alt` and stepping only previews, the window changes when you release.
-- **Desktop** with icons, wallpaper and the context menu; Windows notifications as toasts, and `Win+N` or the bell
-  replays the last five (there is no persistent notification list yet).
+- **Desktop** with icons, wallpaper and the context menu; Windows notifications as toasts, and a notification panel
+  (`Win+N` or the dock clock): grouped by time, filtered by app, busy apps stacked, with Do not disturb and a local
+  dismiss list that does not touch the Windows one. Do not disturb silences every popup, tray balloons included:
+  toasts still reach the panel, balloons are discarded. While the panel is open no popup covers it (a tray balloon
+  waits until it closes), and a notification whose app cannot be opened stays in the list.
 - **Volume keys** (`Volume_Up/Down/Mute`) through AutoHotkey, with the volume OSD in the island.
 - **Run dialog** on `Win+Alt+R`.
 - **Files**, a native file manager in Rust (`files/`), is what `Win+E` opens when it is installed.

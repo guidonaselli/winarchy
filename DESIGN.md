@@ -3,14 +3,14 @@
 Winarchy tiene que sentirse **otra cosa** que Windows de fábrica: una sola superficie oscura y silenciosa, tipografía mono, un único acento y movimiento corto que explica en vez de decorar. Este archivo documenta lo que ya existe en la shell nativa (`shell/`) y las reglas para lo que se agregue. La app Files tiene el suyo en `files/DESIGN.md`; ambos comparten theme.
 
 ## Principios
-1. **Un theme manda.** Color, fuente y acento salen de `themes/<nombre>/theme.toml` → `config/shell/theme.json`. Ningún color en código. Una superficie nueva lee `Theme`, no define paleta.
+1. **Un theme manda.** Color, fuente y acento salen de `themes/<nombre>/theme.toml` → `config/shell/theme.json`. Ningún color en código. Una superficie nueva lee `Theme`, no define paleta propia: a lo sumo deriva tonos de él.
 2. **Nada de controles de sistema a la vista.** Menús, deslizadores y paneles se dibujan con el theme. Un `TrackPopupMenu` o un control común en una captura es un defecto.
 3. **Densidad baja, información alta.** Una línea por dato, mono, sin íconos decorativos ni emoji. El estado se lee de un vistazo (hora, app de origen, porcentaje).
 4. **Movimiento que explica.** Entrar, salir o cambiar de estado se anima; lo demás no. Todo respeta «efectos de animación» de Windows (`dock::motion_enabled`).
 5. **Cero sorpresa del sistema.** Lo que Windows hacía y Winarchy reemplaza (menús, OSD, notificaciones, Inicio, bandeja) no puede degradarse a una versión sin theme ni quedar a medias.
 
 ## Tokens
-- **Color** (`shell/src/theme.rs`): `background`, `foreground`, `accent`, `urgent`, `muted`, más `opacity`. Derivados en el motor de themes: `accent_ui`, `urgent_ui`, `on_accent`. 24 themes en `themes/`.
+- **Color** (`shell/src/theme.rs`): `background`, `foreground`, `accent`, `urgent`, `muted`, más `opacity`. Derivados en el motor de themes: `accent_ui`, `urgent_ui`, `on_accent`. 24 themes en `themes/`. Al cargar el theme, la shell acerca `muted` a blanco o negro hasta 4.5:1 sobre `background`; un `muted` puesto en `user.json` queda tal cual.
 - **Fuente:** `font_family` del theme (por defecto `JetBrainsMono NF`) para todo el texto, peso 600 en etiquetas del dock y menús, 500 en texto corrido. Íconos: `Segoe MDL2 Assets`.
 - **Radios (DIP):** isla 14, menús y paneles 12, celdas y filas 8–10, riel de deslizador 3. El dock usa `dock_radius` (16, rango 0–24).
 - **Espaciado (DIP):** relleno de panel 6, relleno horizontal de fila 14, fila de menú 30, celda de dock 40, separación de dock 4 (0–12), ancho de panel de la isla 300. Constantes en `layout.rs`, `dock.rs`, `start.rs`, `tray_flyout.rs`, `menu.rs`.
@@ -20,34 +20,45 @@ Winarchy tiene que sentirse **otra cosa** que Windows de fábrica: una sola supe
 ## Superficies
 | Superficie | Qué es | Archivo |
 |---|---|---|
-| Isla | Píldora superior con hora, workspaces, medios y OSD; se expande en panel (calendario, agenda, notificaciones paginadas, medidores) | `main.rs`, `layout.rs` |
+| Isla | Píldora superior con hora, workspaces, medios y OSD; se expande en panel (calendario, agenda, medidores) | `main.rs`, `layout.rs` |
 | Dock | Barra 48 con celdas de 40, hover escala 1.14, miniatura DWM, lugares anclables | `dock.rs`, `dock_menu.rs` |
 | Cluster | Píldora derecha del dock: red/volumen/batería, reloj, escritorio, bandeja | `cluster.rs` |
 | Panel de estado | Clic izquierdo en red/volumen/batería: estado o deslizador sobre los ajustes | `cluster.rs`, `menu.rs` |
 | Menú propio | Modal, tematizado, teclado y mouse; reemplaza todo `TrackPopupMenu` | `menu.rs` |
 | Inicio | Búsqueda, pines, grilla, lugares, energía | `start.rs`, `start_model.rs` |
 | Bandeja | Flyout de 6 columnas con íconos reales | `tray_flyout.rs` |
-| Toast | Aviso con franja de acento, clic abre la app | `tray_notifications.rs` |
+| Toast | Aviso con franja de acento, clic abre la app; con el panel de notificaciones abierto no aparece (un globo de bandeja espera) | `tray_notifications.rs` |
+| Panel de notificaciones | Lateral derecho flotante: secciones por momento, chips por app, pilas (más de 3 por app y sección), fila elegida con texto completo y acciones | `center.rs`, `center_model.rs`, `center_view.rs`, `center_paint.rs` |
 | Switcher | Alt+Tab con miniaturas | `switcher.rs` |
 
 ## Movimiento
 - Resorte críticamente amortiguado para la isla (`OMEGA` 30, dt ≤ 50 ms); easing cúbico para dock (160 ms), Inicio (160), flyout (180), menú (140); entrada con desplazamiento corto (8–16 px) más fundido.
 - Hover 120 ms, resaltado de fila por fundido.
 - Los temporizadores se apagan al asentarse: nada de repintar en reposo.
-- Switcher instantáneo para que Alt+Tab siga al teclado; el OSD suaviza progreso. La isla, el OSD, Inicio y la bandeja respetan «efectos de animación» de Windows (`dock::motion_enabled`).
+- Switcher instantáneo para que Alt+Tab siga al teclado; el OSD suaviza progreso. La isla, el OSD, Inicio, la bandeja y el panel de notificaciones respetan «efectos de animación» de Windows (`dock::motion_enabled`).
 
 ## Menús y paneles
 - Un solo componente (`menu::pick` / `pick_with`): fila de 30, resaltado con acento al 30 %, ↑/↓/Enter/Esc, cierra al perder foco o clic afuera.
 - Cabecera opcional: línea de estado o deslizador (clic, arrastre, rueda de ±2 %).
 - Los menús del shell de Windows (menú de ícono de escritorio, ícono de bandeja de terceros) son del sistema por diseño y no se tematizan.
 
+### Panel de notificaciones
+- Paleta derivada de `background`, `foreground` y `accent` (% sobre `background`): `raised` 6 (fg), `lifted` 11 (fg), `selected` 16 (accent), bordes de pila 16 y 10 (fg). No usa `muted`: en varios themes es un gris de texto y deja ilegible lo que se escriba encima.
+- Pisos: ≥ 4.5:1 para texto y `dim` (fg 72 %) sobre `bg`/`raised`/`lifted`/`selected`, encabezados de sección sobre `bg` y texto sobre acento; ≥ 3:1 para relleno de acento y contorno (`bg`) y aro de fila elegida (`bg`, `selected`). Deshabilitado (fg 45 %) sin piso. Fondo con la opacidad del dock (los pisos se calculan contra el color opaco).
+- Medidas (DIP): ancho 340, separación 10 del borde, sin tapar el dock; radios: panel 12, fila 9, botones, pila e imagen 8, ✕ 6, chips píldora.
+- Fila elegida: fondo `selected` y aro de 1, texto pleno y completo, imagen de 96, Abrir (acento) y Descartar. Hover (120 ms): `raised` (`lifted` si está apilada) y ✕ en lugar de la hora. Foco: aro `text` de 1.5, separado 2, en botones, chips y pilas.
+- Pilas: encabezado con app y «+N más» / «ver menos»; cerrada muestra 3 filas y dos bordes que asoman 10. Con filtro no se apila; ←/→ cierra y abre.
+- Pie (solo con avisos): divisor de 1 y dos líneas `dim` de atajos.
+- Movimiento (cúbico): abrir/cerrar 180 ms con desliz de 16 y fundido; lista 160 ms, cada elemento interpola arriba y alto recortado a su franja y lo nuevo se despliega donde termina lo anterior. Si los elementos se cruzarían, la rueda o un cambio de filtro: salta.
+- Vacío: ícono (campana, o luna con No molestar), «Sin notificaciones» y nota («Las nuevas aparecen acá» / «No molestar está activado»); sin chips ni pie, «Borrar todo» deshabilitado.
+
 ## Accesibilidad
 - Las ventanas con acciones publican su árbol por `accessibility`; el menú propio todavía no (deuda).
-- Contraste de texto sobre `background` ≥ 4.5:1 en los 24 themes: sin verificar.
+- Contraste ≥ 4.5:1 en los themes incluidos, con test: `muted` sobre `background` (`theme.rs`) y la paleta del panel de notificaciones (`center_paint.rs`). `foreground` en las demás superficies: sin verificar.
 
 ## Rendimiento (reglas)
 - Nada de `powershell.exe` en bucles; sondeos del cluster y de la isla a ≤ 1 s, el volumen a 4 Hz.
-- No crear fuente ni DIB por cuadro en superficies que se repintan; hoy lo hacen el dock, el cluster y los toasts (deuda: cachear).
+- No crear fuente ni DIB por cuadro en superficies que se repintan: el texto de `dock::draw_text` y `draw_paragraph` reutiliza ambos; los toasts todavía crean su fuente y su DIB (deuda: cachear).
 - Al asentarse una animación, matar su temporizador.
 
 ## Deuda de diseño conocida

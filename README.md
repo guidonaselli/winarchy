@@ -159,7 +159,7 @@ that updates never touch, runtime state lives in `state/`, snapshots in `backups
 
 - Windows foreground and focus rules sometimes need small workarounds.
 - Apps that expose little theming stay only partly themed.
-- Notifications are Windows toasts; without Explorer there is no persistent notification list.
+- Notifications are Windows toasts, listed in the shell's own panel (`SUPER+N`); it opens the app, without toast buttons.
 
 ## Credits
 

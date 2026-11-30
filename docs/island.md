@@ -2,7 +2,7 @@
 
 - a notch glued to the screen edge (flat on the edge, rounded below) with workspace dots and a clock;
   it opens on hover (120 ms) or `SUPER+I` into a panel with media controls, CPU/RAM/volume meters,
-  workspace chips, the weather and only the notes that matter (battery, notifications, game mode)
+  workspace chips, the weather and only the notes that matter (battery, game mode)
 - click a workspace dot or chip to switch to it, the pin button to keep the panel open (it stays until
   you press it again), the weather row to open the forecast in your browser, the VOL bar to set the
   volume, CPU or RAM to open Task Manager; scroll over it for volume, middle-click to mute; with
