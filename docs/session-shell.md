@@ -32,8 +32,7 @@ supervises it, restarts it after a crash or a hang, and after repeated failures 
 without it until the next sign-in (`winarchy uwphost status` and `retry`). Without network on first use it retries
 and gives up until the next sign-in.
 
-Its limits today: verified in Windows Sandbox at 100 % scaling and on one real machine; no release ships its binary
-yet (build it with `cargo build --release` in `uwphost/`); minimizing and restoring a Store app leaves it blank
+Its limits today: verified in Windows Sandbox at 100 % scaling and on one real machine; minimizing and restoring a Store app leaves it blank
 (close and reopen it); Game Bar shows nothing and the touch keyboard is not registered. Apps left open across a host
 restart are closed by the new one, because Windows refuses to activate them again. If you need Store apps you can
 count on, stay in coexistence mode (`winarchy shell deactivate`).
