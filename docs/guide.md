@@ -48,7 +48,8 @@ own additions; games that come from the shipped catalog stay registered.
 Every workspace is in one of three modes, like Omarchy 4.5: **tiling** (BSP), **scrolling**
 (a strip of columns) or **floating** (windows stay where you put them, as in plain Windows).
 `SUPER+Shift+L` cycles the focused workspace forward and `SUPER+Alt+Shift+L` back; the
-`SUPER+Alt+Space` layout menu picks one directly. Each workspace keeps its own mode.
+`SUPER+Alt+Space` layout menu picks one directly. Each workspace keeps its own mode. In the
+Winarchy Island, clicking the focused workspace cycles it too and a right click opens the layout menu.
 
 The mode is saved to `config/windows.toml` (machine data, gitignored) a moment after you
 change it, and `winarchy reload` or a komorebi restart restores it. `winarchy mode` lists the

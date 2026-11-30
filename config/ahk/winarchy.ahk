@@ -1643,7 +1643,8 @@ ShellResponsive(pid) {
 ; komorebi can lose a monitor when a display powers off and on, and only a restart brings it
 ; back. No polling: WM_DISPLAYCHANGE, checked once komorebi had time to reconcile the burst.
 OnMessage(0x7E, (*) => SetTimer(HealMonitors, -20000))
-OnMessage(0x8000 + 21, (*) => CycleWorkspaceMode(1))   ; clic en el glifo de modo de la Isla
+OnMessage(0x8000 + 21, (*) => CycleWorkspaceMode(1))   ; clic en el modo o en el workspace enfocado de la Isla
+OnMessage(0x8000 + 22, (*) => SetTimer(() => OpenPicker('layout'), -1))   ; clic derecho en la Isla
 
 HealMonitors() {
     global GameModeActive, GameFlag, WinarchyPs1
@@ -1870,8 +1871,8 @@ InsertSorted(names, name) {
 OpenPicker(kind, *) {
     if PalClosed(kind)
         return
-    items := WinarchyLocalize(kind = 'theme' ? ThemeItems() : WallpaperItems())
-    PalOpen(kind, items, WinarchyText(kind = 'theme' ? 'Choose theme' : 'Choose wallpaper'))
+    items := WinarchyLocalize(kind = 'theme' ? ThemeItems() : kind = 'layout' ? WinarchyLayoutItems() : WallpaperItems())
+    PalOpen(kind, items, WinarchyText(kind = 'theme' ? 'Choose theme' : kind = 'layout' ? 'Layout' : 'Choose wallpaper'))
 }
 
 WinarchyTilingItems() {

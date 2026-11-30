@@ -35,9 +35,12 @@ pub fn nodes(layout: &Layout, bar: &Bar, panel: Option<&Panel>) -> Vec<(String, 
         }
         out.push((key, n));
     };
+    let mode = crate::komorebi::CURRENT.lock().unwrap().as_ref().map(|w| w.mode).unwrap_or_default();
     let workspace = |ws: usize| format!("{} {}", tr(K::Workspace), ws + 1);
     for d in &layout.dots {
-        add(format!("dot{}", d.ws), Role::Button, workspace(d.ws), R { y: 0, h: layout.bar_h, ..d.r }, d.focused);
+        // la figura del enfocado dice el modo; el lector de pantalla lo recibe en el nombre
+        let name = if d.focused { format!("{}, {}", workspace(d.ws), crate::mode_label(mode)) } else { workspace(d.ws) };
+        add(format!("dot{}", d.ws), Role::Button, name, R { y: 0, h: layout.bar_h, ..d.r }, d.focused);
     }
     add("temp".into(), Role::Button, bar.temp.into(), layout.temp, false);
     add("island".into(), Role::Label, bar.island.into(), layout.label, false);
@@ -78,7 +81,6 @@ pub fn nodes(layout: &Layout, bar: &Bar, panel: Option<&Panel>) -> Vec<(String, 
     for c in &pr.chips {
         add(format!("chip{}", c.ws), Role::Button, workspace(c.ws), c.r, c.focused);
     }
-    let mode = crate::komorebi::CURRENT.lock().unwrap().as_ref().map(|w| w.mode).unwrap_or_default();
     add("mode".into(), Role::Button, crate::mode_label(mode).into(), pr.mode, false);
     add("notes".into(), Role::Label, p.notes.clone(), pr.notes, false);
     for (m, (name, pct, value)) in pr.meters.iter().zip(&p.meters) {

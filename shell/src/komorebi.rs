@@ -50,8 +50,9 @@ impl Mode {
     }
 }
 
-// El ciclo y su persistencia viven en AHK; la shell solo le avisa con un mensaje a su ventana oculta.
+// El ciclo, el menú de layouts y su persistencia viven en AHK; la shell solo le avisa con un mensaje a su ventana oculta.
 pub const WM_CYCLE_MODE: u32 = 0x8000 + 21;
+pub const WM_LAYOUT_MENU: u32 = 0x8000 + 22;
 
 fn ahk_window() -> Option<HWND> {
     use windows::core::w;
@@ -287,9 +288,32 @@ pub fn spawn_komorebi_watch(root: std::path::PathBuf) {
 }
 
 pub fn cycle_mode() {
+    tell_ahk(WM_CYCLE_MODE);
+}
+
+// `switch_to`: workspace a enfocar antes. El menú se pide recién cuando komorebi confirma el cambio: si abriera antes, el foco del workspace nuevo lo cerraría.
+pub fn layout_menu(switch_to: Option<usize>) {
+    let Some(index) = switch_to else { return tell_ahk(WM_LAYOUT_MENU) };
+    std::thread::spawn(move || {
+        focus_workspace(index);
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            if CURRENT.lock().unwrap().as_ref().is_some_and(|w| w.focused == index) {
+                return tell_ahk(WM_LAYOUT_MENU);
+            }
+        }
+    });
+}
+
+fn tell_ahk(message: u32) {
+    use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, GetWindowThreadProcessId};
     if let Some(h) = ahk_window() {
         unsafe {
-            let _ = PostMessageW(h, WM_CYCLE_MODE, WPARAM(0), LPARAM(0));
+            // el menú necesita el foco y el clic lo recibió la shell
+            let mut pid = 0;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            let _ = AllowSetForegroundWindow(pid);
+            let _ = PostMessageW(h, message, WPARAM(0), LPARAM(0));
         }
     }
 }
