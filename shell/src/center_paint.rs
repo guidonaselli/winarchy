@@ -9,7 +9,7 @@ type Color = (u8, u8, u8);
 const TEXT_MIN: f64 = 4.5;
 const MARK_MIN: f64 = 3.0;
 // GDI lleva 600 a Bold en familias que solo tienen Regular y Bold: queda para los títulos.
-const REGULAR: i32 = 400;
+pub const REGULAR: i32 = 400;
 const TITLE: i32 = 600;
 const ICONS_FONT: &str = "Segoe MDL2 Assets";
 

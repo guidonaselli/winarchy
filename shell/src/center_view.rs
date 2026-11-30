@@ -1,7 +1,7 @@
 // Contenido del panel: qué se muestra, dónde queda, cómo se dibuja y qué ve un lector de pantalla.
 use crate::center_images::{Request, Source};
 use crate::center_model::{self as model, app_of, Placed, Section};
-use crate::center_paint::{Canvas, Palette};
+use crate::center_paint::{Canvas, Palette, REGULAR};
 use crate::dock::{ease, paragraph_height, style, text_width};
 use crate::i18n::{t, K};
 use crate::layout::{px, R};
@@ -161,7 +161,7 @@ impl Look<'_> {
     }
 
     fn text_width(&self, text: &str, size: i32) -> i32 {
-        unsafe { text_width(text, &self.theme.font_family, self.scale, size) }
+        unsafe { text_width(text, &self.theme.font_family, self.scale, size, REGULAR) }
     }
 
     fn paragraph_height(&self, text: &str, width: i32) -> i32 {
@@ -283,7 +283,7 @@ pub fn build(ui: &mut Ui, data: &Data, before: &[Key], look: &Look, heights: &mu
         ui.filter = None;
     }
     let chips: Vec<(Option<String>, usize)> = if apps.is_empty() { Vec::new() } else { std::iter::once((None, data.toasts.len())).chain(apps.into_iter().take(MAX_CHIPS).map(|(app, n)| (Some(app), n))).collect() };
-    let button_width = |label: &str| look.text_width(label, look.small()) + px(18, scale);
+    let button_width = |label: &str| look.text_width(label, look.small()) + px(24, scale);
     let widths: Vec<i32> = chips.iter().map(|(app, n)| button_width(&chip_label(app, *n)) + if app.is_some() { px(CHIP_ICON_DIP + 4, scale) } else { 0 }).collect();
     let frame = model::frame(look.size, scale, px(QUIET_DIP, scale), button_width(clear_label(ui)), &widths);
 

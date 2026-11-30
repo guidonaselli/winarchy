@@ -1626,14 +1626,14 @@ unsafe fn label_font(family: &str, scale: f32, font_size: i32, weight: i32) -> H
     crate::surface::font(family, -px(font_size.max(11), scale), weight, ANTIALIASED_QUALITY)
 }
 
-/// Ancho en px con el que `draw_label` dibuja el texto.
-pub(crate) unsafe fn text_width(text: &str, family: &str, scale: f32, font_size: i32) -> i32 {
+/// Ancho en px del texto dibujado con ese peso.
+pub(crate) unsafe fn text_width(text: &str, family: &str, scale: f32, font_size: i32, weight: i32) -> i32 {
     let wide: Vec<u16> = text.encode_utf16().collect();
     if wide.is_empty() {
         return 0;
     }
     let screen = GetDC(None);
-    let font = label_font(family, scale, font_size, 600);
+    let font = label_font(family, scale, font_size, weight);
     let old = SelectObject(screen, font);
     let mut size = SIZE::default();
     let _ = GetTextExtentPoint32W(screen, &wide, &mut size);
