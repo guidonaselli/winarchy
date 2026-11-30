@@ -1706,7 +1706,7 @@ impl Drop for Scratch {
     }
 }
 
-unsafe fn raster(buf: &mut [u32], stride: i32, rows: i32, cell: R, text: &str, family: &str, scale: f32, fg: (u8, u8, u8), font_size: i32, weight: i32, format: DRAW_TEXT_FORMAT) {
+pub(crate) unsafe fn raster(buf: &mut [u32], stride: i32, rows: i32, cell: R, text: &str, family: &str, scale: f32, fg: (u8, u8, u8), font_size: i32, weight: i32, format: DRAW_TEXT_FORMAT) {
     // DrawTextW con un slice vacío recibe un puntero colgante y termina la shell
     if text.is_empty() || cell.w <= 0 || cell.h <= 0 {
         return;
