@@ -62,13 +62,15 @@ $coreVersions = Get-WinarchyCoreVersions -Lock $lock
 # los runtimes de Files van aparte del core: sin ellos el exe que baja `winarchy files` no arranca
 $runtimeIds = 'Microsoft.VCRedist.2015+.x64', 'Microsoft.WindowsAppRuntime.2'
 $packageIds = if ($SkipPackages) { @($coreVersions.Keys) + $runtimeIds } else { @($lock['winget'].Keys) }
-if ($SkipPackages) { Write-WinarchyInfo 'Checking that the core components are present...' }
+if ($SkipPackages) { Write-WinarchyInfo 'Checking that the core components and runtimes are present...' }
 $failedPackages = @()
 $optional = $lock['winget-optional']
 if ($WithYasb) { $packageIds += @($optional.Keys) }
 foreach ($id in $packageIds) {
     if (-not ($lock['winget'][$id] -or ($WithYasb -and $optional[$id]))) { continue }
     $installed = Get-WinarchyInstalledVersion -Id $id
+    # una versión del runtime anterior a la que pide Files cuenta como ausente
+    if ($id -eq 'Microsoft.WindowsAppRuntime.2' -and -not (Get-WinarchyFilesRuntime)) { $installed = $null }
     $outdated = $installed -and -not $SkipPackages -and $coreVersions.ContainsKey($id) -and
         (Test-WinarchyVersionBelow -Installed $installed -Pinned $coreVersions[$id])
     if ($installed -and -not $outdated) {

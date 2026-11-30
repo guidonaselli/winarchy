@@ -3320,11 +3320,19 @@ $#v::Send(InTerminal() ? '^+v' : '^v')           ; paste ($: SUPER+Ctrl+V sends 
 #Include *i %A_ScriptDir%\user.ahk
 
 OpenFiles() {
-    for exe in [EnvGet('LOCALAPPDATA') '\Programs\winarchy-files\winarchy-files.exe', StateDir '\bin\winarchy-files.exe', RepoRoot '\files\target\release\winarchy-files.exe'] {
+    ; la copia de `--install` trae su theme y sus ajustes: no se le pisan
+    installed := EnvGet('LOCALAPPDATA') '\Programs\winarchy-files\winarchy-files.exe'
+    if FileExist(installed) {
+        Run('"' installed '"')
+        return
+    }
+    for exe in [StateDir '\bin\winarchy-files.exe', RepoRoot '\files\target\release\winarchy-files.exe'] {
         if FileExist(exe) {
             EnvSet('WINARCHY_FILES_THEME', RepoRoot '\config\files\theme.json')
             EnvSet('WINARCHY_FILES_SETTINGS', StateDir '\files-settings.json')
             Run('"' exe '"')
+            EnvSet('WINARCHY_FILES_THEME')
+            EnvSet('WINARCHY_FILES_SETTINGS')
             return
         }
     }

@@ -24,6 +24,11 @@ function Start-WinarchyFiles {
     $null = [Diagnostics.Process]::Start($start)
 }
 
+function Get-WinarchyFilesRuntime {
+    Get-AppxPackage -Name 'Microsoft.WindowsAppRuntime.2*' -ErrorAction SilentlyContinue |
+        Where-Object { [version]$_.Version -ge [version]'2.4' }
+}
+
 function Install-WinarchyFilesBinary {
     <# Copia un winarchy-files.exe a state\bin solo si su SHA256 coincide con el de versions.lock.toml; deja el anterior como .prev y lo restaura si la copia falla. #>
     param([Parameter(Mandatory)][string]$Source)

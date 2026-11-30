@@ -4723,6 +4723,15 @@ Describe 'Update-WinarchyAssistant' {
     }
 }
 
+Describe 'Get-WinarchyFilesRuntime' {
+    It 'only counts a Windows App Runtime 2.4 or newer' {
+        InModuleScope Winarchy {
+            Mock Get-AppxPackage { [pscustomobject]@{ Version = '2.2.0.0' }; [pscustomobject]@{ Version = '2.10.0.0' } }
+            @(Get-WinarchyFilesRuntime).Version | Should -Be '2.10.0.0'
+        }
+    }
+}
+
 Describe 'Update-WinarchyFiles' {
     BeforeEach {
         $repo = Join-Path $TestDrive ('update-files-' + [guid]::NewGuid())
