@@ -61,7 +61,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::HiDpi::*;
-use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -131,15 +131,15 @@ struct State {
     sampler: metrics::Sampler,
     last_vol: Option<(u32, bool)>,
     osd_until: Option<std::time::Instant>,
-    last_ws: Option<usize>,
+    last_ws: Vec<komorebi::Workspaces>,
+    // (cuándo, monitor, workspace) del último cambio pedido desde la isla
+    asked: Option<(std::time::Instant, usize, usize)>,
     flash_title: Option<String>,
     last_label: Vec<u16>,
     tracking: bool,
     pinned: bool,
     panel: Option<Panel>,
     panel_shown: Option<Panel>,
-    last_layout: String,
-    last_mode: Option<komorebi::Mode>,
     layout: Layout,
     pill_mon: RECT,
     layout_sig: Vec<(i32, i32, i32, i32, u32)>,
@@ -156,7 +156,7 @@ struct State {
 
 impl State {
     unsafe fn new(session_shell: bool, state_dir: PathBuf, theme: Theme, theme_path: PathBuf, scale: f32, (pill, strip): (HWND, HWND), pill_mon: RECT) -> State {
-        State { session_shell, state_dir, theme_mtime: Theme::stamp(&theme_path), theme, theme_path, scale, pill, strip, cur_w: 0.0, vel: 0.0, target_w: 0.0, cur_h: 0.0, vel_h: 0.0, target_h: 0.0, anim_last: None, last_minute: 99, hidden: false, expand_until: None, sampler: Default::default(), last_vol: None, osd_until: None, last_ws: None, flash_title: None, last_label: Vec::new(), tracking: false, pinned: false, panel: None, panel_shown: None, last_layout: String::new(), last_mode: None, layout: Layout::default(), pill_mon, layout_sig: layout_sig(), fade: 1.0, was_open: false, osd_p: None, target_p: None, clock_open: false, cal_ym: (1970, 1), cal_sel: 0, countdown: None, countdown_minute: 99 }
+        State { session_shell, state_dir, theme_mtime: Theme::stamp(&theme_path), theme, theme_path, scale, pill, strip, cur_w: 0.0, vel: 0.0, target_w: 0.0, cur_h: 0.0, vel_h: 0.0, target_h: 0.0, anim_last: None, last_minute: 99, hidden: false, expand_until: None, sampler: Default::default(), last_vol: None, osd_until: None, last_ws: Vec::new(), asked: None, flash_title: None, last_label: Vec::new(), tracking: false, pinned: false, panel: None, panel_shown: None, layout: Layout::default(), pill_mon, layout_sig: layout_sig(), fade: 1.0, was_open: false, osd_p: None, target_p: None, clock_open: false, cal_ym: (1970, 1), cal_sel: 0, countdown: None, countdown_minute: 99 }
     }
 }
 
@@ -447,21 +447,23 @@ fn tint(base: (u8, u8, u8), over: (u8, u8, u8), amount: f32) -> (u8, u8, u8) {
     (m(base.0, over.0), m(base.1, over.1), m(base.2, over.2))
 }
 
-// Rectángulo redondeado antialiased sobre un fondo plano conocido (`base`).
-fn fill_round(pixels: &mut [u32], stride: i32, rows: i32, r: R, rad: i32, col: (u8, u8, u8), base: (u8, u8, u8)) {
-    let rad = (tune::corner(rad, r.w.min(r.h)) as f32).min(r.w as f32 / 2.0).min(r.h as f32 / 2.0);
+// la mezcla antialiased no lee lo ya pintado: `base` tiene que ser plano
+fn fill_shape(pixels: &mut [u32], stride: i32, rows: i32, r: R, col: (u8, u8, u8), base: (u8, u8, u8), coverage: impl Fn(f32, f32) -> f32) {
     for y in r.y.max(0)..(r.y + r.h).min(rows) {
         for x in r.x.max(0)..(r.x + r.w).min(stride) {
-            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-            let cx = fx.clamp(r.x as f32 + rad, (r.x + r.w) as f32 - rad);
-            let cy = fy.clamp(r.y as f32 + rad, (r.y + r.h) as f32 - rad);
-            let cov = (rad - ((fx - cx).powi(2) + (fy - cy).powi(2)).sqrt() + 0.5).clamp(0.0, 1.0);
+            let cov = coverage((x - r.x) as f32 + 0.5, (y - r.y) as f32 + 0.5);
             if cov > 0.0 {
                 let mix = |b: u8, c: u8| (b as f32 * (1.0 - cov) + c as f32 * cov) as u32;
                 pixels[(y * stride + x) as usize] = mix(base.0, col.0) << 16 | mix(base.1, col.1) << 8 | mix(base.2, col.2);
             }
         }
     }
+}
+
+fn fill_round(pixels: &mut [u32], stride: i32, rows: i32, r: R, rad: i32, col: (u8, u8, u8), base: (u8, u8, u8)) {
+    let (w, h) = (r.w as f32, r.h as f32);
+    let rad = (tune::corner(rad, r.w.min(r.h)) as f32).min(w / 2.0).min(h / 2.0);
+    fill_shape(pixels, stride, rows, r, col, base, |x, y| (rad - ((x - x.clamp(rad, w - rad)).powi(2) + (y - y.clamp(rad, h - rad)).powi(2)).sqrt() + 0.5).clamp(0.0, 1.0));
 }
 
 unsafe fn draw_text(mem: HDC, s: &str, r: R, color: COLORREF, flags: DRAW_TEXT_FORMAT) {
@@ -509,7 +511,7 @@ unsafe fn render_pill(pill: HWND) {
     if !label.is_empty() {
         let _ = GetTextExtentPoint32W(mem, &label, &mut lext);
     }
-    let focused_ws = komorebi::CURRENT.lock().unwrap().clone().unwrap_or_default();
+    let focused_ws = komorebi::on((mon.left, mon.top)).map(|(_, w)| w).unwrap_or_default();
     let dots: Vec<(usize, bool)> = focused_ws.occupied.iter().enumerate().filter(|(i, o)| **o || *i == focused_ws.focused).map(|(i, _)| (i, i == focused_ws.focused)).collect();
     let orb = assist != spirit::Assist::Idle && theme.pet;
     let progress = island.as_ref().and_then(|i| i.progress);
@@ -601,7 +603,12 @@ unsafe fn render_pill(pill: HWND) {
         }
     }
     for d in &lay.dots {
-        fill_round(pixels, stride, height, lay.place(d.r), d.r.h / 2, if d.focused { accent } else { muted }, bg);
+        if d.focused {
+            let r = lay.place(d.r);
+            fill_shape(pixels, stride, height, r, accent, bg, |x, y| layout::mark_coverage(focused_ws.mode, x, y, r.w as f32));
+        } else {
+            fill_round(pixels, stride, height, lay.place(d.r), d.r.h / 2, muted, bg);
+        }
     }
     let animate = animations_enabled();
     if assist != spirit::Assist::Idle {
@@ -727,7 +734,7 @@ unsafe fn render_pill(pill: HWND) {
         }
         let mode_r = lay.place(pr.mode);
         fill_round(pixels, stride, height, mode_r, px(7, scale), chip_bg, bg);
-        let mode = komorebi::CURRENT.lock().unwrap().as_ref().map(|w| w.mode).unwrap_or_default();
+        let mode = focused_ws.mode;
         draw_text(mem, mode_label(mode), mode_r, fg_c, DT_CENTER | DT_VCENTER);
         draw_text(mem, &p.notes, lay.place(pr.notes), muted_c, DT_VCENTER | DT_RIGHT);
     }
@@ -755,7 +762,7 @@ unsafe fn render_pill(pill: HWND) {
     if !animating {
         let clock = String::from_utf16_lossy(&text);
         let island = String::from_utf16_lossy(&label);
-        let bar = pill_access::Bar { clock: &clock, temp: &temp, island: &island, pinned: with(|s| s.pinned) };
+        let bar = pill_access::Bar { clock: &clock, temp: &temp, island: &island, pinned: with(|s| s.pinned), mode: focused_ws.mode };
         accessibility::publish(pill, tr(K::BarName), (width, height), pill_access::nodes(&lay, &bar, panel.as_ref()), None);
     }
     with(|s| {
@@ -1184,24 +1191,11 @@ unsafe extern "system" fn strip_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
             LRESULT(0)
         }
         WM_WORKSPACES => {
-            let (cur, layout, mode) = komorebi::CURRENT.lock().unwrap().as_ref().map(|w| (Some(w.focused), w.layout.clone(), w.mode)).unwrap_or_default();
-            let (ws_changed, layout_changed, mode_changed) = with(|s| {
-                let ws = workspace_changed(s.last_ws, cur);
-                s.last_ws = cur.or(s.last_ws);
-                let lay = !ws && !layout.is_empty() && !s.last_layout.is_empty() && s.last_layout != layout;
-                if !layout.is_empty() {
-                    s.last_layout = layout.clone();
-                }
-                let md = !ws && s.last_mode.is_some_and(|m| m != mode);
-                s.last_mode = Some(mode);
-                (ws, lay, md)
-            });
-            let title = match (ws_changed, mode_changed, layout_changed, cur) {
-                (true, _, _, Some(n)) => Some(format!("{} {}", tr(K::Workspace), n + 1)),
-                (_, true, _, _) => Some(mode_label(mode).to_string()),
-                (_, _, true, _) => Some(format!("{} {layout}", tr(K::Layout))),
-                _ => None,
-            };
+            let all = komorebi::CURRENT.lock().unwrap().clone();
+            let mon = focus_monitor();
+            let prev = with(|s| std::mem::replace(&mut s.last_ws, all.clone()));
+            let view = |v: &[komorebi::Workspaces]| komorebi::pick(v, (mon.left, mon.top)).map(|(_, w)| w.clone());
+            let title = workspace_flash(view(&prev).as_ref(), view(&all).as_ref());
             if let Some(title) = title {
                 let mut island = pipe::ISLAND.lock().unwrap();
                 if island.is_none() {
@@ -1323,6 +1317,24 @@ fn request_explorer_return(hwnd: HWND) {
     }
 }
 
+unsafe fn switch_workspace(hit: Hit, right: bool) {
+    let (mon, asked, state_dir) = with(|s| (s.pill_mon, s.asked, s.state_dir.clone()));
+    // los puntos de la isla son los del monitor donde está
+    let Some((monitor, view)) = komorebi::on((mon.left, mon.top)) else { return };
+    let double = std::time::Duration::from_millis(GetDoubleClickTime() as u64);
+    let asked = asked.filter(|(at, m, _)| *m == monitor && at.elapsed() < double).map(|a| a.2);
+    let Some(action) = layout::switch(hit, view.focused, right, asked) else { return };
+    komorebi::cancel_layout_menu();
+    if let layout::Switch::Focus(i) | layout::Switch::LayoutMenu(Some(i)) = action {
+        with(|s| s.asked = Some((std::time::Instant::now(), monitor, i)));
+    }
+    match action {
+        layout::Switch::Focus(i) => komorebi::focus_workspace(monitor, i),
+        layout::Switch::CycleMode => komorebi::cycle_mode(monitor),
+        layout::Switch::LayoutMenu(i) => komorebi::layout_menu(i.map(|i| (monitor, i)), state_dir.parent().map(Path::to_path_buf).unwrap_or_default()),
+    }
+}
+
 unsafe extern "system" fn pill_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let hit = || with(|s| s.layout.hit((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32));
     if m == WM_GETOBJECT {
@@ -1336,7 +1348,7 @@ unsafe extern "system" fn pill_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
             let actions = accessibility::actions(h, wp.0);
             let (layout, panel) = with(|s| (s.layout.clone(), s.panel_shown.clone()));
             // solo importan la clave y los bordes: las etiquetas de la barra no cambian dónde se hace clic
-            let nodes = pill_access::nodes(&layout, &pill_access::Bar { clock: "-", temp: "-", island: "", pinned: false }, panel.as_ref());
+            let nodes = pill_access::nodes(&layout, &pill_access::Bar { clock: "-", temp: "-", island: "", pinned: false, mode: Default::default() }, panel.as_ref());
             for (key, action) in actions {
                 let step = match action {
                     accesskit::Action::Increment => 1,
@@ -1388,7 +1400,7 @@ unsafe extern "system" fn pill_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         WM_LBUTTONUP => {
             match hit() {
-                Some(Hit::Workspace(i)) => komorebi::focus_workspace(i),
+                Some(h @ (Hit::Workspace(_) | Hit::Mode)) => switch_workspace(h, false),
                 Some(Hit::Prev) => extras::media_control(extras::MediaCmd::Prev),
                 Some(Hit::Toggle) => extras::media_control(extras::MediaCmd::Toggle),
                 Some(Hit::Next) => extras::media_control(extras::MediaCmd::Next),
@@ -1437,7 +1449,6 @@ unsafe extern "system" fn pill_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
                         (None, _) => {}
                     }
                 }
-                Some(Hit::Mode) => komorebi::cycle_mode(),
                 Some(Hit::Surface) | None => {
                     // otra isla puede haber reemplazado al aviso: su clic ya no abre la unidad
                     let shown = with(|s| s.flash_title.clone());
@@ -1449,6 +1460,12 @@ unsafe extern "system" fn pill_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
                         }
                     }
                 }
+            }
+            return LRESULT(0);
+        }
+        WM_RBUTTONUP => {
+            if let Some(h) = hit() {
+                switch_workspace(h, true);
             }
             return LRESULT(0);
         }
@@ -1492,9 +1509,18 @@ unsafe extern "system" fn pill_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
     DefWindowProcW(h, m, wp, lp)
 }
 
-// El destello es solo para un cambio real: el primer estado leído no cuenta.
-fn workspace_changed(prev: Option<usize>, cur: Option<usize>) -> bool {
-    matches!((prev, cur), (Some(p), Some(c)) if p != c)
+// El destello es solo para un cambio real en ese monitor: el primer estado leído no cuenta.
+fn workspace_flash(prev: Option<&komorebi::Workspaces>, cur: Option<&komorebi::Workspaces>) -> Option<String> {
+    let (p, c) = (prev?, cur?);
+    if p.focused != c.focused {
+        Some(format!("{} {}", tr(K::Workspace), c.focused + 1))
+    } else if p.mode != c.mode {
+        Some(mode_label(c.mode).to_string())
+    } else if p.layout != c.layout && !p.layout.is_empty() && !c.layout.is_empty() {
+        Some(format!("{} {}", tr(K::Layout), c.layout))
+    } else {
+        None
+    }
 }
 
 
@@ -1855,10 +1881,12 @@ mod tests {
 
     #[test]
     fn flash_only_on_a_real_workspace_change() {
-        assert!(!super::workspace_changed(None, Some(0)));
-        assert!(!super::workspace_changed(Some(2), Some(2)));
-        assert!(!super::workspace_changed(Some(2), None));
-        assert!(super::workspace_changed(Some(2), Some(3)));
+        let at = |focused| super::komorebi::Workspaces { focused, ..Default::default() };
+        let flashes = |p: Option<usize>, c: Option<usize>| super::workspace_flash(p.map(at).as_ref(), c.map(at).as_ref()).is_some();
+        assert!(!flashes(None, Some(0)));
+        assert!(!flashes(Some(2), Some(2)));
+        assert!(!flashes(Some(2), None));
+        assert!(flashes(Some(2), Some(3)));
     }
 
     #[test]
@@ -1988,8 +2016,10 @@ mod draw_tests {
             let meters = Panel { media: None, weather: None, meters: vec![(Meter::Cpu, 40, "40%".into()), (Meter::Vol, 80, "80%".into())], notes: "notes".into(), cal: None };
             let calendar = Panel { meters: Vec::new(), cal: Some(calendar_view((2026, 5), calendar::days_from_civil(2026, 5, 12), false, "UTC 10:00".into())), ..meters.clone() };
             let progress = pipe::Island { title: "copy".into(), progress: Some(0.5), ..Default::default() };
-            for (panel, island) in [(Some(meters), None), (Some(calendar), None), (None, Some(progress))] {
+            use komorebi::Mode::*;
+            for (panel, island, mode) in [(Some(meters), None, Tiling), (Some(calendar), None, Scrolling), (None, Some(progress), Floating)] {
                 *pipe::ISLAND.lock().unwrap() = island;
+                *komorebi::CURRENT.lock().unwrap() = vec![komorebi::Workspaces { occupied: vec![true; 3], focused: 1, mode, ..Default::default() }];
                 // a medio fundido y con la caja ya abierta: recorre también el velo del panel
                 with(|s| {
                     s.was_open = panel.is_some();
@@ -2003,6 +2033,7 @@ mod draw_tests {
                 surface::assert_same_on_a_larger_surface(pill, || render_pill(pill));
             }
             *pipe::ISLAND.lock().unwrap() = None;
+            komorebi::CURRENT.lock().unwrap().clear();
             STATE.with(|s| *s.borrow_mut() = None);
             let _ = DestroyWindow(pill);
             let _ = DestroyWindow(strip);

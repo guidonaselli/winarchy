@@ -512,13 +512,14 @@ WorkspaceModeOf(ws) {
     return 'tiling'
 }
 
-CycleWorkspaceMode(dir := 1) {
+; monitor: índice de komorebi; vacío = el que está bajo el cursor
+CycleWorkspaceMode(dir := 1, monitor := '') {
     static last := 0, modes := ['tiling', 'scrolling', 'floating']
     if (A_TickCount - last < 150)
         return
     last := A_TickCount
     try {
-        cur := WorkspaceModeOf(FocusedWorkspace(&m, &w))
+        cur := WorkspaceModeOf(FocusedWorkspace(&m, &w, true, monitor))
         at := 1
         for i, name in modes {
             if (name = cur)
@@ -529,8 +530,8 @@ CycleWorkspaceMode(dir := 1) {
 }
 
 ; Estado del workspace enfocado del monitor bajo el cursor; m y w salen por referencia.
-FocusedWorkspace(&m, &w, atCursor := true) {
-    state := KomorebiState(atCursor ? 'focus-monitor-at-cursor' : '')
+FocusedWorkspace(&m, &w, atCursor := true, monitor := '') {
+    state := KomorebiState(monitor != '' ? 'focus-monitor ' monitor : atCursor ? 'focus-monitor-at-cursor' : '')
     m := state.monitors.focused
     wss := state.monitors.elements.%m%.workspaces
     w := wss.focused
@@ -1643,7 +1644,8 @@ ShellResponsive(pid) {
 ; komorebi can lose a monitor when a display powers off and on, and only a restart brings it
 ; back. No polling: WM_DISPLAYCHANGE, checked once komorebi had time to reconcile the burst.
 OnMessage(0x7E, (*) => SetTimer(HealMonitors, -20000))
-OnMessage(0x8000 + 21, (*) => CycleWorkspaceMode(1))   ; clic en el glifo de modo de la Isla
+OnMessage(0x8000 + 21, (wParam, *) => CycleWorkspaceMode(1, wParam ? wParam - 1 : ''))   ; clic en el modo o en el workspace enfocado de la Isla
+OnMessage(0x8000 + 22, (*) => SetTimer(ShowLayoutMenu, -1))   ; clic derecho en la Isla
 
 HealMonitors() {
     global GameModeActive, GameFlag, WinarchyPs1
@@ -1867,11 +1869,22 @@ InsertSorted(names, name) {
     names.InsertAt(at, name)
 }
 
+; un segundo clic derecho no cierra el menú abierto; uno que ya perdió el foco está por cerrarse y se reemplaza
+ShowLayoutMenu() {
+    global Pal
+    if (IsObject(Pal) && Pal.mode = 'layout') {
+        if PalActive()
+            return
+        PalClose()
+    }
+    OpenPicker('layout')
+}
+
 OpenPicker(kind, *) {
     if PalClosed(kind)
         return
-    items := WinarchyLocalize(kind = 'theme' ? ThemeItems() : WallpaperItems())
-    PalOpen(kind, items, WinarchyText(kind = 'theme' ? 'Choose theme' : 'Choose wallpaper'))
+    items := WinarchyLocalize(kind = 'theme' ? ThemeItems() : kind = 'layout' ? WinarchyLayoutItems() : WallpaperItems())
+    PalOpen(kind, items, WinarchyText(kind = 'theme' ? 'Choose theme' : kind = 'layout' ? 'Layout' : 'Choose wallpaper'))
 }
 
 WinarchyTilingItems() {

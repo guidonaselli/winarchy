@@ -4,7 +4,8 @@
 const BAR_DIP: i32 = 24;
 const PAD_DIP: i32 = 14;
 const DOT_DIP: i32 = 6;
-const DOT_ACTIVE_DIP: i32 = 18;
+// la figura necesita más lado que un punto para distinguirse
+const MARK_DIP: i32 = 10;
 const GAP_DIP: i32 = 5;
 const SEP_DIP: i32 = 12;
 const CORNER_DIP: i32 = 14;
@@ -30,6 +31,8 @@ const AGENDA_LINE_DIP: i32 = 17;
 pub fn px(dip: i32, scale: f32) -> i32 {
     (dip as f32 * scale).round() as i32
 }
+
+use crate::komorebi::Mode;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct R {
@@ -163,7 +166,7 @@ pub fn progress_band(scale: f32) -> i32 {
 }
 
 fn dots_w(scale: f32, dots: &[(usize, bool)]) -> i32 {
-    let w: i32 = dots.iter().map(|d| px(if d.1 { DOT_ACTIVE_DIP } else { DOT_DIP }, scale)).sum();
+    let w: i32 = dots.iter().map(|d| px(if d.1 { MARK_DIP } else { DOT_DIP }, scale)).sum();
     w + px(GAP_DIP, scale) * (dots.len() as i32 - 1).max(0)
 }
 
@@ -232,8 +235,9 @@ impl Layout {
             .dots
             .iter()
             .map(|&(ws, focused)| {
-                let w = px(if focused { DOT_ACTIVE_DIP } else { DOT_DIP }, s);
-                let it = Item { r: R::new(x, (bar - dot_h) / 2, w, dot_h), ws, focused };
+                let w = px(if focused { MARK_DIP } else { DOT_DIP }, s);
+                let h = if focused { w } else { dot_h };
+                let it = Item { r: R::new(x, (bar - h) / 2, w, h), ws, focused };
                 x += w + px(GAP_DIP, s);
                 it
             })
@@ -387,13 +391,48 @@ impl Layout {
                 }
             }
         }
-        let slack = self.dots.first().map_or(0, |d| d.r.h);
+        let slack = self.bar_h / 4;
         self.dots
             .iter()
             .find(|d| R::new(d.r.x - slack / 2, 0, d.r.w + slack, self.bar_h).contains(x, y))
             .map(|d| Hit::Workspace(d.ws))
             .or(Some(Hit::Surface))
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Switch {
+    Focus(usize),
+    CycleMode,
+    LayoutMenu(Option<usize>),
+}
+
+// `asked`: workspace recién pedido, quizá sin confirmar; el segundo clic de un doble clic no le cambia el modo
+pub fn switch(hit: Hit, reported: usize, right: bool, asked: Option<usize>) -> Option<Switch> {
+    let focused = asked.unwrap_or(reported);
+    match (hit, right) {
+        (Hit::Workspace(i), false) if i == focused => asked.is_none().then_some(Switch::CycleMode),
+        (Hit::Workspace(i), false) => Some(Switch::Focus(i)),
+        // repetir el foco sobre lo ya confirmado le quitaría el menú abierto
+        (Hit::Workspace(i), true) => Some(Switch::LayoutMenu((i != reported || i != focused).then_some(i))),
+        (Hit::Mode, false) => Some(Switch::CycleMode),
+        (Hit::Mode, true) => Some(Switch::LayoutMenu(None)),
+        _ => None,
+    }
+}
+
+// No usa el radio del theme: un cuadrado muy redondeado se confundiría con el círculo.
+pub fn mark_coverage(mode: Mode, x: f32, y: f32, side: f32) -> f32 {
+    let rounded = |rad: f32| rad - ((x - x.clamp(rad, side - rad)).powi(2) + (y - y.clamp(rad, side - rad)).powi(2)).sqrt();
+    let inside = match mode {
+        Mode::Tiling => rounded(side * 0.2),
+        Mode::Scrolling => rounded(side / 2.0),
+        Mode::Floating => {
+            let slant = |from_edge: f32| (2.0 * from_edge + y - side) / 5f32.sqrt();
+            slant(x).min(slant(side - x)).min(side - y)
+        }
+    };
+    (inside + 0.5).clamp(0.0, 1.0)
 }
 
 #[cfg(test)]
@@ -447,6 +486,36 @@ mod tests {
         assert_eq!(l.hit(l.clock.x + 1, 5), Some(Hit::Clock));
         assert_eq!(l.pin.w, 0, "sin panel no hay botón de pin");
         assert_eq!(l.hit(-1, 5), None);
+    }
+
+    #[test]
+    fn the_focused_workspace_cycles_and_the_right_button_picks_a_layout() {
+        use Switch::*;
+        assert_eq!(switch(Hit::Workspace(1), 1, false, None), Some(CycleMode));
+        assert_eq!(switch(Hit::Workspace(2), 1, false, None), Some(Focus(2)));
+        assert_eq!(switch(Hit::Workspace(1), 1, true, None), Some(LayoutMenu(None)));
+        assert_eq!(switch(Hit::Workspace(2), 1, true, None), Some(LayoutMenu(Some(2))));
+        assert_eq!(switch(Hit::Mode, 1, false, None), Some(CycleMode));
+        assert_eq!(switch(Hit::Mode, 1, true, None), Some(LayoutMenu(None)));
+        assert_eq!(switch(Hit::Clock, 1, true, None), None);
+        // segundo clic de un doble clic, con komorebi atrasado o ya al día
+        assert_eq!(switch(Hit::Workspace(2), 1, false, Some(2)), None);
+        assert_eq!(switch(Hit::Workspace(2), 2, false, Some(2)), None);
+        assert_eq!(switch(Hit::Workspace(1), 1, false, Some(2)), Some(Focus(1)));
+        assert_eq!(switch(Hit::Workspace(2), 1, true, Some(2)), Some(LayoutMenu(Some(2))));
+        assert_eq!(switch(Hit::Workspace(2), 2, true, Some(2)), Some(LayoutMenu(None)));
+        assert_eq!(switch(Hit::Workspace(2), 2, true, Some(3)), Some(LayoutMenu(Some(2))));
+    }
+
+    #[test]
+    fn each_mode_has_its_own_shape() {
+        let at = |x, y| [Mode::Tiling, Mode::Scrolling, Mode::Floating].map(|m| mark_coverage(m, x, y, 10.0));
+        assert_eq!(at(5.0, 5.0), [1.0; 3]);
+        let [square, circle, triangle] = at(0.5, 0.5);
+        assert!(square > 0.0 && circle == 0.0 && triangle == 0.0);
+        let [square, circle, triangle] = at(1.0, 9.0);
+        assert!(square == 1.0 && circle < 0.5 && triangle > 0.5);
+        assert_eq!(at(5.0, 0.5)[1], at(5.0, 9.5)[1]);
     }
 
     #[test]

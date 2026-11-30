@@ -2,7 +2,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::io::Read;
 use std::os::windows::process::CommandExt;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use std::sync::Mutex;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::*;
@@ -22,12 +22,12 @@ fn subscription_name(session_id: u32) -> String {
 
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Workspaces {
+    // (left, top) del monitor
+    pub origin: (i32, i32),
     pub occupied: Vec<bool>,
     pub focused: usize,
     pub layout: String,
     pub mode: Mode,
-    // Modo del workspace enfocado de cada monitor, por (left, top) del monitor.
-    pub monitor_modes: Vec<((i32, i32), Mode)>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
@@ -50,8 +50,9 @@ impl Mode {
     }
 }
 
-// El ciclo y su persistencia viven en AHK; la shell solo le avisa con un mensaje a su ventana oculta.
+// El ciclo, el menú de layouts y su persistencia viven en AHK; la shell solo le avisa con un mensaje a su ventana oculta.
 pub const WM_CYCLE_MODE: u32 = 0x8000 + 21;
+pub const WM_LAYOUT_MENU: u32 = 0x8000 + 22;
 
 fn ahk_window() -> Option<HWND> {
     use windows::core::w;
@@ -286,15 +287,63 @@ pub fn spawn_komorebi_watch(root: std::path::PathBuf) {
     });
 }
 
-pub fn cycle_mode() {
+// el monitor viaja en el mensaje: al activar por accesibilidad el puntero puede estar en otro
+pub fn cycle_mode(monitor: usize) {
+    tell_ahk(WM_CYCLE_MODE, monitor + 1);
+}
+
+static MENU_TURN: AtomicU32 = AtomicU32::new(0);
+
+// un clic posterior descarta el menú que todavía espera el cambio de workspace
+pub fn cancel_layout_menu() {
+    MENU_TURN.fetch_add(1, Ordering::Relaxed);
+}
+
+// el menú se pide recién cuando komorebi confirma el cambio: antes, el foco del workspace nuevo lo cerraría
+pub fn layout_menu(switch_to: Option<(usize, usize)>, root: std::path::PathBuf) {
+    let Some((monitor, workspace)) = switch_to else { return tell_ahk(WM_LAYOUT_MENU, 0) };
+    let turn = MENU_TURN.load(Ordering::Relaxed);
+    std::thread::spawn(move || {
+        focus_workspace(monitor, workspace);
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            if MENU_TURN.load(Ordering::Relaxed) != turn {
+                return;
+            }
+            if CURRENT.lock().unwrap().get(monitor).is_some_and(|w| w.focused == workspace) {
+                return tell_ahk(WM_LAYOUT_MENU, 0);
+            }
+        }
+        crate::boot_log(&root, &format!("layout menu dropped: komorebi did not report monitor {monitor} workspace {workspace} within 1 s"));
+    });
+}
+
+fn tell_ahk(message: u32, wparam: usize) {
+    use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, GetWindowThreadProcessId};
     if let Some(h) = ahk_window() {
         unsafe {
-            let _ = PostMessageW(h, WM_CYCLE_MODE, WPARAM(0), LPARAM(0));
+            // el menú necesita el foco y el clic lo recibió la shell
+            let mut pid = 0;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            let _ = AllowSetForegroundWindow(pid);
+            let _ = PostMessageW(h, message, WPARAM(wparam), LPARAM(0));
         }
     }
 }
 
-pub static CURRENT: Mutex<Option<Workspaces>> = Mutex::new(None);
+// uno por monitor, en el orden (y con el índice) de komorebi
+pub static CURRENT: Mutex<Vec<Workspaces>> = Mutex::new(Vec::new());
+
+// El monitor en ese origen y su índice; el primario si komorebi no lo conoce.
+pub fn pick(all: &[Workspaces], origin: (i32, i32)) -> Option<(usize, &Workspaces)> {
+    let at = |o| all.iter().position(|w| w.origin == o);
+    let i = at(origin).or_else(|| at((0, 0))).unwrap_or(0);
+    all.get(i).map(|w| (i, w))
+}
+
+pub fn on(origin: (i32, i32)) -> Option<(usize, Workspaces)> {
+    pick(&CURRENT.lock().unwrap(), origin).map(|(i, w)| (i, w.clone()))
+}
 
 // hwnd -> (monitor, workspace) de komorebi. Se conserva el último mapa si komorebi se reinicia.
 pub type WindowMap = HashMap<isize, (usize, usize)>;
@@ -328,10 +377,13 @@ pub fn window_slot(hwnd: isize) -> Option<(usize, usize)> {
     WINDOWS.lock().unwrap().as_ref()?.get(&hwnd).copied()
 }
 
-pub fn parse(event: &Value) -> Option<Workspaces> {
+pub fn parse(event: &Value) -> Option<Vec<Workspaces>> {
     let monitors = event.get("state")?.get("monitors")?.get("elements")?.as_array()?;
-    let primary = monitors.iter().find(|m| m["size"]["left"] == 0 && m["size"]["top"] == 0).or_else(|| monitors.first())?;
-    let ws = &primary["workspaces"];
+    monitors.iter().map(parse_monitor).collect()
+}
+
+fn parse_monitor(monitor: &Value) -> Option<Workspaces> {
+    let ws = &monitor["workspaces"];
     let occupied = ws["elements"]
         .as_array()?
         .iter()
@@ -343,15 +395,8 @@ pub fn parse(event: &Value) -> Option<Workspaces> {
     let focused = ws["focused"].as_u64()? as usize;
     let layout = ws["elements"][focused]["layout"]["Default"].as_str().unwrap_or_default().to_string();
     let mode = Mode::of(&ws["elements"][focused]);
-    let monitor_modes = monitors
-        .iter()
-        .filter_map(|m| {
-            let wss = &m["workspaces"];
-            let at = wss["focused"].as_u64()? as usize;
-            Some(((m["size"]["left"].as_i64()? as i32, m["size"]["top"].as_i64()? as i32), Mode::of(&wss["elements"][at])))
-        })
-        .collect();
-    Some(Workspaces { occupied, focused, layout, mode, monitor_modes })
+    let side = |k: &str| monitor["size"][k].as_i64().unwrap_or_default() as i32;
+    Some(Workspaces { origin: (side("left"), side("top")), occupied, focused, layout, mode })
 }
 
 // komorebi no sigue el foco a una ventana flotante de otro workspace (Alt+Tab, una notificación, la app que se activa
@@ -405,8 +450,8 @@ pub fn bring_to_front(target: isize) {
     });
 }
 
-pub fn focus_workspace(index: usize) {
-    let _ = std::process::Command::new("komorebic.exe").args(["focus-workspace", &index.to_string()]).creation_flags(CREATE_NO_WINDOW).spawn();
+pub fn focus_workspace(monitor: usize, workspace: usize) {
+    let _ = std::process::Command::new("komorebic.exe").args(crate::dock::focus_args(monitor, workspace)).creation_flags(CREATE_NO_WINDOW).spawn();
 }
 
 // Hilo propio: un suscriptor que no lee degrada a komorebi (probe 1.4), así que nunca se lee desde la UI.
@@ -476,11 +521,12 @@ unsafe fn read_events(h: HANDLE, on_change: &impl Fn()) {
                     notify_windows();
                 }
             }
-            if let Some(ws) = ev.as_ref().and_then(parse) {
+            if let Some(all) = ev.as_ref().and_then(parse) {
                 let mut cur = CURRENT.lock().unwrap();
-                if cur.as_ref() != Some(&ws) {
-                    let modes_changed = cur.as_ref().map(|w| &w.monitor_modes) != Some(&ws.monitor_modes);
-                    *cur = Some(ws);
+                if *cur != all {
+                    let modes = |v: &[Workspaces]| v.iter().map(|w| (w.origin, w.mode)).collect::<Vec<_>>();
+                    let modes_changed = modes(&cur) != modes(&all);
+                    *cur = all;
                     drop(cur);
                     on_change();
                     if modes_changed {
@@ -538,17 +584,20 @@ mod tests {
     }
 
     #[test]
-    fn picks_primary_monitor_occupancy_and_focus() {
+    fn picks_the_monitor_by_origin_and_falls_back_to_the_primary() {
         let ev = serde_json::json!({"state":{"monitors":{"elements":[
             {"size":{"left":2560,"top":0},"workspaces":{"focused":0,"elements":[{"containers":{"elements":[1]}}]}},
             {"size":{"left":0,"top":0},"workspaces":{"focused":2,"elements":[
                 {"containers":{"elements":[]},"floating_windows":{"elements":[]},"monocle_container":null},
                 {"containers":{"elements":[1]},"floating_windows":{"elements":[]},"monocle_container":null},
                 {"containers":{"elements":[]},"floating_windows":{"elements":[]},"monocle_container":null}]}}]}}});
-        let ws = parse(&ev).unwrap();
-        assert_eq!(ws.focused, 2);
+        let all = parse(&ev).unwrap();
+        let (at, ws) = pick(&all, (0, 0)).unwrap();
+        assert_eq!((at, ws.focused, ws.layout.as_str()), (1, 2, ""));
         assert_eq!(ws.occupied, vec![false, true, false]);
-        assert_eq!(ws.layout, "");
+        assert_eq!(pick(&all, (2560, 0)).map(|(i, w)| (i, w.focused)), Some((0, 0)));
+        assert_eq!(pick(&all, (-1920, 0)).map(|(i, _)| i), Some(1));
+        assert!(pick(&[], (0, 0)).is_none());
     }
 
     #[test]
@@ -573,10 +622,9 @@ mod tests {
         let ev = serde_json::json!({"state":{"monitors":{"elements":[
             {"size":{"left":0,"top":0},"workspaces":{"focused":1,"elements":[{"tile":true},{"tile":false}]}},
             {"size":{"left":2560,"top":0},"workspaces":{"focused":0,"elements":[{"tile":true,"layout":{"Default":"Scrolling"}}]}}]}}});
-        let ws = parse(&ev).unwrap();
-        assert_eq!(ws.mode, Mode::Floating);
+        let all = parse(&ev).unwrap();
         assert!(shown_on_its_monitor(&ev["state"], (0, 1)) && !shown_on_its_monitor(&ev["state"], (0, 0)));
-        assert_eq!(ws.monitor_modes, vec![((0, 0), Mode::Floating), ((2560, 0), Mode::Scrolling)]);
+        assert_eq!(all.iter().map(|w| (w.origin, w.mode)).collect::<Vec<_>>(), vec![((0, 0), Mode::Floating), ((2560, 0), Mode::Scrolling)]);
     }
 
     #[test]

@@ -356,7 +356,7 @@ fn dock_hides(theme: &Theme, mon: MonRect) -> bool {
         return true;
     }
     theme.dock_auto
-        && komorebi::CURRENT.lock().unwrap().as_ref().and_then(|w| w.monitor_modes.iter().find(|(at, _)| *at == (mon.0, mon.1)).map(|(_, m)| *m)).is_some_and(|m| m != komorebi::Mode::Floating)
+        && komorebi::CURRENT.lock().unwrap().iter().find(|w| w.origin == (mon.0, mon.1)).is_some_and(|w| w.mode != komorebi::Mode::Floating)
 }
 
 struct Drag {

@@ -9,6 +9,7 @@ pub struct Bar<'a> {
     pub temp: &'a str,
     pub island: &'a str,
     pub pinned: bool,
+    pub mode: crate::komorebi::Mode,
 }
 
 fn node(layout: &Layout, role: Role, label: String, r: R) -> Node {
@@ -35,9 +36,12 @@ pub fn nodes(layout: &Layout, bar: &Bar, panel: Option<&Panel>) -> Vec<(String, 
         }
         out.push((key, n));
     };
+    let mode = bar.mode;
     let workspace = |ws: usize| format!("{} {}", tr(K::Workspace), ws + 1);
     for d in &layout.dots {
-        add(format!("dot{}", d.ws), Role::Button, workspace(d.ws), R { y: 0, h: layout.bar_h, ..d.r }, d.focused);
+        // la figura del enfocado dice el modo; el lector de pantalla lo recibe en el nombre
+        let name = if d.focused { format!("{}, {}", workspace(d.ws), crate::mode_label(mode)) } else { workspace(d.ws) };
+        add(format!("dot{}", d.ws), Role::Button, name, R { y: 0, h: layout.bar_h, ..d.r }, d.focused);
     }
     add("temp".into(), Role::Button, bar.temp.into(), layout.temp, false);
     add("island".into(), Role::Label, bar.island.into(), layout.label, false);
@@ -78,7 +82,6 @@ pub fn nodes(layout: &Layout, bar: &Bar, panel: Option<&Panel>) -> Vec<(String, 
     for c in &pr.chips {
         add(format!("chip{}", c.ws), Role::Button, workspace(c.ws), c.r, c.focused);
     }
-    let mode = crate::komorebi::CURRENT.lock().unwrap().as_ref().map(|w| w.mode).unwrap_or_default();
     add("mode".into(), Role::Button, crate::mode_label(mode).into(), pr.mode, false);
     add("notes".into(), Role::Label, p.notes.clone(), pr.notes, false);
     for (m, (name, pct, value)) in pr.meters.iter().zip(&p.meters) {
@@ -118,7 +121,7 @@ mod tests {
             let layout = Layout::new(&Inputs { scale: 1.0, width: 360, height: bar_h(1.0) + panel_height(1.0, shape), flip, clock_w: 40, orb: false, temp_w: 30, dots: &dots, panel: Some(shape) });
             let cal = crate::CalView { title: "mayo 2026".into(), rows: 5, cells: (0..35).map(|i| (i < 31).then(|| i + 1)).collect(), today: None, sel: Some(2), marks: vec![false; 32], agenda: vec!["a".into(); 3], world: "w".into() };
             let panel = Panel { media: None, weather: None, meters: Vec::new(), notes: "n".into(), cal: Some(cal) };
-            let bar = Bar { clock: "10:00", temp: "20°", island: "", pinned: false };
+            let bar = Bar { clock: "10:00", temp: "20°", island: "", pinned: false, mode: Default::default() };
             let nodes = nodes(&layout, &bar, Some(&panel));
             let hit = |key: &str| click_point(&nodes, key).and_then(|(x, y)| layout.hit(x, y));
             assert_eq!(hit("clock"), Some(Hit::Clock));
