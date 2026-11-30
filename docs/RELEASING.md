@@ -15,16 +15,30 @@ sync con el tag.
 
 ## Pasos para publicar una versión
 
-0. **Checks en verde**: `.\tests\Invoke-WinarchyChecks.ps1` (parseo + Pester). Es lo mismo
+El orden importa: `install.ps1`, `boot.ps1` y los comandos de cada componente bajan
+`releases/download/vX.Y.Z/<exe>` (X.Y.Z = `ModuleVersion`), así que los assets tienen que
+estar publicados antes de probar la instalación y antes de mover `release`.
+
+1. **Binarios**: bajar los artefactos `winarchy-shell`, `winarchy-assistant`, `winarchy-uwphost`
+   y `winarchy-files` de una corrida verde del CI. Cada release adjunta los cuatro, cambien o no.
+   Los builds no son reproducibles: se suben exactamente los archivos cuyo hash se fijó, y sus
+   fuentes no pueden haber cambiado entre esa corrida y el commit que se taggea.
+2. **Bump** de `ModuleVersion` en `Winarchy.psd1` (semver: MAJOR.MINOR.PATCH) y
+   `Get-FileHash -Algorithm SHA256` de cada binario en `[shell]`, `[assistant]`, `[uwphost]` y
+   `[files]` de `versions.lock.toml`. Commit en `main`.
+3. **Checks en verde**: `.\tests\Invoke-WinarchyChecks.ps1` (parseo + Pester). Es lo mismo
    que corre CI; una release no sale con el gate en rojo.
-   Si la release toca `install.ps1`, `boot.ps1` o `versions.lock.toml`, además la instalación
-   limpia en Windows Sandbox (feature `Containers-DisposableClientVM`), sobre lo commiteado:
-   `.\tests\sandbox\Start-WinarchySandbox.ps1 -Scenario install` y `-Scenario boot`. Cada uno
-   tarda ~15 min y termina en `PASS`; los resultados quedan en `%TEMP%\winarchy-sandbox\`.
-1. **Bump** de `ModuleVersion` en `Winarchy.psd1` (semver: MAJOR.MINOR.PATCH).
-2. Commit en `main` con el changelog del cambio.
-3. **Tag**: `git tag -a vX.Y.Z -m "winarchy vX.Y.Z"` y `git push origin vX.Y.Z`.
-4. **Fast-forward de `release`** al tag (es lo que traccionan los usuarios):
+4. **Tag**: `git tag -a vX.Y.Z -m "winarchy vX.Y.Z"` y `git push origin vX.Y.Z`.
+5. **Pre-release** con los cuatro assets: `gh release create vX.Y.Z --prerelease
+   --notes-file <notas> <los cuatro .exe>`. Los assets ya son públicos y `releases/latest`
+   (la API del chequeo de updates) la ignora.
+6. **Windows Sandbox** (feature `Containers-DisposableClientVM`) si la release toca
+   `install.ps1`, `boot.ps1` o `versions.lock.toml`:
+   `.\tests\sandbox\Start-WinarchySandbox.ps1 -Scenario install`, `-Scenario boot` y
+   `-Scenario selfupdate`. Cada uno tarda ~15 min y termina en `PASS`; los resultados quedan en
+   `%TEMP%\winarchy-sandbox\`.
+7. **Promover**: `gh release edit vX.Y.Z --prerelease=false --latest`.
+8. **Fast-forward de `release`** al tag (es lo que traccionan los usuarios):
    ```bash
    git checkout release
    git merge --ff-only vX.Y.Z
@@ -33,20 +47,11 @@ sync con el tag.
    ```
    Si `release` no se puede fast-forwardear (divergió), es un error de proceso: `release`
    solo debe avanzar linealmente sobre tags estables.
-5. **GitHub Release**: crear la release `vX.Y.Z` con changelog (`gh release create vX.Y.Z
-   --notes "..."`). La API `releases/latest` es la que consulta el chequeo no intrusivo.
-   - Cada release adjunta los cuatro binarios, cambien o no: las URL usan la versión instalada.
-   - **Binario del asistente**: igual que la shell con `winarchy-assistant.exe` y
-   `[assistant] sha256`; `winarchy assistant on` lo baja del Release y lo verifica.
-   - **Binario de Files**: igual que la shell con `winarchy-files.exe` y `[files] sha256`;
-     `Install-WinarchyFilesRelease` lo baja del Release, lo verifica y deja el anterior como `winarchy-files.exe.prev`; `winarchy files --rollback` lo restaura (intercambia ambos).
-   - **Binario del host UWP**: igual que la shell con `winarchy-uwphost.exe` (artefacto
-     `winarchy-uwphost` del CI) y `[uwphost] sha256`; `winarchy uwphost on` lo baja del Release y lo verifica.
-6. **Binario de la shell nativa**: bajar el artefacto `winarchy-shell` del
-   CI del commit que se va a taggear, adjuntarlo a la release (`gh release upload vX.Y.Z winarchy-shell.exe`) y fijar su
-   `Get-FileHash -Algorithm SHA256` en `[shell] sha256` de `versions.lock.toml` antes de taggear.
-   `install.ps1` baja `releases/download/vX.Y.Z/winarchy-shell.exe` (X.Y.Z = `ModuleVersion`) y solo lo instala si el hash
-   coincide: subir el asset apenas se crea la release, porque un `update --self` anterior a eso no encuentra el binario.
+9. **Verificar lo publicado**: `-Scenario published` corre el one-liner real contra GitHub.
+
+`winarchy assistant on`, `winarchy uwphost on` y `winarchy files` bajan su binario del Release
+y lo verifican contra el hash. El de Files deja el anterior como `winarchy-files.exe.prev`;
+`winarchy files --rollback` los intercambia.
 
 ## Notas
 
