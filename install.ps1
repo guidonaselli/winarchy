@@ -91,7 +91,7 @@ foreach ($id in $packageIds) {
             $failedPackages += $id
         }
         if ($id -eq 'Microsoft.WindowsAppRuntime.2' -and -not (Get-WinarchyFilesRuntime)) {
-            Write-WinarchyWarn "Winarchy Files needs the Windows App Runtime 2.4 or newer. Run: winget upgrade --id $id"
+            Write-WinarchyWarn "Winarchy Files needs the Windows App Runtime 2.4 or newer. Run: winget install --id $id"
         }
     }
     if ($coreVersions.ContainsKey($id)) {
