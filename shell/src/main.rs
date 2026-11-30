@@ -635,7 +635,7 @@ unsafe fn render_pill(pill: HWND) {
         }
     }
     if lay.pin.w > 0 {
-        draw_text(pixels, canvas, glyphs, "\\u{E718}", lay.place(lay.pin), if with(|s| s.pinned) { accent } else { muted_c }, DT_CENTER | DT_VCENTER);
+        draw_text(pixels, canvas, glyphs, "\u{E718}", lay.place(lay.pin), if with(|s| s.pinned) { accent } else { muted_c }, DT_CENTER | DT_VCENTER);
     }
     let clock = R { h: bar_h, ..lay.place(lay.clock) };
     text::draw(pixels, canvas, clock, &clock_text, font.family, font.px, font.weight, fg_c, DT_VCENTER | DT_SINGLELINE);
