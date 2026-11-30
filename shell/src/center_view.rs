@@ -423,7 +423,7 @@ impl Painter<'_> {
 
     fn header(&self, c: &mut Canvas, scene: &Scene, frame: &model::Frame) {
         let p = &self.palette;
-        c.left(frame.title, t(K::RecentNotifications), p.text, self.look.base() + 1);
+        c.title(frame.title,t(K::RecentNotifications), p.text, self.look.base() + 1);
         let radius = c.px(8);
         self.button(c, frame.quiet, radius, "", self.data.quiet, &Hit::Quiet);
         c.glyph(frame.quiet, QUIET_GLYPH, if self.data.quiet { p.on_accent } else { p.text }, 12);
@@ -490,7 +490,7 @@ impl Painter<'_> {
                 }
                 self.avatar(c, moved(row.avatar), toast.photo.as_ref(), app_of(toast));
                 let title = if toast.title.is_empty() { self.data.name(app_of(toast)) } else { toast.title.replace('\n', " ") };
-                c.left(moved(row.title), &title, p.text, base - 1);
+                c.title(moved(row.title),&title, p.text, base - 1);
                 if self.ui.hover.as_ref().and_then(Hit::row) == Some(key) {
                     let close = moved(row.close);
                     c.tint(close, c.px(6), p.text, if self.ui.hover == Some(Hit::Close(key)) { 0.18 } else { 0.0 });
