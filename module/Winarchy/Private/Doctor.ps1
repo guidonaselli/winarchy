@@ -328,7 +328,7 @@ function Invoke-WinarchyDoctor {
         'winget install Microsoft.PowerShell'
     Add-Check 'VC++ runtime installed' (Test-Path (Join-Path $env:WINDIR 'System32\VCRUNTIME140.dll')) `
         'VCRUNTIME140.dll' 'winget install Microsoft.VCRedist.2015+.x64'
-    $appRuntime = @(Get-AppxPackage -Name 'Microsoft.WindowsAppRuntime.2*' -ErrorAction SilentlyContinue | Where-Object { $_.Version -ge [version]'2.4' })
+    $appRuntime = @(Get-WinarchyFilesRuntime)
     Add-Check 'Windows App Runtime 2.4+ installed' ($appRuntime.Count -gt 0) `
         $(if ($appRuntime) { "Microsoft.WindowsAppRuntime.2 $($appRuntime[0].Version)" } else { 'Winarchy Files will not start' }) `
         'winget install Microsoft.WindowsAppRuntime.2'

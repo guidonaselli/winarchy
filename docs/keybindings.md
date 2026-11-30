@@ -11,7 +11,7 @@
 | `SUPER+Space` | Flow Launcher — applications and Winarchy's own commands in one search |
 | `SUPER+S` | File search — Flow scoped to Everything (`f ` prefix), replaces Windows Search |
 | `SUPER+Shift+Return` or `SUPER+Shift+B` | Default browser |
-| `SUPER+Shift+F` | File explorer (`SUPER+E` also works: it is Windows' native shortcut, not intercepted) |
+| `SUPER+Shift+F`, `SUPER+E` | Winarchy Files if installed (`winarchy files` installs it), else Explorer |
 | `SUPER+N` | Notification center (Windows native; with the Winarchy session shell it opens the island calendar, since Explorer is not there to handle it) |
 | `SUPER+Shift+M` | Music (Spotify, fallback YT Music webapp) |
 | `SUPER+Shift+O` | Obsidian |
