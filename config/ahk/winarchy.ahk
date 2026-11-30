@@ -1644,7 +1644,7 @@ ShellResponsive(pid) {
 ; back. No polling: WM_DISPLAYCHANGE, checked once komorebi had time to reconcile the burst.
 OnMessage(0x7E, (*) => SetTimer(HealMonitors, -20000))
 OnMessage(0x8000 + 21, (*) => CycleWorkspaceMode(1))   ; clic en el modo o en el workspace enfocado de la Isla
-OnMessage(0x8000 + 22, (*) => SetTimer(() => OpenPicker('layout'), -1))   ; clic derecho en la Isla
+OnMessage(0x8000 + 22, (*) => SetTimer(ShowLayoutMenu, -1))   ; clic derecho en la Isla
 
 HealMonitors() {
     global GameModeActive, GameFlag, WinarchyPs1
@@ -1866,6 +1866,13 @@ InsertSorted(names, name) {
     while (at <= names.Length && StrCompare(StrLower(names[at]), StrLower(name), true) < 0)
         at++
     names.InsertAt(at, name)
+}
+
+; un segundo clic derecho no debe cerrar el menú que abrió el primero
+ShowLayoutMenu() {
+    global Pal
+    if !(IsObject(Pal) && Pal.mode = 'layout')
+        OpenPicker('layout')
 }
 
 OpenPicker(kind, *) {

@@ -4,7 +4,7 @@
 const BAR_DIP: i32 = 24;
 const PAD_DIP: i32 = 14;
 const DOT_DIP: i32 = 6;
-// lado de la figura del workspace enfocado, que muestra su modo
+// la figura necesita más lado que un punto para distinguirse
 const MARK_DIP: i32 = 10;
 const GAP_DIP: i32 = 5;
 const SEP_DIP: i32 = 12;
@@ -404,22 +404,22 @@ impl Layout {
 pub enum Switch {
     Focus(usize),
     CycleMode,
-    // None: el menú actúa sobre el workspace ya enfocado
     LayoutMenu(Option<usize>),
 }
 
-// Qué pide un clic sobre un indicador de workspace o el botón de modo.
-pub fn switch(hit: Hit, focused: usize, right: bool) -> Option<Switch> {
+// `asked`: workspace recién pedido, quizá sin confirmar; el segundo clic de un doble clic no le cambia el modo
+pub fn switch(hit: Hit, focused: usize, right: bool, asked: Option<usize>) -> Option<Switch> {
+    let focused = asked.unwrap_or(focused);
     match (hit, right) {
-        (Hit::Workspace(i), false) => Some(if i == focused { Switch::CycleMode } else { Switch::Focus(i) }),
-        (Hit::Workspace(i), true) => Some(Switch::LayoutMenu((i != focused).then_some(i))),
+        (Hit::Workspace(i), false) if i == focused => asked.is_none().then_some(Switch::CycleMode),
+        (Hit::Workspace(i), false) => Some(Switch::Focus(i)),
+        (Hit::Workspace(i), true) => Some(Switch::LayoutMenu((i != focused || asked.is_some()).then_some(i))),
         (Hit::Mode, false) => Some(Switch::CycleMode),
         (Hit::Mode, true) => Some(Switch::LayoutMenu(None)),
         _ => None,
     }
 }
 
-// Cobertura antialiased de un píxel en la figura de lado `side`: cuadrado mosaico, círculo desplazamiento, triángulo flotante.
 // No usa el radio del theme: un cuadrado muy redondeado se confundiría con el círculo.
 pub fn mark_coverage(mode: Mode, x: f32, y: f32, side: f32) -> f32 {
     let rounded = |rad: f32| rad - ((x - x.clamp(rad, side - rad)).powi(2) + (y - y.clamp(rad, side - rad)).powi(2)).sqrt();
@@ -490,13 +490,18 @@ mod tests {
     #[test]
     fn the_focused_workspace_cycles_and_the_right_button_picks_a_layout() {
         use Switch::*;
-        assert_eq!(switch(Hit::Workspace(1), 1, false), Some(CycleMode));
-        assert_eq!(switch(Hit::Workspace(2), 1, false), Some(Focus(2)));
-        assert_eq!(switch(Hit::Workspace(1), 1, true), Some(LayoutMenu(None)));
-        assert_eq!(switch(Hit::Workspace(2), 1, true), Some(LayoutMenu(Some(2))));
-        assert_eq!(switch(Hit::Mode, 1, false), Some(CycleMode));
-        assert_eq!(switch(Hit::Mode, 1, true), Some(LayoutMenu(None)));
-        assert_eq!(switch(Hit::Clock, 1, true), None);
+        assert_eq!(switch(Hit::Workspace(1), 1, false, None), Some(CycleMode));
+        assert_eq!(switch(Hit::Workspace(2), 1, false, None), Some(Focus(2)));
+        assert_eq!(switch(Hit::Workspace(1), 1, true, None), Some(LayoutMenu(None)));
+        assert_eq!(switch(Hit::Workspace(2), 1, true, None), Some(LayoutMenu(Some(2))));
+        assert_eq!(switch(Hit::Mode, 1, false, None), Some(CycleMode));
+        assert_eq!(switch(Hit::Mode, 1, true, None), Some(LayoutMenu(None)));
+        assert_eq!(switch(Hit::Clock, 1, true, None), None);
+        // segundo clic de un doble clic, con komorebi atrasado o ya al día
+        assert_eq!(switch(Hit::Workspace(2), 1, false, Some(2)), None);
+        assert_eq!(switch(Hit::Workspace(2), 2, false, Some(2)), None);
+        assert_eq!(switch(Hit::Workspace(1), 1, false, Some(2)), Some(Focus(1)));
+        assert_eq!(switch(Hit::Workspace(2), 1, true, Some(2)), Some(LayoutMenu(Some(2))));
     }
 
     #[test]
