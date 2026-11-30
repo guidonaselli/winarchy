@@ -510,6 +510,12 @@ fn enqueue_balloon(balloon: BalloonRequest) {
         false
     } else {
         let mut queue = BALLOONS.lock().unwrap();
+        // el panel pudo abrirse después de calcular la disponibilidad
+        if balloon.relayed() && crate::center::covering() {
+            drop(queue);
+            toast_targets().lock().unwrap().remove(&balloon.sequence);
+            return;
+        }
         let was_idle = queue.current().is_none();
         queue.submit(balloon) && was_idle
     };

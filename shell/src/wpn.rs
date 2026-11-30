@@ -374,12 +374,18 @@ pub fn app_label(app: &str) -> String {
 
 // cargar un recurso de otra ruta puede colgar el hilo de interfaz si es de red
 fn local_indirect(source: &str) -> bool {
-    let source = source.to_ascii_lowercase();
-    // "@{" admite un paquete o la ruta de un .pri
-    if let Some(resource) = source.strip_prefix("@{") {
-        return !resource.split('?').next().unwrap_or_default().contains(['\\', '/', ':']);
-    }
-    [r"@%systemroot%\", r"@%windir%\", r"@%programfiles%\", r"@%programfiles(x86)%\"].iter().any(|prefix| source.starts_with(prefix))
+    let Some(rest) = source.strip_prefix('@') else { return false };
+    let (path, packaged) = match rest.strip_prefix('{') {
+        Some(resource) => (resource.split('?').next().unwrap_or_default(), true),
+        None => (rest, false),
+    };
+    let lower = path.to_ascii_lowercase();
+    // el registro devuelve las REG_EXPAND_SZ ya expandidas; una REG_SZ trae la variable
+    let system = [r"%systemroot%\", r"%windir%\", r"%programfiles%\", r"%programfiles(x86)%\"].iter().any(|prefix| lower.starts_with(prefix));
+    let b = path.as_bytes();
+    let drive = b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\' && !crate::start::is_remote(path);
+    // "@{" también admite el nombre de un paquete
+    system || drive || (packaged && !path.contains(['\\', '/', ':']))
 }
 
 // Nombre que registra una app sin acceso en el Inicio para firmar sus toasts.
@@ -547,10 +553,10 @@ mod tests {
 
     #[test]
     fn a_registered_name_never_loads_from_the_network() {
-        for source in ["@{Pkg_1.0_x64__abc?ms-resource://Pkg/Resources/Name}", r"@%SystemRoot%\system32\x.dll,-1", r"@%ProgramFiles%\a\b.dll,-2"] {
+        for source in ["@{Pkg_1.0_x64__abc?ms-resource://Pkg/Resources/Name}", r"@%SystemRoot%\system32\x.dll,-1", r"@%ProgramFiles%\a\b.dll,-2", r"@C:\WINDOWS\system32\shell32.dll,-51561", r"@{C:\WINDOWS\SystemApps\a\resources.pri?ms-resource://a/b}"] {
             assert!(local_indirect(source), "{source}");
         }
-        for source in [r"@\\server\share\x.dll,-1", "@//server/x.dll,-1", r"@Z:\x.dll,-1", r"@%SHARE%\x.dll,-1", "@x.dll,-1", r"@{\\server\share\r.pri?ms-resource://a/b}", r"@{Z:\r.pri?ms-resource://a/b}"] {
+        for source in [r"@\\server\share\x.dll,-1", "@//server/x.dll,-1", r"@%SHARE%\x.dll,-1", "@x.dll,-1", r"@{\\server\share\r.pri?ms-resource://a/b}", r"@{Z:\r.pri?ms-resource://a/b}"] {
             assert!(!local_indirect(source), "{source}");
         }
     }
