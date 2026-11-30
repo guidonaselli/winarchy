@@ -58,7 +58,7 @@ Winarchy tiene que sentirse **otra cosa** que Windows de fábrica: una sola supe
 
 ## Rendimiento (reglas)
 - Nada de `powershell.exe` en bucles; sondeos del cluster y de la isla a ≤ 1 s, el volumen a 4 Hz.
-- No crear fuente ni DIB por cuadro en superficies que se repintan: el texto de `dock::draw_text` y `draw_paragraph` reutiliza ambos; los toasts todavía crean su fuente y su DIB (deuda: cachear).
+- No crear fuente ni DIB por cuadro en superficies que se repintan: el texto de `dock::draw_text` y `draw_paragraph` reutiliza ambos.
 - Al asentarse una animación, matar su temporizador.
 
 ## Deuda de diseño conocida
