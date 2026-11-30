@@ -170,7 +170,7 @@ fn refresh() {
 }
 
 // Un recurso de red puede tardar minutos en responder: su ícono es el glifo, nunca una consulta al shell.
-pub fn is_remote(open: &str) -> bool {
+fn is_remote(open: &str) -> bool {
     use windows::Win32::Storage::FileSystem::GetDriveTypeW;
     const DRIVE_REMOTE: u32 = 4;
     if open.starts_with(r"\\") || open.contains("://") {

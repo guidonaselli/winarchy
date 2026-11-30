@@ -373,7 +373,14 @@ pub fn app_label(app: &str) -> String {
 }
 
 // cargar un recurso de otra ruta puede colgar el hilo de interfaz si es de red
-fn local_indirect(source: &str) -> bool {
+fn fixed_drive(letter: u8) -> bool {
+    use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+    const DRIVE_FIXED: u32 = 3;
+    let root = windows::core::HSTRING::from(format!("{}:\\", letter as char));
+    unsafe { GetDriveTypeW(&root) == DRIVE_FIXED }
+}
+
+fn local_indirect(source: &str, fixed: impl Fn(u8) -> bool) -> bool {
     let Some(rest) = source.strip_prefix('@') else { return false };
     let (path, packaged) = match rest.strip_prefix('{') {
         Some(resource) => (resource.split('?').next().unwrap_or_default(), true),
@@ -383,7 +390,7 @@ fn local_indirect(source: &str) -> bool {
     // el registro devuelve las REG_EXPAND_SZ ya expandidas; una REG_SZ trae la variable
     let system = [r"%systemroot%\", r"%windir%\", r"%programfiles%\", r"%programfiles(x86)%\"].iter().any(|prefix| lower.starts_with(prefix));
     let b = path.as_bytes();
-    let drive = b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\' && !crate::start::is_remote(path);
+    let drive = b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\' && fixed(b[0].to_ascii_uppercase());
     // "@{" también admite el nombre de un paquete
     system || drive || (packaged && !path.contains(['\\', '/', ':']))
 }
@@ -407,7 +414,7 @@ pub fn registered_name(app: &str) -> Option<String> {
         if buf[0] == u16::from(b'@') {
             let source = buf;
             let end = source.iter().position(|c| *c == 0).unwrap_or(source.len());
-            if !local_indirect(&String::from_utf16_lossy(&source[..end])) {
+            if !local_indirect(&String::from_utf16_lossy(&source[..end]), fixed_drive) {
                 return None;
             }
             unsafe { windows::Win32::UI::Shell::SHLoadIndirectString(PCWSTR(source.as_ptr()), &mut buf, None) }.ok()?;
@@ -552,12 +559,18 @@ mod tests {
     }
 
     #[test]
+    fn the_system_drive_is_fixed() {
+        let drive = std::env::var("SystemDrive").unwrap();
+        assert!(fixed_drive(drive.as_bytes()[0]));
+    }
+
+    #[test]
     fn a_registered_name_never_loads_from_the_network() {
         for source in ["@{Pkg_1.0_x64__abc?ms-resource://Pkg/Resources/Name}", r"@%SystemRoot%\system32\x.dll,-1", r"@%ProgramFiles%\a\b.dll,-2", r"@C:\WINDOWS\system32\shell32.dll,-51561", r"@{C:\WINDOWS\SystemApps\a\resources.pri?ms-resource://a/b}"] {
-            assert!(local_indirect(source), "{source}");
+            assert!(local_indirect(source, |drive| drive == b'C'), "{source}");
         }
-        for source in [r"@\\server\share\x.dll,-1", "@//server/x.dll,-1", r"@%SHARE%\x.dll,-1", "@x.dll,-1", r"@{\\server\share\r.pri?ms-resource://a/b}"] {
-            assert!(!local_indirect(source), "{source}");
+        for source in [r"@\\server\share\x.dll,-1", "@//server/x.dll,-1", r"@%SHARE%\x.dll,-1", "@x.dll,-1", r"@{\\server\share\r.pri?ms-resource://a/b}", r"@Z:\x.dll,-1", r"@{z:\r.pri?ms-resource://a/b}"] {
+            assert!(!local_indirect(source, |drive| drive == b'C'), "{source}");
         }
     }
 
