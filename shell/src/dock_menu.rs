@@ -448,9 +448,8 @@ fn shell_execute(path: &str, args: &str) -> bool {
     }
 }
 
-unsafe fn font_for(theme: &Theme, scale: f32) -> HFONT {
-    let family: Vec<u16> = theme.font_family.encode_utf16().chain(std::iter::once(0)).collect();
-    CreateFontW(-px((theme.font_size - 1).max(10), scale), 0, 0, 0, 500, 0, 0, 0, 1, 0, 0, ANTIALIASED_QUALITY.0 as u32, 0, PCWSTR(family.as_ptr()))
+pub(crate) unsafe fn font_for(theme: &Theme, scale: f32) -> HFONT {
+    crate::surface::font(&theme.font_family, -px((theme.font_size - 1).max(10), scale), 500, ANTIALIASED_QUALITY)
 }
 
 pub(crate) unsafe fn show(c: Ctx) {
@@ -489,7 +488,6 @@ pub(crate) unsafe fn show(c: Ctx) {
         widest = widest.max(e.cx + 2 * padx + close_button);
     }
     SelectObject(mem, old);
-    let _ = DeleteObject(font);
     let _ = DeleteDC(mem);
     ReleaseDC(None, screen);
 
@@ -524,6 +522,7 @@ pub fn dismiss() {
     if let Some(m) = m {
         crate::accessibility::destroy(m.hwnd);
         unsafe {
+            crate::surface::release(m.hwnd);
             let _ = DestroyWindow(m.hwnd);
         }
     }
@@ -631,20 +630,11 @@ fn open_progress(m: &Menu) -> f32 {
 unsafe fn paint(m: &Menu) {
     let (w, h) = m.size;
     let s = m.scale;
-    let bmi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: 0, ..Default::default() }, ..Default::default() };
-    let screen = GetDC(None);
-    let mem = CreateCompatibleDC(screen);
-    let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-    let Ok(dib) = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
-        let _ = DeleteDC(mem);
-        ReleaseDC(None, screen);
-        return;
-    };
-    let old = SelectObject(mem, dib);
+    let Some(mut kept) = crate::surface::frame(m.hwnd, (w, h)) else { return };
+    let mem = kept.dc;
     let font = font_for(&m.theme, s);
     let old_font = SelectObject(mem, font);
-    let buf = std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
-    buf.fill(0);
+    let buf = kept.pixels();
     SetBkMode(mem, TRANSPARENT);
     SetTextColor(mem, COLORREF(0x00FF_FFFF));
     let padx = px(14, s);
@@ -698,11 +688,6 @@ unsafe fn paint(m: &Menu) {
     let pos = POINT { x: m.pos.x, y: m.pos.y + if m.bottom { off } else { -off } };
     let _ = UpdateLayeredWindow(m.hwnd, None, Some(&pos), Some(&sz), mem, Some(&src), COLORREF(0), Some(&bf), ULW_ALPHA);
     SelectObject(mem, old_font);
-    let _ = DeleteObject(font);
-    SelectObject(mem, old);
-    let _ = DeleteObject(dib);
-    let _ = DeleteDC(mem);
-    ReleaseDC(None, screen);
     let _ = PostMessageW(m.hwnd, WM_ACCESS_UPDATE, WPARAM(0), LPARAM(0));
 }
 
@@ -769,6 +754,7 @@ fn activate(i: usize) {
     let Some(m) = m else { return };
     crate::accessibility::destroy(m.hwnd);
     unsafe {
+        crate::surface::release(m.hwnd);
         let _ = DestroyWindow(m.hwnd);
     }
     let close = |id: isize| close_window(id, &m.owners);
@@ -872,6 +858,7 @@ fn activate_close(id: isize) {
     let Some(m) = m else { return };
     crate::accessibility::destroy(m.hwnd);
     unsafe {
+        crate::surface::release(m.hwnd);
         let _ = DestroyWindow(m.hwnd);
         close_window(id, &m.owners);
     }

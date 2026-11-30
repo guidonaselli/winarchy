@@ -311,6 +311,7 @@ pub fn destroy() {
     HWND_ATOMIC.store(0, Ordering::Relaxed);
     CLUSTER.with(|c| *c.borrow_mut() = None);
     unsafe {
+        crate::surface::release(hwnd);
         let _ = DestroyWindow(hwnd);
         let _ = DestroyWindow(tip);
     }
@@ -382,14 +383,9 @@ fn paint() {
         let (w, h) = (shape.width, height);
         let (bg, fg, accent) = (rgb(&theme.background), rgb(&theme.foreground), rgb(&theme.accent));
         let st = style(&theme);
-        let screen = GetDC(None);
-        let mem = CreateCompatibleDC(screen);
-        let bmi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: 0, ..Default::default() }, ..Default::default() };
-        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-        if let Ok(dib) = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
-            let old = SelectObject(mem, dib);
-            let buf = std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
-            buf.fill(0);
+        if let Some(mut kept) = crate::surface::frame(hwnd, (w, h)) {
+            let mem = kept.dc;
+            let buf = kept.pixels();
             fill_round_a(buf, w, h, R { x: 0, y: 0, w, h }, px(st.radius, scale), bg, st.opacity);
             let parts = [(Part::Status, shape.status), (Part::Clock, shape.clock), (Part::Desktop, shape.desktop), (Part::Chevron, shape.chevron)].into_iter().chain(shape.tray.iter().enumerate().map(|(i, r)| (Part::Tray(i), *r)));
             for (part, r) in parts {
@@ -412,11 +408,7 @@ fn paint() {
             let src = POINT::default();
             let bf = BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: (vis.clamp(0.0, 1.0) * 255.0).round() as u8, AlphaFormat: 1 };
             let _ = UpdateLayeredWindow(hwnd, None, Some(&pos), Some(&sz), mem, Some(&src), COLORREF(0), Some(&bf), ULW_ALPHA);
-            SelectObject(mem, old);
-            let _ = DeleteObject(dib);
         }
-        let _ = DeleteDC(mem);
-        ReleaseDC(None, screen);
         if !IsWindowVisible(hwnd).as_bool() {
             let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }

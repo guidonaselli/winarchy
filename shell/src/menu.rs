@@ -90,10 +90,9 @@ pub fn place(at: (i32, i32), size: (i32, i32), anchor: Anchor, mon: (i32, i32, i
 }
 
 unsafe fn measure(labels: &[String], theme: &Theme, scale: f32) -> i32 {
-    let family: Vec<u16> = theme.font_family.encode_utf16().chain(std::iter::once(0)).collect();
     let screen = GetDC(None);
     let mem = CreateCompatibleDC(screen);
-    let font = CreateFontW(-px(font_px(theme), scale), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, ANTIALIASED_QUALITY.0 as u32, 0, PCWSTR(family.as_ptr()));
+    let font = crate::surface::font(&theme.font_family, -px(font_px(theme), scale), 600, ANTIALIASED_QUALITY);
     let old = SelectObject(mem, font);
     let mut widest = px(150, scale);
     for l in labels {
@@ -103,7 +102,6 @@ unsafe fn measure(labels: &[String], theme: &Theme, scale: f32) -> i32 {
         widest = widest.max(e.cx + 2 * px(14, scale));
     }
     SelectObject(mem, old);
-    let _ = DeleteObject(font);
     let _ = DeleteDC(mem);
     ReleaseDC(None, screen);
     widest
@@ -164,6 +162,7 @@ pub unsafe fn pick_with(header: Header, on_slide: Option<fn(f32)>, labels: &[Str
     }
     let chosen = ST.with(|s| s.borrow_mut().take()).and_then(|s| s.done.flatten());
     let _ = ReleaseCapture();
+    crate::surface::release(hwnd);
     let _ = DestroyWindow(hwnd);
     chosen
 }
@@ -254,24 +253,13 @@ unsafe fn paint() {
     let Some((hwnd, labels, header, hover, (w, h), pos, theme, scale, e)) = ST.with(|s| s.borrow().as_ref().map(|s| (s.hwnd, s.labels.clone(), s.header.clone(), s.hover, s.size, s.pos, s.theme.clone(), s.scale, ease(progress(s))))) else { return };
     let focus = hover.map(|i| i.to_string());
     crate::accessibility::publish(hwnd, A11Y_LABEL, (w, h), accessible_nodes(&header, &labels, w, scale), focus.as_deref());
-    let bmi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: 0, ..Default::default() }, ..Default::default() };
-    let screen = GetDC(None);
-    let mem = CreateCompatibleDC(screen);
-    let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-    if let Ok(dib) = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
-        let old = SelectObject(mem, dib);
-        let buf = std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
-        compose(buf, w, h, &header, &labels, hover, &theme, scale);
-        let (sz, src) = (SIZE { cx: w, cy: h }, POINT::default());
-        let bf = BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: (e * 255.0).round() as u8, AlphaFormat: 1 };
-        let off = ((1.0 - e) * px(8, scale) as f32) as i32;
-        let p = POINT { x: pos.0, y: pos.1 + off };
-        let _ = UpdateLayeredWindow(hwnd, None, Some(&p), Some(&sz), mem, Some(&src), COLORREF(0), Some(&bf), ULW_ALPHA);
-        SelectObject(mem, old);
-        let _ = DeleteObject(dib);
-    }
-    let _ = DeleteDC(mem);
-    ReleaseDC(None, screen);
+    let Some(mut kept) = crate::surface::frame(hwnd, (w, h)) else { return };
+    compose(kept.pixels(), w, h, &header, &labels, hover, &theme, scale);
+    let (sz, src) = (SIZE { cx: w, cy: h }, POINT::default());
+    let bf = BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: (e * 255.0).round() as u8, AlphaFormat: 1 };
+    let off = ((1.0 - e) * px(8, scale) as f32) as i32;
+    let p = POINT { x: pos.0, y: pos.1 + off };
+    let _ = UpdateLayeredWindow(hwnd, None, Some(&p), Some(&sz), kept.dc, Some(&src), COLORREF(0), Some(&bf), ULW_ALPHA);
 }
 
 fn row_from_y(y: i32) -> Option<usize> {

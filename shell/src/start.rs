@@ -425,6 +425,7 @@ fn paint() {
     unsafe {
         if vis <= 0.0 && !is_open() {
             let _ = ShowWindow(hwnd, SW_HIDE);
+            crate::surface::release(hwnd);
             return;
         }
         let l = model::layout(scale);
@@ -434,14 +435,9 @@ fn paint() {
         let (bg, fg, muted, accent) = (rgb(&theme.background), rgb(&theme.foreground), rgb(&theme.muted), rgb(&theme.accent));
         let st = style(&theme);
         let font = (theme.font_size).max(12);
-        let screen = GetDC(None);
-        let mem = CreateCompatibleDC(screen);
-        let bmi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: 0, ..Default::default() }, ..Default::default() };
-        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-        if let Ok(dib) = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
-            let old = SelectObject(mem, dib);
-            let buf = std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
-            buf.fill(0);
+        if let Some(mut kept) = crate::surface::frame(hwnd, (w, h)) {
+            let mem = kept.dc;
+            let buf = kept.pixels();
             fill_round_a(buf, w, h, R { x: 0, y: 0, w, h }, px(st.radius.max(12), scale), bg, st.opacity);
             let pad_text = px(12, scale);
             let shade = |buf: &mut [u32], r: R, alpha: f32| fill_round_a(buf, w, h, r, px(8, scale), fg, alpha);
@@ -528,11 +524,7 @@ fn paint() {
             let src = POINT::default();
             let bf = BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: (vis.clamp(0.0, 1.0) * 255.0).round() as u8, AlphaFormat: 1 };
             let _ = UpdateLayeredWindow(hwnd, None, Some(&target), Some(&sz), mem, Some(&src), COLORREF(0), Some(&bf), ULW_ALPHA);
-            SelectObject(mem, old);
-            let _ = DeleteObject(dib);
         }
-        let _ = DeleteDC(mem);
-        ReleaseDC(None, screen);
         if !IsWindowVisible(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_SHOWNA);
         }

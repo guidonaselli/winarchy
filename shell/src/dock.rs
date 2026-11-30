@@ -557,7 +557,9 @@ unsafe fn sync_docks() -> bool {
     for d in &extra {
         crate::accessibility::destroy(d.hwnd);
         crate::dock_drop::revoke(d.hwnd);
+        crate::surface::release(d.tip);
         let _ = DestroyWindow(d.tip);
+        crate::surface::release(d.hwnd);
         let _ = DestroyWindow(d.hwnd);
     }
     while dock_count() < rects.len() {
@@ -677,7 +679,9 @@ pub fn shutdown() {
             crate::dock_drop::revoke(d.hwnd);
             let _ = DeregisterShellHookWindow(d.hwnd);
             let _ = WTSUnRegisterSessionNotification(d.hwnd);
+            crate::surface::release(d.tip);
             let _ = DestroyWindow(d.tip);
+            crate::surface::release(d.hwnd);
             let _ = DestroyWindow(d.hwnd);
         }
     }
@@ -1618,23 +1622,8 @@ pub(crate) unsafe fn draw_label(buf: &mut [u32], stride: i32, rows: i32, cell: R
     draw_text(buf, stride, rows, cell, text, family, scale, fg, font_size, DT_CENTER)
 }
 
-// Las fuentes se conservan: un panel dibuja decenas de textos por cuadro. Quien la recibe no la borra.
 unsafe fn label_font(family: &str, scale: f32, font_size: i32, weight: i32) -> HFONT {
-    thread_local! { static FONTS: std::cell::RefCell<std::collections::HashMap<(String, i32, i32), isize>> = Default::default(); }
-    let height = -px(font_size.max(11), scale);
-    FONTS.with(|fonts| {
-        let key = (family.to_string(), height, weight);
-        if let Some(font) = fonts.borrow().get(&key) {
-            return HFONT(*font as *mut std::ffi::c_void);
-        }
-        let wide: Vec<u16> = family.encode_utf16().chain(std::iter::once(0)).collect();
-        let font = CreateFontW(height, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, ANTIALIASED_QUALITY.0 as u32, 0, PCWSTR(wide.as_ptr()));
-        // un fallo no se guarda: el próximo texto vuelve a intentar
-        if !font.is_invalid() {
-            fonts.borrow_mut().insert(key, font.0 as isize);
-        }
-        font
-    })
+    crate::surface::font(family, -px(font_size.max(11), scale), weight, ANTIALIASED_QUALITY)
 }
 
 /// Ancho en px con el que `draw_label` dibuja el texto.
@@ -1825,34 +1814,25 @@ fn render() {
             return;
         }
         let (w, h) = (bar_disp.w, bar_disp.h);
-        let bmi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: 0, ..Default::default() }, ..Default::default() };
-        let screen = GetDC(None);
-        let mem = CreateCompatibleDC(screen);
-        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-        let Ok(dib) = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
-            let _ = DeleteDC(mem);
-            ReleaseDC(None, screen);
-            return;
-        };
-        let old = SelectObject(mem, dib);
-        let buf = std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
-        buf.fill(0);
+        let Some(mut kept) = crate::surface::growing_frame(hwnd, (w, h)) else { return };
+        let (mem, stride) = (kept.dc, kept.size.0);
+        let buf = &mut kept.pixels()[..(stride * h) as usize];
         let (bg, fg, accent) = (rgb(&theme.background), rgb(&theme.foreground), rgb(&theme.accent));
         let urgent = theme.urgent.as_deref().map(rgb).unwrap_or(accent);
-        fill_round_a(buf, w, h, R { x: 0, y: 0, w, h }, px(st.radius, scale), bg, st.opacity);
+        fill_round_a(buf, stride, h, R { x: 0, y: 0, w, h }, px(st.radius, scale), bg, st.opacity);
         let key_target = with(|d| d.key_target.clone());
         let brand_alpha = if key_target == Some(KeyTarget::Brand) { 0.50 } else if pressed == Some(HUB_INDEX) { 0.28 } else if hover == Some(HUB_INDEX) { 0.16 } else { 0.0 };
         if brand_alpha > 0.0 {
-            fill_round_a(buf, w, h, layout_.brand, px(10, scale), accent, brand_alpha);
+            fill_round_a(buf, stride, h, layout_.brand, px(10, scale), accent, brand_alpha);
         }
-        draw_brand_mark(buf, w, h, layout_.brand, scale, fg, accent);
+        draw_brand_mark(buf, stride, h, layout_.brand, scale, fg, accent);
         let tray = R { x: w - (layout_.bar.w - layout_.tray.x), ..layout_.tray };
         let tray_alpha = if layout_.tray.w == 0 { 0.0 } else if key_target == Some(KeyTarget::Tray) { 0.50 } else if pressed == Some(TRAY_INDEX) { 0.28 } else if hover == Some(TRAY_INDEX) { 0.16 } else { 0.0 };
-        if tray_alpha > 0.0 { fill_round_a(buf, w, h, tray, px(10, scale), accent, tray_alpha); }
+        if tray_alpha > 0.0 { fill_round_a(buf, stride, h, tray, px(10, scale), accent, tray_alpha); }
         if tray.w > 0 {
             let (cx, cy, s) = (tray.x + tray.w / 2, tray.y + tray.h / 2, px(1, scale).max(1));
-            fill_quad_a(buf, w, h, [(cx - 6*s, cy + 2*s), (cx, cy - 4*s), (cx + s, cy - 2*s), (cx - 5*s, cy + 4*s)], fg, 1.0);
-            fill_quad_a(buf, w, h, [(cx, cy - 4*s), (cx + 6*s, cy + 2*s), (cx + 5*s, cy + 4*s), (cx - s, cy - 2*s)], fg, 1.0);
+            fill_quad_a(buf, stride, h, [(cx - 6*s, cy + 2*s), (cx, cy - 4*s), (cx + s, cy - 2*s), (cx - 5*s, cy + 4*s)], fg, 1.0);
+            fill_quad_a(buf, stride, h, [(cx, cy - 4*s), (cx + 6*s, cy + 2*s), (cx + 5*s, cy + 4*s), (cx - s, cy - 2*s)], fg, 1.0);
         }
         DOCKS.with(|v| {
             let v = v.borrow();
@@ -1861,29 +1841,29 @@ fn render() {
             for (idx, cell) in layout_.cells.iter().enumerate() {
                 let cell = &R { x: xs[idx], ..*cell };
                 if layout_.overflow > 0 && idx == layout_.cells.len() - 1 {
-                    fill_round_a(buf, w, h, *cell, px(10, scale), if key_target == Some(KeyTarget::Overflow) { accent } else { fg }, if key_target == Some(KeyTarget::Overflow) { 0.50 } else { 0.12 });
-                    draw_label(buf, w, h, *cell, &format!("+{}", layout_.overflow), &theme.font_family, scale, fg, theme.font_size);
+                    fill_round_a(buf, stride, h, *cell, px(10, scale), if key_target == Some(KeyTarget::Overflow) { accent } else { fg }, if key_target == Some(KeyTarget::Overflow) { 0.50 } else { 0.12 });
+                    draw_label(buf, stride, h, *cell, &format!("+{}", layout_.overflow), &theme.font_family, scale, fg, theme.font_size);
                     continue;
                 }
                 let Some(item) = items.get(idx) else { continue };
                 let (hv, entry) = if motion { (ease(d.hov.get(&item.key).copied().unwrap_or(0.0)), ease(d.born.get(&item.key).copied().unwrap_or(1.0))) } else { ((hover == Some(idx)) as i32 as f32, 1.0) };
                 let attn = !item.active && item.wins.iter().any(|w| flashing.contains(w));
                 if key_target.as_ref() == Some(&KeyTarget::Item(group_id(item))) {
-                    fill_round_a(buf, w, h, *cell, px(10, scale), accent, 0.50);
+                    fill_round_a(buf, stride, h, *cell, px(10, scale), accent, 0.50);
                 } else if item.active {
-                    fill_round_a(buf, w, h, *cell, px(10, scale), accent, 0.28);
+                    fill_round_a(buf, stride, h, *cell, px(10, scale), accent, 0.28);
                 } else if attn {
-                    fill_round_a(buf, w, h, *cell, px(10, scale), urgent, 0.38);
+                    fill_round_a(buf, stride, h, *cell, px(10, scale), urgent, 0.38);
                 } else if hv > 0.0 {
-                    fill_round_a(buf, w, h, *cell, px(10, scale), fg, 0.10 * hv);
+                    fill_round_a(buf, stride, h, *cell, px(10, scale), fg, 0.10 * hv);
                 }
                 let dim = if item.other_ws { 0.5 } else { 1.0 } * entry;
                 let lift = px(2, scale) as f32;
                 let sc = if motion { (1.0 + 0.14 * hv) * (0.6 + 0.4 * entry) * if pressed == Some(idx) { 0.92 } else { 1.0 } } else { 1.0 };
                 let (ccx, ccy) = (cell.x as f32 + cell.w as f32 / 2.0, cell.y as f32 + cell.h as f32 / 2.0 - lift - if motion { px(2, scale) as f32 * hv } else { 0.0 });
                 match icons.get(&(item.key.clone(), size)) {
-                    Some(ic) => draw_icon(buf, w, h, ic, ccx, ccy, sc, dim),
-                    None => fill_round_a(buf, w, h, R { x: (ccx - size as f32 / 2.0) as i32, y: (ccy - size as f32 / 2.0) as i32, w: size, h: size }, px(6, scale), fg, 0.25),
+                    Some(ic) => draw_icon(buf, stride, h, ic, ccx, ccy, sc, dim),
+                    None => fill_round_a(buf, stride, h, R { x: (ccx - size as f32 / 2.0) as i32, y: (ccy - size as f32 / 2.0) as i32, w: size, h: size }, px(6, scale), fg, 0.25),
                 }
                 if item.wins.is_empty() {
                     continue;
@@ -1892,7 +1872,7 @@ fn render() {
                     use crate::taskbar::Kind;
                     if let Some(badge) = &progress.overlay {
                         let side = size as f32 * 0.5;
-                        draw_icon(buf, w, h, badge, ccx + side * 0.6, ccy + side * 0.5, side / badge.w as f32, dim);
+                        draw_icon(buf, stride, h, badge, ccx + side * 0.6, ccy + side * 0.5, side / badge.w as f32, dim);
                     }
                     if progress.kind != Kind::None {
                         let inset = px(7, scale);
@@ -1903,11 +1883,11 @@ fn render() {
                             _ => accent,
                         };
                         let halo = crate::theme::contrasting_color(fill);
-                        fill_round_a(buf, w, h, R { x: track.x - 1, y: track.y - 1, w: track.w + 2, h: track.h + 2 }, (track.h + 2) / 2, halo, 0.55);
+                        fill_round_a(buf, stride, h, R { x: track.x - 1, y: track.y - 1, w: track.w + 2, h: track.h + 2 }, (track.h + 2) / 2, halo, 0.55);
                         let phase = if motion { sweep_phase() } else { 0.5 };
                         let (x, length) = crate::taskbar::segment(track.w, progress.kind, progress.fraction, phase);
                         if length > 0 {
-                            fill_round_a(buf, w, h, R { x: track.x + x, w: length, ..track }, track.h / 2, fill, if progress.kind == Kind::Paused { 0.75 } else { 1.0 });
+                            fill_round_a(buf, stride, h, R { x: track.x + x, w: length, ..track }, track.h / 2, fill, if progress.kind == Kind::Paused { 0.75 } else { 1.0 });
                         }
                     }
                 }
@@ -1915,9 +1895,9 @@ fn render() {
                 let dw = if item.active { dot * 3 } else { dot };
                 let marker = R { x: cell.x + (cell.w - dw) / 2, y: cell.y + cell.h - dot - px(3, scale), w: dw, h: dot };
                 if attn {
-                    draw_attention_marker(buf, w, h, marker, px(1, scale).max(1), urgent);
+                    draw_attention_marker(buf, stride, h, marker, px(1, scale).max(1), urgent);
                 } else {
-                    fill_round_a(buf, w, h, marker, dot / 2, if item.active { accent } else { fg }, if item.active { 1.0 } else { 0.6 });
+                    fill_round_a(buf, stride, h, marker, dot / 2, if item.active { accent } else { fg }, if item.active { 1.0 } else { 0.6 });
                 }
             }
         });
@@ -1928,10 +1908,6 @@ fn render() {
         let src = POINT::default();
         let bf = BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: (vis * 255.0).round() as u8, AlphaFormat: 1 };
         let _ = UpdateLayeredWindow(hwnd, None, Some(&pos), Some(&sz), mem, Some(&src), COLORREF(0), Some(&bf), ULW_ALPHA);
-        SelectObject(mem, old);
-        let _ = DeleteObject(dib);
-        let _ = DeleteDC(mem);
-        ReleaseDC(None, screen);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         if cluster {
             crate::cluster::sync(&theme, mon, scale, bar_disp.x + bar_disp.w, vis, slide);
@@ -2831,27 +2807,21 @@ unsafe fn show_tip(idx: usize) {
     let (tip, theme, scale, bar, cell, bottom) = with(|d| (d.tip, d.theme.clone(), d.scale, d.layout.bar, if idx == HUB_INDEX { Some(d.layout.brand) } else if idx == TRAY_INDEX { Some(d.layout.tray) } else { d.layout.cells.get(idx).copied() }, d.theme.position != "bottom"));
     let Some(cell) = cell.filter(|_| !text.is_empty()) else { return hide_tip() };
     let wide: Vec<u16> = text.encode_utf16().collect();
-    let family: Vec<u16> = theme.font_family.encode_utf16().chain(std::iter::once(0)).collect();
     let screen = GetDC(None);
     let mem = CreateCompatibleDC(screen);
-    let font = CreateFontW(-px((theme.font_size - 1).max(10), scale), 0, 0, 0, 500, 0, 0, 0, 1, 0, 0, ANTIALIASED_QUALITY.0 as u32, 0, PCWSTR(family.as_ptr()));
+    let font = crate::dock_menu::font_for(&theme, scale);
     let old_font = SelectObject(mem, font);
     let mut ext = SIZE::default();
     let _ = GetTextExtentPoint32W(mem, &wide, &mut ext);
     let pad = px(8, scale);
     let (w, h) = (ext.cx + 2 * pad, ext.cy + pad);
-    let bmi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: 0, ..Default::default() }, ..Default::default() };
-    let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-    let Ok(dib) = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
-        SelectObject(mem, old_font);
-        let _ = DeleteObject(font);
-        let _ = DeleteDC(mem);
-        ReleaseDC(None, screen);
-        return;
-    };
-    let old = SelectObject(mem, dib);
-    let buf = std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
-    buf.fill(0);
+    SelectObject(mem, old_font);
+    let _ = DeleteDC(mem);
+    ReleaseDC(None, screen);
+    let Some(mut kept) = crate::surface::frame(tip, (w, h)) else { return };
+    let mem = kept.dc;
+    let old_font = SelectObject(mem, font);
+    let buf = kept.pixels();
     SetBkMode(mem, TRANSPARENT);
     SetTextColor(mem, COLORREF(0x00FF_FFFF));
     let mut rc = RECT { left: pad, top: pad / 2, right: w - pad, bottom: h };
@@ -2872,12 +2842,7 @@ unsafe fn show_tip(idx: usize) {
     let animate = with(|d| d.motion);
     let bf = BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: if animate { 0 } else { 255 }, AlphaFormat: 1 };
     let _ = UpdateLayeredWindow(tip, None, Some(&pos), Some(&sz), mem, Some(&src), COLORREF(0), Some(&bf), ULW_ALPHA);
-    SelectObject(mem, old);
     SelectObject(mem, old_font);
-    let _ = DeleteObject(dib);
-    let _ = DeleteObject(font);
-    let _ = DeleteDC(mem);
-    ReleaseDC(None, screen);
     let _ = ShowWindow(tip, SW_SHOWNOACTIVATE);
     match (thumb_target(idx), thumb_windows(idx)) {
         (Some(target), wins) => crate::dock_thumb::show(&wins, target, bar.x + cell.x + cell.w / 2, (x, y, w, h), bottom, mon, scale, &theme),
@@ -3599,6 +3564,45 @@ mod tests {
 
     fn item(key: &str, exe: &str) -> Item {
         Item { key: key.into(), exe: exe.into(), aumid: None, wins: vec![1], active: false, other_ws: false, pin: None }
+    }
+
+    #[test]
+    fn the_dock_looks_the_same_on_a_larger_surface() {
+        use super::*;
+        unsafe {
+            // las clases quedan para todo el proceso: llevan los mismos procedimientos que en producción
+            for (name, proc) in [(w!("WinarchyShellDock"), dock_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT), (w!("WinarchyShellDockTip"), tip_proc)] {
+                RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), lpszClassName: name, ..Default::default() });
+            }
+            // fuera de toda pantalla: el dock de prueba no se ve
+            let rect = RECT { left: -32000, top: -32000, right: -30080, bottom: -30920 };
+            let theme = crate::theme::Theme::default();
+            let mut d = create_dock(&rect, &theme, &std::env::temp_dir().join("winarchy-no-pins.json")).unwrap();
+            let busy = 0x7E57;
+            d.items = (0..80).map(|n| item(&format!("exe:{n}"), "a.exe")).collect();
+            d.items[0] = Item { active: true, wins: vec![busy], ..d.items[0].clone() };
+            d.flashing.insert(1);
+            let side = px(style(&theme).icon, d.scale);
+            d.icons.insert(("exe:0".into(), side), Icon { w: side, h: side, px: vec![0xFF33_6699; (side * side) as usize] });
+            // estado de progreso normal al 50%, como lo informa una app por ITaskbarList3
+            crate::taskbar::handle(WM_USER + 65, WPARAM(busy as usize), LPARAM(2));
+            crate::taskbar::handle(WM_USER + 64, WPARAM(busy as usize), LPARAM(32767));
+            d.hover = Some(1);
+            d.motion = false;
+            let hwnd = d.hwnd;
+            let tip = d.tip;
+            CUR.set(0);
+            DOCKS.with(|v| *v.borrow_mut() = vec![d]);
+            crate::surface::assert_same_on_a_larger_surface(hwnd, || {
+                with(|d| d.sig = 0);
+                render();
+            });
+            DOCKS.with(|v| v.borrow_mut().clear());
+            crate::dock_drop::revoke(hwnd);
+            crate::accessibility::destroy(hwnd);
+            let _ = DestroyWindow(tip);
+            let _ = DestroyWindow(hwnd);
+        }
     }
 
     #[test]

@@ -280,6 +280,10 @@ fn handle(line: &[u8], dispatch: &impl Fn(Command)) -> Value {
     }
 }
 
+/// Turno de las pruebas que escriben o pintan el estado global de la isla.
+#[cfg(test)]
+pub static TEST_GLOBALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -341,6 +345,7 @@ mod tests {
 
     #[test]
     fn island_validates_fields_and_confirm_denies() {
+        let _turn = TEST_GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
         let r = handle(br#"{"v":1,"id":1,"cmd":"island.present","params":{"title":"hi","progress":0.5}}"#, &|_| {});
         assert_eq!(r["ok"], true);
         assert_eq!(ISLAND.lock().unwrap().as_ref().unwrap().title, "hi");
