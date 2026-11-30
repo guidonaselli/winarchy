@@ -39,11 +39,14 @@ function Sync-WinarchyAssistantBinary {
     if (Test-Path $exe) {
         if (-not $pin -or (Get-FileHash $exe -Algorithm SHA256).Hash -eq $pin.ToUpperInvariant()) { return }
     }
-    # el anterior se detiene antes de reemplazarlo: una versión vieja no atiende el pipe de la actual
+    # primero se instala (el .exe en uso se renombra): si la descarga falla, el que corre queda como estaba
     $wasRunning = Test-WinarchyAssistantRunning
-    if ($wasRunning) { Stop-WinarchyAssistant }
-    try { Install-WinarchyAssistantRelease }
-    finally { if ($wasRunning) { Start-WinarchyAssistant } }
+    Install-WinarchyAssistantRelease
+    if (-not $wasRunning) { return }
+    Stop-WinarchyAssistant
+    # nunca arrancarlo elevado: ejecuta comandos que elige el modelo
+    if (Test-WinarchyElevated) { Write-WinarchyWarn 'The assistant was updated and stopped. Start it from a non-admin terminal: winarchy assistant on' }
+    else { Start-WinarchyAssistant }
 }
 
 function Update-WinarchyAssistant {

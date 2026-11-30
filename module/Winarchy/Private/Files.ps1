@@ -70,12 +70,14 @@ function Update-WinarchyFiles {
     $pin = (Import-WinarchyToml -Path (Join-Path $root 'versions.lock.toml'))['files']?['sha256']
     if (-not $pin -or (Get-FileHash $exe -Algorithm SHA256).Hash -eq $pin.ToUpperInvariant()) { return }
     # con Files abierto la copia falla después de pisar el .prev
-    if (Get-Process -Name 'winarchy-files' -ErrorAction SilentlyContinue) {
-        Write-WinarchyWarn 'Files is open, so it was not updated. Close every Files window and run: winarchy update --self'
+    # `update --self` sin commits nuevos no vuelve a correr la migración: el reintento es install.ps1
+    $retry = 'run .\install.ps1 -SkipPackages in the Winarchy folder'
+    if (Get-Process -Name 'winarchy-files' -ErrorAction SilentlyContinue | Where-Object Path -eq $exe) {
+        Write-WinarchyWarn "Files is open, so it was not updated. Close every Files window and $retry"
         return
     }
     try { Install-WinarchyFilesRelease }
-    catch { Write-WinarchyWarn "Could not update Files ($($_.Exception.Message)). Retry later with: winarchy update --self" }
+    catch { Write-WinarchyWarn "Could not update Files ($($_.Exception.Message)). To retry, $retry" }
 }
 
 function Install-WinarchyFilesRelease {

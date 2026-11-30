@@ -4572,6 +4572,8 @@ Describe 'Sync-WinarchyAssistantBinary' {
             Mock Stop-WinarchyAssistant { $script:calls.Add('stop') }
             Mock Start-WinarchyAssistant { $script:calls.Add('start') }
             Mock Install-WinarchyAssistantRelease { $script:calls.Add('install') }
+            Mock Test-WinarchyElevated { $false }
+            Mock Write-WinarchyWarn { }
         }
     }
 
@@ -4592,7 +4594,7 @@ Describe 'Sync-WinarchyAssistantBinary' {
             Set-Content (Join-Path $local 'winarchy-assistant.exe') 'local build'
             Set-Content $script:exe 'stale'
             Sync-WinarchyAssistantBinary
-            $script:calls -join ',' | Should -Be 'stop,install,start'
+            $script:calls -join ',' | Should -Be 'install,stop,start'
         }
     }
 
@@ -4632,20 +4634,30 @@ Describe 'Sync-WinarchyAssistantBinary' {
         }
     }
 
-    It 'stops a running assistant before replacing a stale binary and starts it afterwards' {
+    It 'replaces a running assistant by installing first and restarting it' {
         InModuleScope Winarchy {
             Set-Content $script:exe 'stale'
             Sync-WinarchyAssistantBinary
-            $script:calls -join ',' | Should -Be 'stop,install,start'
+            $script:calls -join ',' | Should -Be 'install,stop,start'
         }
     }
 
-    It 'starts the stopped assistant again when the download fails' {
+    It 'never starts the assistant from an elevated session' {
+        InModuleScope Winarchy {
+            Mock Test-WinarchyElevated { $true }
+            Set-Content $script:exe 'stale'
+            Sync-WinarchyAssistantBinary
+            $script:calls -join ',' | Should -Be 'install,stop'
+            Should -Invoke Write-WinarchyWarn -Times 1 -Exactly
+        }
+    }
+
+    It 'leaves the running assistant alone when the download fails' {
         InModuleScope Winarchy {
             Set-Content $script:exe 'stale'
             Mock Install-WinarchyAssistantRelease { $script:calls.Add('install'); throw [System.Net.Http.HttpRequestException]::new('offline') }
             { Sync-WinarchyAssistantBinary } | Should -Throw -ExceptionType ([System.Net.Http.HttpRequestException])
-            $script:calls -join ',' | Should -Be 'stop,install,start'
+            $script:calls -join ',' | Should -Be 'install'
         }
     }
 }
@@ -4701,9 +4713,6 @@ Describe 'Update-WinarchyFiles' {
             Set-Content (Join-Path $Repo 'versions.lock.toml') "[files]`nsha256 = `"$('0' * 64)`""
             Mock Get-WinarchyRoot { $script:repo }
             Mock Get-WinarchyStateDir { Join-Path $script:repo 'state' }
-            Mock Test-WinarchyAssistantRunning { $false }
-            Mock Stop-WinarchyAssistant { }
-            Mock Start-WinarchyAssistant { }
             Mock Install-WinarchyFilesRelease { }
             Mock Write-WinarchyWarn { }
             Mock Get-Process { }
@@ -4713,7 +4722,7 @@ Describe 'Update-WinarchyFiles' {
     It 'only warns while Files is open, keeping the rollback binary' {
         InModuleScope Winarchy {
             Set-Content $script:exe 'stale'
-            Mock Get-Process { [pscustomobject]@{ ProcessName = 'winarchy-files' } }
+            Mock Get-Process { [pscustomobject]@{ ProcessName = 'winarchy-files'; Path = $script:exe } }
             Update-WinarchyFiles
             Should -Invoke Install-WinarchyFilesRelease -Times 0 -Exactly
             Should -Invoke Write-WinarchyWarn -Times 1 -Exactly
