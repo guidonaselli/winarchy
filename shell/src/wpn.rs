@@ -1,43 +1,205 @@
 // Lee la base del servicio de notificaciones (WNS): sin Explorer ni identidad de paquete UserNotificationListener
 // no concede acceso y ShellExperienceHost no corre para dibujar toasts. winsqlite3.dll viene con Windows y se carga en runtime.
-// shortcut: texto del toast (título y cuerpo) y clic que abre la app, sin imágenes, botones ni argumentos de lanzamiento, mejorar si se quiere un centro de notificaciones completo.
+// shortcut: título, cuerpo e imagen local de cada toast; sin botones ni argumentos de lanzamiento (el clic abre la app), sumarlos si hace falta llegar al mensaje.
 
+use std::collections::HashSet;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use windows::core::{w, PCSTR};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
 const SQLITE_ROW: c_int = 100;
+const SQLITE_DONE: c_int = 101;
 const OPEN_READONLY_URI: c_int = 0x01 | 0x40;
-const UNIX_TO_FILETIME: u64 = 116_444_736_000_000_000;
+pub const UNIX_TO_FILETIME: u64 = 116_444_736_000_000_000;
 const POLL: std::time::Duration = std::time::Duration::from_secs(2);
 const TOAST_TIMEOUT_MS: u32 = 7000;
-const RECENT: usize = 5;
-pub const LISTED: usize = 9;
+const DISMISSED: &str = "notifications-dismissed.json";
+const QUIET_FLAG: &str = "notifications-quiet";
 
-static LATEST: std::sync::Mutex<Vec<Toast>> = std::sync::Mutex::new(Vec::new());
+// `(llegada, id)`: identifica un aviso entre lecturas y en el archivo de descartados.
+pub type Key = (i64, i64);
 
-// Últimas notificaciones que el servicio todavía conserva, de la más nueva a la más vieja; las refresca el hilo del relay.
-pub fn latest() -> Vec<Toast> {
-    LATEST.lock().unwrap().clone()
+
+#[derive(Default)]
+struct Store {
+    live: Vec<Toast>,
+    dismissed: HashSet<Key>,
+    state_dir: Option<PathBuf>,
+    read: bool,
+    unsaved: bool,
+    failing: bool,
 }
 
-// Hora local (hh, mm) de la llegada: ArrivalTime viene en FILETIME.
-pub fn arrival_clock(arrival: i64, utc_offset_min: i64) -> (i64, i64) {
-    let minutes = (arrival as u64).saturating_sub(UNIX_TO_FILETIME) as i64 / 600_000_000 + utc_offset_min;
-    let m = minutes.rem_euclid(1440);
-    (m / 60, m % 60)
+static STORE: std::sync::LazyLock<std::sync::Mutex<Store>> = std::sync::LazyLock::new(Default::default);
+// el disco se toca fuera del candado de la lista; este otro mantiene las escrituras en orden
+static DISK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static QUIET: AtomicBool = AtomicBool::new(false);
+static REVISION: AtomicU64 = AtomicU64::new(0);
+
+impl Store {
+    // Lectura nueva de la base: saca lo descartado y olvida los descartados que el servicio ya no conserva.
+    fn refresh(&mut self, all: &[Toast]) -> bool {
+        let before = self.dismissed.len();
+        self.dismissed.retain(|key| all.iter().any(|t| t.key() == *key));
+        self.unsaved |= self.dismissed.len() != before;
+        let live: Vec<Toast> = all.iter().rev().filter(|t| !self.dismissed.contains(&t.key())).cloned().collect();
+        let changed = !self.read || live != self.live;
+        (self.live, self.read) = (live, true);
+        changed
+    }
+
+    fn dismiss(&mut self, keys: &[Key]) {
+        self.dismissed.extend(keys);
+        self.live.retain(|t| !keys.contains(&t.key()));
+        self.unsaved = true;
+    }
+
+    fn restore(&mut self, toast: Toast) {
+        if self.dismissed.remove(&toast.key()) {
+            self.unsaved = true;
+            // la lista va de la más nueva a la más vieja
+            let at = self.live.partition_point(|t| t.key() > toast.key());
+            self.live.insert(at, toast);
+        }
+    }
+
+    fn load(&mut self, state_dir: &Path) {
+        let path = state_dir.join(DISMISSED);
+        self.dismissed = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+                // se aparta para que el próximo descarte no lo pise
+                let _ = std::fs::rename(&path, path.with_extension("bad"));
+                log(state_dir, &format!("notifications: unreadable dismissed list, kept as .bad: {e}"));
+                HashSet::new()
+            }),
+            Err(e) => {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    log(state_dir, &format!("notifications: cannot read the dismissed list: {e}"));
+                }
+                HashSet::new()
+            }
+        };
+        self.state_dir = Some(state_dir.to_path_buf());
+    }
+
+    // Anota cómo salió un guardado; devuelve si hay que registrarlo: solo al empezar a fallar, no en cada reintento.
+    fn saved(&mut self, ok: bool) -> bool {
+        self.unsaved |= !ok;
+        !std::mem::replace(&mut self.failing, !ok) && !ok
+    }
+
+    fn pending(&mut self) -> Option<(PathBuf, Vec<u8>)> {
+        let dir = self.state_dir.clone()?;
+        std::mem::take(&mut self.unsaved).then(|| serde_json::to_vec(&self.dismissed).ok().map(|bytes| (dir, bytes)))?
+    }
+}
+
+fn log(state_dir: &Path, text: &str) {
+    if let Some(root) = state_dir.parent() {
+        crate::boot_log(root, text);
+    }
+}
+
+fn write_dismissed(dir: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let temp = dir.join(format!("{DISMISSED}.tmp"));
+    std::fs::write(&temp, bytes)?;
+    std::fs::rename(temp, dir.join(DISMISSED))
+}
+
+fn flush() {
+    let _order = DISK.lock().unwrap();
+    let job = STORE.lock().unwrap().pending();
+    let Some((dir, bytes)) = job else { return };
+    let failed = write_dismissed(&dir, &bytes).err();
+    let first = STORE.lock().unwrap().saved(failed.is_none());
+    if let Some(e) = failed.filter(|_| first) {
+        log(&dir, &format!("notifications: cannot save the dismissed list: {e}"));
+    }
+}
+
+// Notificaciones vigentes y no descartadas, de la más nueva a la más vieja; las refresca el hilo del relay.
+pub fn latest() -> Vec<Toast> {
+    STORE.lock().unwrap().live.clone()
+}
+
+// Cuántas muestra el panel; `None` si el relay no corre o todavía no leyó la base.
+pub fn visible_count() -> Option<usize> {
+    let store = STORE.lock().unwrap();
+    store.read.then(|| store.live.len())
+}
+
+// Cambia cada vez que cambia la lista visible, por la base o por un descarte.
+pub fn revision() -> u64 {
+    REVISION.load(Ordering::Relaxed)
+}
+
+fn changed() {
+    REVISION.fetch_add(1, Ordering::Relaxed);
+    crate::center::notify();
+}
+
+pub fn dismiss(keys: &[Key]) {
+    STORE.lock().unwrap().dismiss(keys);
+    changed();
+    std::thread::spawn(flush);
+}
+
+pub fn restore(toast: Toast) {
+    STORE.lock().unwrap().restore(toast);
+    changed();
+    std::thread::spawn(flush);
+}
+
+// No molestar: no se asoma ningún aviso, tampoco los globos de la bandeja; los toasts siguen entrando al panel.
+pub fn quiet() -> bool {
+    QUIET.load(Ordering::Relaxed)
+}
+
+pub fn set_quiet(on: bool) {
+    QUIET.store(on, Ordering::Relaxed);
+    if on {
+        // la cola de la bandeja avanza descartando, incluido el aviso que está a la vista
+        crate::tray_notifications::start();
+    }
+    std::thread::spawn(|| {
+        let _order = DISK.lock().unwrap();
+        let Some(dir) = STORE.lock().unwrap().state_dir.clone() else { return };
+        let flag = dir.join(QUIET_FLAG);
+        let done = if quiet() { std::fs::write(flag, b"") } else { std::fs::remove_file(flag) };
+        if let Some(e) = done.err().filter(|e| e.kind() != std::io::ErrorKind::NotFound) {
+            log(&dir, &format!("notifications: cannot save do not disturb: {e}"));
+        }
+    });
 }
 
 pub fn open_toast(toast: &Toast) -> Option<String> {
     toast.app.as_deref().map(open_target)
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Toast {
+    pub id: i64,
     pub arrival: i64,
     pub title: String,
     pub text: String,
     pub app: Option<String>,
+    pub photo: Option<Photo>,
+    pub image: Option<String>,
+}
+
+impl Toast {
+    pub fn key(&self) -> Key {
+        (self.arrival, self.id)
+    }
+}
+
+// Imagen que la app puso en lugar de su logo (foto de contacto), siempre un archivo de un disco local.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Photo {
+    pub path: String,
+    pub round: bool,
 }
 
 struct Sqlite {
@@ -80,11 +242,14 @@ impl Sqlite {
         if (self.prepare)(self.db, sql.as_ptr(), -1, &mut stmt, std::ptr::null_mut()) != 0 {
             return None;
         }
-        while (self.step)(stmt) == SQLITE_ROW {
+        let mut status = (self.step)(stmt);
+        while status == SQLITE_ROW {
             row(stmt);
+            status = (self.step)(stmt);
         }
         (self.finalize)(stmt);
-        Some(())
+        // una lectura cortada (base ocupada) no vale como lista completa
+        (status == SQLITE_DONE).then_some(())
     }
 }
 
@@ -122,20 +287,81 @@ fn count_toasts(uri: &str, now: u64) -> Option<usize> {
     }
 }
 
-fn toasts_after(uri: &str, arrival: i64) -> Option<Vec<Toast>> {
+// Toasts que no vencieron, del más viejo al más nuevo.
+fn live_toasts(uri: &str, now: u64) -> Option<Vec<Toast>> {
     unsafe {
         let db = Sqlite::open(uri)?;
         let mut found = Vec::new();
-        db.each(&format!("SELECT n.ArrivalTime, CAST(n.Payload AS TEXT), h.PrimaryId FROM Notification n LEFT JOIN NotificationHandler h ON h.RecordId=n.HandlerId WHERE n.Type='toast' AND n.ArrivalTime>{arrival} ORDER BY n.ArrivalTime"), |s| {
-            let p = (db.text)(s, 1);
-            let payload = if p.is_null() { String::new() } else { CStr::from_ptr(p).to_string_lossy().into_owned() };
+        db.each(&format!("SELECT n.ArrivalTime, CAST(n.Payload AS TEXT), h.PrimaryId, n.Id FROM Notification n LEFT JOIN NotificationHandler h ON h.RecordId=n.HandlerId WHERE n.Type='toast' AND (n.ExpiryTime=0 OR n.ExpiryTime>{now}) ORDER BY n.ArrivalTime"), |s| {
+            let column = |i| {
+                let p = (db.text)(s, i);
+                if p.is_null() { String::new() } else { CStr::from_ptr(p).to_string_lossy().into_owned() }
+            };
+            let payload = column(1);
             let (title, text) = toast_texts(&payload);
-            let a = (db.text)(s, 2);
-            let app = (!a.is_null()).then(|| CStr::from_ptr(a).to_string_lossy().into_owned()).filter(|a| !a.is_empty());
-            found.push(Toast { arrival: (db.int64)(s, 0), title, text, app });
+            let app = Some(column(2)).filter(|a| !a.is_empty());
+            found.push(Toast { id: (db.int64)(s, 3), arrival: (db.int64)(s, 0), title, text, app, photo: toast_photo(&payload), image: toast_image(&payload) });
         })?;
         Some(found)
     }
+}
+
+// Etiquetas `<image>` del toast que apuntan a un disco local (una ruta de red o una URL no se abren): (etiqueta, ruta).
+fn local_images(xml: &str) -> impl Iterator<Item = (&str, String)> {
+    xml.split("<image").skip(1).filter_map(|rest| {
+        let (tag, _) = rest.split_once('>')?;
+        let src = decode(attribute(tag, "src")?);
+        let path = match src.get(..8) {
+            Some(scheme) if scheme.eq_ignore_ascii_case("file:///") => percent_decode(&src[8..]),
+            _ => src,
+        }
+        .replace('/', "\\");
+        let bytes = path.as_bytes();
+        let local = bytes.len() > 3 && bytes[0].is_ascii_alphabetic() && &bytes[1..3] == b":\\";
+        local.then_some((tag, path))
+    })
+}
+
+fn placed_as(tag: &str, wanted: &str) -> bool {
+    attribute(tag, "placement").is_some_and(|p| p.eq_ignore_ascii_case(wanted))
+}
+
+// La imagen que reemplaza al logo de la app.
+fn toast_photo(xml: &str) -> Option<Photo> {
+    let (tag, path) = local_images(xml).find(|(tag, _)| placed_as(tag, "appLogoOverride"))?;
+    Some(Photo { round: attribute(tag, "hint-crop").is_some_and(|c| c.eq_ignore_ascii_case("circle")), path })
+}
+
+// La imagen que acompaña al mensaje: la destacada o una dentro del texto.
+fn toast_image(xml: &str) -> Option<String> {
+    local_images(xml).find(|(tag, _)| attribute(tag, "placement").is_none() || placed_as(tag, "hero") || placed_as(tag, "inline")).map(|(_, path)| path)
+}
+
+fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let mut rest = tag;
+    loop {
+        let at = rest.find(name)?;
+        let standalone = rest[..at].ends_with(|c: char| c.is_whitespace());
+        rest = &rest[at + name.len()..];
+        let Some(value) = rest.trim_start().strip_prefix('=').map(str::trim_start).filter(|_| standalone) else { continue };
+        let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        return value[1..].split_once(quote).map(|(v, _)| v);
+    }
+}
+
+fn percent_decode(s: &str) -> String {
+    let mut out = Vec::with_capacity(s.len());
+    let mut bytes = s.bytes();
+    while let Some(b) = bytes.next() {
+        let escaped = (b == b'%').then(|| {
+            let mut ahead = bytes.clone();
+            let value = (ahead.next()? as char).to_digit(16)? * 16 + (ahead.next()? as char).to_digit(16)?;
+            bytes = ahead;
+            Some(value as u8)
+        });
+        out.push(escaped.flatten().unwrap_or(b));
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 // PrimaryId es una ruta de exe, un id de carpeta conocida ({GUID}\resto) o un AUMID; este último se abre con shell:AppsFolder.
@@ -146,7 +372,60 @@ pub fn app_label(app: &str) -> String {
     name.rsplit('.').next().unwrap_or(name).to_string()
 }
 
-fn open_target(app: &str) -> String {
+// cargar un recurso de otra ruta puede colgar el hilo de interfaz si es de red
+fn fixed_drive(letter: u8) -> bool {
+    use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+    const DRIVE_FIXED: u32 = 3;
+    let root = windows::core::HSTRING::from(format!("{}:\\", letter as char));
+    unsafe { GetDriveTypeW(&root) == DRIVE_FIXED }
+}
+
+fn local_indirect(source: &str, fixed: impl Fn(u8) -> bool) -> bool {
+    let Some(rest) = source.strip_prefix('@') else { return false };
+    let (path, packaged) = match rest.strip_prefix('{') {
+        Some(resource) => (resource.split('?').next().unwrap_or_default(), true),
+        None => (rest, false),
+    };
+    let lower = path.to_ascii_lowercase();
+    // el registro devuelve las REG_EXPAND_SZ ya expandidas; una REG_SZ trae la variable
+    let system = [r"%systemroot%\", r"%windir%\", r"%programfiles%\", r"%programfiles(x86)%\"].iter().any(|prefix| lower.starts_with(prefix));
+    let b = path.as_bytes();
+    let drive = b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\' && fixed(b[0].to_ascii_uppercase());
+    // "@{" también admite el nombre de un paquete
+    system || drive || (packaged && !path.contains(['\\', '/', ':']))
+}
+
+// Nombre que registra una app sin acceso en el Inicio para firmar sus toasts.
+pub fn registered_name(app: &str) -> Option<String> {
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+    if app.is_empty() || app.contains('\\') {
+        return None;
+    }
+    let key = HSTRING::from(format!(r"Software\Classes\AppUserModelId\{app}"));
+    [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().find_map(|hive| {
+        let mut buf = [0u16; 512];
+        let mut len = std::mem::size_of_val(&buf) as u32;
+        let rc = unsafe { RegGetValueW(hive, &key, windows::core::w!("DisplayName"), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut len)) };
+        if rc.is_err() {
+            return None;
+        }
+        // "@archivo,-id" apunta al texto localizado
+        if buf[0] == u16::from(b'@') {
+            let source = buf;
+            let end = source.iter().position(|c| *c == 0).unwrap_or(source.len());
+            if !local_indirect(&String::from_utf16_lossy(&source[..end]), fixed_drive) {
+                return None;
+            }
+            unsafe { windows::Win32::UI::Shell::SHLoadIndirectString(PCWSTR(source.as_ptr()), &mut buf, None) }.ok()?;
+        }
+        let end = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+        let name: String = String::from_utf16_lossy(&buf[..end]).trim().chars().take(TITLE_CHARS).collect();
+        (!name.is_empty()).then_some(name)
+    })
+}
+
+pub fn open_target(app: &str) -> String {
     let resolved = app.strip_prefix('{').and_then(|r| r.split_once("}\\")).and_then(|(guid, rest)| {
         // try_from entra en pánico con una cadena inválida
         let well_formed = guid.len() == 36 && guid.chars().enumerate().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == '-' } else { c.is_ascii_hexdigit() });
@@ -158,6 +437,11 @@ fn open_target(app: &str) -> String {
     let path = resolved.as_deref().unwrap_or(app);
     if std::path::Path::new(path).is_file() { path.to_string() } else { format!(r"shell:AppsFolder\{app}") }
 }
+
+// el texto lo elige quien manda el toast y su alto se dibuja entero
+const TITLE_CHARS: usize = 200;
+const BODY_CHARS: usize = 1000;
+const BODY_LINES: usize = 20;
 
 // Primer y segundo <text> del binding del toast: título y cuerpo.
 fn toast_texts(xml: &str) -> (String, String) {
@@ -175,40 +459,39 @@ fn toast_texts(xml: &str) -> (String, String) {
         rest = &body[end..];
     }
     let mut it = texts.into_iter().filter(|t| !t.is_empty());
-    let title = it.next().unwrap_or_default();
-    (title, it.collect::<Vec<_>>().join("\n"))
+    let title = it.next().unwrap_or_default().chars().take(TITLE_CHARS).collect();
+    let body = it.collect::<Vec<_>>().join("\n").lines().take(BODY_LINES).collect::<Vec<_>>().join("\n");
+    (title, body.chars().take(BODY_CHARS).collect())
 }
 
 fn decode(s: &str) -> String {
     s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
 }
 
-// Muestra los toasts nuevos con el popup propio de la bandeja. Parte de la última llegada para no repetir los viejos.
-pub fn start_relay() {
+// Muestra los toasts nuevos con el popup propio de la bandeja y mantiene la lista del panel.
+// Parte de la última llegada para no repetir los viejos.
+pub fn start_relay(state_dir: &Path) {
+    STORE.lock().unwrap().load(state_dir);
+    QUIET.store(state_dir.join(QUIET_FLAG).is_file(), Ordering::Relaxed);
     let Some(uri) = database_uri() else { return };
     std::thread::spawn(move || {
-        let mut last = toasts_after(&uri, 0).and_then(|t| t.last().map(|t| t.arrival)).unwrap_or(0);
+        let mut last = None;
         loop {
+            if let Some(all) = now_filetime().and_then(|now| live_toasts(&uri, now)) {
+                let refreshed = STORE.lock().unwrap().refresh(&all);
+                if refreshed {
+                    changed();
+                }
+                flush();
+                let newest = all.last().map_or(0, |t| t.arrival);
+                if let Some(seen) = last {
+                    for toast in all.into_iter().filter(|t| t.arrival > seen) {
+                        crate::tray::submit_toast(toast.title, toast.text, TOAST_TIMEOUT_MS, toast.app.map(|a| open_target(&a)));
+                    }
+                }
+                last = Some(newest.max(last.unwrap_or(0)));
+            }
             std::thread::sleep(POLL);
-            if let Some(all) = toasts_after(&uri, 0) {
-                *LATEST.lock().unwrap() = all.into_iter().rev().take(LISTED).collect();
-            }
-            let Some(new) = toasts_after(&uri, last) else { continue };
-            for toast in new {
-                last = last.max(toast.arrival);
-                crate::tray::submit_toast(toast.title, toast.text, TOAST_TIMEOUT_MS, toast.app.map(|a| open_target(&a)));
-            }
-        }
-    });
-}
-
-// Vuelve a mostrar las últimas notificaciones que el servicio todavía conserva, para quien se perdió el toast.
-pub fn replay_recent() {
-    let Some(uri) = database_uri() else { return };
-    std::thread::spawn(move || {
-        let Some(all) = toasts_after(&uri, 0) else { return };
-        for toast in all.into_iter().rev().take(RECENT).rev() {
-            crate::tray::submit_toast(toast.title, toast.text, TOAST_TIMEOUT_MS, toast.app.map(|a| open_target(&a)));
         }
     });
 }
@@ -220,13 +503,123 @@ mod tests {
     #[test]
     fn a_missing_database_yields_none() {
         assert_eq!(count_toasts("file:///C:/definitely/not/here.db?mode=ro", 0), None);
-        assert_eq!(toasts_after("file:///C:/definitely/not/here.db?mode=ro", 0), None);
+        assert_eq!(live_toasts("file:///C:/definitely/not/here.db?mode=ro", 0), None);
+    }
+
+    #[test]
+    fn an_unregistered_or_path_like_app_has_no_registered_name() {
+        for app in ["", "Winarchy.Missing.App", r"C:\x\app.exe"] {
+            assert_eq!(registered_name(app), None, "{app}");
+        }
+    }
+
+    #[test]
+    fn a_huge_toast_text_is_cut() {
+        let xml = format!("<text>{}</text><text>{}</text>", "t".repeat(900), "line\n".repeat(500));
+        let (title, body) = toast_texts(&xml);
+        assert_eq!((title.len(), body.lines().count()), (TITLE_CHARS, BODY_LINES));
+        assert_eq!(toast_texts(&format!("<text>a</text><text>{}</text>", "é".repeat(3000))).1.chars().count(), BODY_CHARS);
     }
 
     #[test]
     fn toast_title_and_body_come_from_the_generic_binding() {
         let xml = r#"<toast launch="x"><visual><binding template="ToastGeneric"><text>GeForce &amp; Co</text><text hint-maxLines="2">Update available</text><image src="C:\a.png"/></binding></visual></toast>"#;
         assert_eq!(toast_texts(xml), ("GeForce & Co".to_string(), "Update available".to_string()));
+    }
+
+    #[test]
+    fn only_a_local_logo_override_becomes_the_photo() {
+        let with = |image: &str| toast_photo(&format!("<toast><visual><binding>{image}</binding></visual></toast>"));
+        let photo = |path: &str, round| Some(Photo { path: path.to_string(), round });
+        assert_eq!(with(r#"<image placement="hero" src="C:\h.png"/><image placement="appLogoOverride" hint-crop="circle" src="C:\a &amp; b.png"/>"#), photo(r"C:\a & b.png", true));
+        assert_eq!(with(r#"<image src='file:///D:/x%20y%2.png' placement='appLogoOverride'/>"#), photo(r"D:\x y%2.png", false));
+        for src in [r"\\server\share\a.png", "https://example.com/a.png", "ms-appdata:///local/a.png", "file://server/a.png", "file:////server/a.png", "//server/a.png", "a.png", ""] {
+            assert_eq!(with(&format!(r#"<image placement="appLogoOverride" src="{src}"/>"#)), None, "{src}");
+        }
+        assert_eq!(with(r#"<image src="C:\a.png"/>"#), None);
+    }
+
+    #[test]
+    fn the_message_image_is_the_hero_or_an_inline_one() {
+        let xml = r#"<image placement="appLogoOverride" src="C:\logo.png"/><image src="https://x/y.png"/><image placement="hero" src="C:\h.png"/><image src="C:\i.png"/>"#;
+        assert_eq!(toast_image(xml), Some(r"C:\h.png".to_string()));
+        assert_eq!(toast_image(r#"<image placement="appLogoOverride" src="C:\logo.png"/>"#), None);
+    }
+
+    #[test]
+    fn a_restored_notification_is_listed_again_in_its_place() {
+        let mut store = Store::default();
+        let all = [1, 2, 3].map(|id| Toast { id, arrival: id * 10, ..Default::default() });
+        store.refresh(&all);
+        let listed = store.live.clone();
+        store.dismiss(&[all[1].key()]);
+        store.restore(all[1].clone());
+        assert_eq!(store.live, listed);
+        assert!(!store.refresh(&all));
+    }
+
+    #[test]
+    fn the_system_drive_is_fixed() {
+        let drive = std::env::var("SystemDrive").unwrap();
+        assert!(fixed_drive(drive.as_bytes()[0]));
+    }
+
+    #[test]
+    fn a_registered_name_never_loads_from_the_network() {
+        for source in ["@{Pkg_1.0_x64__abc?ms-resource://Pkg/Resources/Name}", r"@%SystemRoot%\system32\x.dll,-1", r"@%ProgramFiles%\a\b.dll,-2", r"@C:\WINDOWS\system32\shell32.dll,-51561", r"@{C:\WINDOWS\SystemApps\a\resources.pri?ms-resource://a/b}"] {
+            assert!(local_indirect(source, |drive| drive == b'C'), "{source}");
+        }
+        for source in [r"@\\server\share\x.dll,-1", "@//server/x.dll,-1", r"@%SHARE%\x.dll,-1", "@x.dll,-1", r"@{\\server\share\r.pri?ms-resource://a/b}", r"@Z:\x.dll,-1", r"@{z:\r.pri?ms-resource://a/b}"] {
+            assert!(!local_indirect(source, |drive| drive == b'C'), "{source}");
+        }
+    }
+
+    #[test]
+    fn a_failing_save_is_logged_once_and_retried() {
+        let mut store = Store::default();
+        assert!(store.saved(false) && store.unsaved);
+        assert!(!store.saved(false));
+        assert!(!store.saved(true));
+        assert!(store.saved(false));
+    }
+
+    #[test]
+    fn an_unreadable_dismissed_list_is_set_aside() {
+        let dir = std::env::temp_dir().join(format!("winarchy-wpn-bad-{}", std::process::id())).join("state");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(DISMISSED), b"{oops").unwrap();
+        let mut store = Store::default();
+        store.load(&dir);
+        assert!(store.dismissed.is_empty() && dir.join(DISMISSED).with_extension("bad").is_file());
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn dismissed_toasts_stay_hidden_across_restarts_until_the_service_drops_them() {
+        let dir = std::env::temp_dir().join(format!("winarchy-wpn-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let toast = |n| Toast { id: n, arrival: n, ..Default::default() };
+        let all = [toast(1), toast(2), toast(3)];
+        let mut store = Store::default();
+        store.load(&dir);
+        assert!(store.refresh(&all));
+        assert!(!store.refresh(&all));
+        assert_eq!(store.live.iter().map(|t| t.id).collect::<Vec<_>>(), [3, 2, 1]);
+        store.dismiss(&[toast(2).key()]);
+        let (target, bytes) = store.pending().unwrap();
+        write_dismissed(&target, &bytes).unwrap();
+        assert!(store.pending().is_none());
+        let mut again = Store::default();
+        again.load(&dir);
+        again.refresh(&all);
+        assert_eq!(again.live.iter().map(|t| t.id).collect::<Vec<_>>(), [3, 1]);
+        again.refresh(&all[2..]);
+        let (target, bytes) = again.pending().unwrap();
+        write_dismissed(&target, &bytes).unwrap();
+        let mut pruned = Store::default();
+        pruned.load(&dir);
+        assert!(pruned.dismissed.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -245,13 +638,6 @@ mod tests {
     }
 
     #[test]
-    fn arrival_is_shown_in_local_time() {
-        let noon_utc = (UNIX_TO_FILETIME + 12 * 3600 * 10_000_000) as i64;
-        assert_eq!(arrival_clock(noon_utc, -180), (9, 0));
-        assert_eq!(arrival_clock(noon_utc, 90), (13, 30));
-    }
-
-    #[test]
     fn a_toast_without_text_is_empty() {
         assert_eq!(toast_texts("<badge value=\"1\"/>"), (String::new(), String::new()));
     }
@@ -260,6 +646,6 @@ mod tests {
     #[ignore = "lee la base real del servicio de notificaciones de esta máquina"]
     fn reads_the_real_database() {
         assert!(toast_count().is_some());
-        assert!(toasts_after(&database_uri().unwrap(), 0).is_some());
+        assert!(live_toasts(&database_uri().unwrap(), now_filetime().unwrap()).is_some());
     }
 }

@@ -175,7 +175,7 @@ SessionShellActive() {
 Volume_Up::StepVolume('+2')               ; sin Explorer nadie atiende las teclas de volumen; el OSD sale solo al cambiar el nivel
 Volume_Down::StepVolume('-2')
 Volume_Mute::SoundSetMute(-1)
-#n::ShellIsland('notifications.recent')   ; sin Explorer nadie atiende Win+N: se repiten las últimas notificaciones
+#n::OpenNotifications()   ; sin Explorer nadie atiende Win+N: lo abre el panel de la shell
 ~LWin up:: {
     global WinChord
     WatchMouseWithWin('Off')
@@ -2344,6 +2344,13 @@ OpenStart() {
             return
     }
     ToggleFlow()
+}
+
+OpenNotifications() {
+    if (pid := GetShellPid()) {
+        DllCall('user32\AllowSetForegroundWindow', 'uint', pid)
+        ShellIsland('notifications.recent')
+    }
 }
 
 FocusDock() {

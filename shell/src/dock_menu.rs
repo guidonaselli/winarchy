@@ -272,11 +272,19 @@ fn settings_fallback(uri: &str) -> Option<(&'static str, &'static str)> {
 }
 
 pub fn launch(path: &str, args: &str) {
+    launch_or(path, args, Box::new(|| {}));
+}
+
+// `failed` corre si no se pudo abrir, casi siempre desde otro hilo.
+pub fn launch_or(path: &str, args: &str, failed: Box<dyn FnOnce() + Send>) {
     // Configuración es UWP: sin quien la presente no abre y ShellExecute no lo informa
     if path.starts_with("ms-settings:") && uwp_unhosted() {
         match settings_fallback(path) {
-            Some((exe, args)) => launch(exe, args),
-            None => report_unlaunched(path, Some(0x80040900u32 as i32)),
+            Some((exe, args)) => launch_or(exe, args, failed),
+            None => {
+                report_unlaunched(path, Some(0x80040900u32 as i32));
+                failed();
+            }
         }
         return;
     }
@@ -300,14 +308,15 @@ pub fn launch(path: &str, args: &str) {
                 // una app Win32 también figura en AppsFolder, pero no se activa como las de la Tienda: se abre su destino
                 if let Some((target, args)) = hresult.and_then(|_| link_target(&fallback.0)) {
                     // shortcut: corre desde la carpeta del destino, no desde el "Iniciar en" del acceso directo; leer el .lnk si una app lo necesita
-                    launch(&target, &args);
+                    launch_or(&target, &args, failed);
                     return;
                 }
                 report_unlaunched(&fallback.0, hresult);
                 // un plazo vencido puede completar después: relanzar abriría la app dos veces
-                if !session && hresult.is_some() {
-                    shell_execute(&fallback.0, &fallback.1);
+                if !session && hresult.is_some() && shell_execute(&fallback.0, &fallback.1) {
+                    return;
                 }
+                failed();
             }
         });
         return;
@@ -317,7 +326,9 @@ pub fn launch(path: &str, args: &str) {
     std::thread::spawn(move || unsafe {
         use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        shell_execute(&path, &args);
+        if !shell_execute(&path, &args) {
+            failed();
+        }
         CoUninitialize();
     });
 }
@@ -421,7 +432,7 @@ fn link_target(path: &str) -> Option<(String, String)> {
     }
 }
 
-fn shell_execute(path: &str, args: &str) {
+fn shell_execute(path: &str, args: &str) -> bool {
     let wide = |t: &str| -> Vec<u16> { t.encode_utf16().chain(std::iter::once(0)).collect() };
     let (p, a) = (wide(path), wide(args));
     let dir = working_directory(path);
@@ -433,6 +444,7 @@ fn shell_execute(path: &str, args: &str) {
         if let Some(host) = crate::HOST.get().filter(|_| code <= 32) {
             crate::boot_log(&host.root, &format!("launch failed: {path} shellexecute={code}"));
         }
+        code > 32
     }
 }
 

@@ -78,11 +78,19 @@ fn notification_state() -> Option<i32> {
 pub enum Availability { Show, Wait, Hide, Discard }
 
 pub fn availability(request: &BalloonRequest) -> Availability {
-    availability_for_state(notification_state(), request.flags, request.realtime, false)
+    current_availability(request, false)
 }
 
-fn availability_for_state(state: Option<i32>, flags: u32, realtime: bool, shown: bool) -> Availability {
+fn current_availability(request: &BalloonRequest, shown: bool) -> Availability {
+    availability_for_state(crate::wpn::quiet(), crate::center::covering(), request.relayed(), notification_state(), request.flags, request.realtime, shown)
+}
+
+fn availability_for_state(quiet: bool, panel: bool, relayed: bool, state: Option<i32>, flags: u32, realtime: bool, shown: bool) -> Availability {
     match state {
+        _ if quiet || (panel && relayed) => Availability::Hide,
+        // un globo de bandeja no figura en el panel: espera a que se cierre
+        _ if panel && realtime && !shown => Availability::Discard,
+        _ if panel => Availability::Wait,
         Some(QUNS_QUIET_TIME) if flags & NIIF_RESPECT_QUIET_TIME != 0 => Availability::Hide,
         // sin Explorer nadie calcula el estado y la API devuelve 0: no hay restricción conocida, así que se muestra
         Some(QUNS_ACCEPTS_NOTIFICATIONS | QUNS_UNKNOWN) | None => Availability::Show,
@@ -108,6 +116,12 @@ pub fn attach(owner: HWND, theme: Theme, scale: f32) -> bool {
 pub fn start() {
     let hwnd = HWND_ATOMIC.load(Ordering::Relaxed);
     if hwnd != 0 { unsafe { let _ = PostMessageW(HWND(hwnd as *mut _), WM_START, WPARAM(0), LPARAM(0)); } }
+}
+
+// Algo cambió respecto de si el aviso puede estar a la vista.
+pub fn recheck() {
+    let hwnd = HWND_ATOMIC.load(Ordering::Relaxed);
+    if hwnd != 0 { unsafe { let _ = PostMessageW(HWND(hwnd as *mut _), WM_TIMER, WPARAM(TICK), LPARAM(0)); } }
 }
 
 pub fn dismiss() {
@@ -155,8 +169,7 @@ fn tick(hwnd: HWND) {
     if different { begin(hwnd); return; }
     with(|s| s.request = Some(request.clone()));
     let shown = with(|s| s.ever_shown).unwrap_or(false);
-    let availability = availability_for_state(notification_state(), request.flags, request.realtime, shown);
-    match availability {
+    match current_availability(&request, shown) {
         Availability::Show => {}
         Availability::Wait => { hide(hwnd); return; }
         Availability::Hide => {
@@ -444,14 +457,20 @@ mod tests {
 
     #[test]
     fn notification_availability_respects_quiet_time_and_realtime() {
-        assert_eq!(availability_for_state(Some(QUNS_QUIET_TIME), NIIF_RESPECT_QUIET_TIME, false, false), Availability::Hide);
-        assert_eq!(availability_for_state(Some(QUNS_QUIET_TIME), 0, false, false), Availability::Wait);
-        assert_eq!(availability_for_state(Some(2), 0, true, false), Availability::Discard);
-        assert_eq!(availability_for_state(Some(2), 0, true, true), Availability::Wait);
-        assert_eq!(availability_for_state(Some(2), 0x40, false, false), Availability::Wait);
-        assert_eq!(availability_for_state(Some(QUNS_ACCEPTS_NOTIFICATIONS), 0, true, false), Availability::Show);
-        assert_eq!(availability_for_state(Some(QUNS_UNKNOWN), 0, true, false), Availability::Show);
-        assert_eq!(availability_for_state(None, 0, false, false), Availability::Show);
+        assert_eq!(availability_for_state(false, false, false, Some(QUNS_QUIET_TIME), NIIF_RESPECT_QUIET_TIME, false, false), Availability::Hide);
+        assert_eq!(availability_for_state(false, false, false, Some(QUNS_QUIET_TIME), 0, false, false), Availability::Wait);
+        assert_eq!(availability_for_state(false, false, false, Some(2), 0, true, false), Availability::Discard);
+        assert_eq!(availability_for_state(false, false, false, Some(2), 0, true, true), Availability::Wait);
+        assert_eq!(availability_for_state(false, false, false, Some(2), 0x40, false, false), Availability::Wait);
+        assert_eq!(availability_for_state(false, false, false, Some(QUNS_ACCEPTS_NOTIFICATIONS), 0, true, false), Availability::Show);
+        assert_eq!(availability_for_state(false, false, false, Some(QUNS_UNKNOWN), 0, true, false), Availability::Show);
+        assert_eq!(availability_for_state(false, false, false, None, 0, false, false), Availability::Show);
+        // con el panel abierto el toast reenviado se retira y el globo de bandeja espera
+        assert_eq!(availability_for_state(false, true, true, None, 0, false, true), Availability::Hide);
+        assert_eq!(availability_for_state(false, true, false, None, 0, false, false), Availability::Wait);
+        assert_eq!(availability_for_state(false, true, false, None, 0, true, false), Availability::Discard);
+        // No molestar también retira lo que ya estaba a la vista, así la cola sigue avanzando
+        assert_eq!(availability_for_state(true, false, false, Some(QUNS_ACCEPTS_NOTIFICATIONS), 0, false, true), Availability::Hide);
     }
 
     #[test]

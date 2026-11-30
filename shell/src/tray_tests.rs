@@ -518,3 +518,15 @@ fn only_add_and_modify_with_info_carry_balloons() {
         assert_eq!(carries_balloon(message, flags), expected, "message {message}, flags {flags}");
     }
 }
+
+#[test]
+fn only_waiting_toasts_leave_the_queue() {
+    let balloon = |hwnd, sequence| BalloonRequest { hwnd, uid: 0, guid: [0; 16], callback: 0, version: 4, title: String::new(), text: "t".into(), flags: 0, timeout_ms: 0, realtime: false, sequence, icon: None };
+    let mut queue = BalloonQueue::default();
+    for (hwnd, sequence) in [(0, 1), (0, 2), (7, 3)] {
+        queue.submit(balloon(hwnd, sequence));
+    }
+    assert_eq!(queue.drop_relayed(), [2]);
+    assert_eq!(queue.current().map(|r| r.sequence), Some(1));
+    assert_eq!(queue.finish().map(|r| r.sequence), Some(3));
+}

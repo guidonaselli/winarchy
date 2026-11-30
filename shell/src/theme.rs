@@ -118,7 +118,7 @@ impl Default for Theme {
             theme.accent = "#1e66f5".into();
             theme.muted = "#8c8fa1".into();
         }
-        theme
+        theme.with_readable_muted()
     }
 }
 
@@ -168,10 +168,21 @@ impl Theme {
     // `user.json` junto al generado pisa claves sueltas y nunca lo toca `theme set`.
     pub fn load(path: &Path) -> Option<Theme> {
         let mut base: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+        let mut chosen = false;
         if let Some(over) = std::fs::read_to_string(user_path(path)).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()) {
+            chosen = over.get("muted").is_some();
             merge(&mut base, over);
         }
-        serde_json::from_value(base).ok()
+        let theme: Theme = serde_json::from_value(base).ok()?;
+        // un `muted` puesto a mano en user.json se respeta tal cual
+        Some(if chosen { theme } else { theme.with_readable_muted() })
+    }
+
+    // `muted` es texto secundario y varios themes traen un color8 que se pierde contra el fondo.
+    fn with_readable_muted(mut self) -> Theme {
+        let (r, g, b) = readable(rgb(&self.muted), &[rgb(&self.background)], 4.5);
+        self.muted = format!("#{r:02x}{g:02x}{b:02x}");
+        self
     }
 
     pub fn stamp(path: &Path) -> Option<std::time::SystemTime> {
@@ -190,13 +201,34 @@ fn merge(base: &mut serde_json::Value, over: serde_json::Value) {
     }
 }
 
-pub fn contrasting_color(color: (u8, u8, u8)) -> (u8, u8, u8) {
+fn luminance((r, g, b): (u8, u8, u8)) -> f64 {
     let linear = |value: u8| {
         let c = value as f64 / 255.0;
         if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
     };
-    let luminance = 0.2126 * linear(color.0) + 0.7152 * linear(color.1) + 0.0722 * linear(color.2);
-    if luminance > 0.179 { (0, 0, 0) } else { (255, 255, 255) }
+    0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+}
+
+// Relación de contraste de WCAG, de 1 a 21.
+pub fn contrast(a: (u8, u8, u8), b: (u8, u8, u8)) -> f64 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+pub fn mix(a: (u8, u8, u8), b: (u8, u8, u8), amount: f32) -> (u8, u8, u8) {
+    let m = |a: u8, b: u8| (a as f32 * amount + b as f32 * (1.0 - amount)).round() as u8;
+    (m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
+}
+
+// Acerca `color` a blanco o negro lo justo para llegar a `min` contra todos los fondos.
+pub fn readable(color: (u8, u8, u8), grounds: &[(u8, u8, u8)], min: f64) -> (u8, u8, u8) {
+    let worst = |c| grounds.iter().map(|g| contrast(c, *g)).fold(f64::MAX, f64::min);
+    let end = if worst((255, 255, 255)) >= worst((0, 0, 0)) { (255, 255, 255) } else { (0, 0, 0) };
+    (0..=20).map(|step| mix(end, color, step as f32 / 20.0)).find(|c| worst(*c) >= min).unwrap_or(end)
+}
+
+pub fn contrasting_color(color: (u8, u8, u8)) -> (u8, u8, u8) {
+    if luminance(color) > 0.179 { (0, 0, 0) } else { (255, 255, 255) }
 }
 
 pub fn rgb(hex: &str) -> (u8, u8, u8) {
@@ -217,6 +249,29 @@ mod tests {
     fn parses_hex_and_falls_back_to_zero() {
         assert_eq!(rgb("#7aa2f7"), (0x7a, 0xa2, 0xf7));
         assert_eq!(rgb("zz"), (0, 0, 0));
+    }
+
+    #[test]
+    fn muted_text_is_readable_on_every_shipped_theme() {
+        let themes = Path::new(env!("CARGO_MANIFEST_DIR")).join("../themes");
+        for entry in std::fs::read_dir(themes).unwrap().flatten() {
+            let Ok(file) = std::fs::read_to_string(entry.path().join("theme.toml")) else { continue };
+            let color = |key: &str| file.lines().find_map(|l| l.strip_prefix(key)?.trim_start().strip_prefix('=')?.split('"').nth(1)).map(str::to_string);
+            let (Some(background), Some(muted)) = (color("background"), color("color8")) else { continue };
+            let theme = Theme { background, muted, ..Theme::dark() }.with_readable_muted();
+            assert!(contrast(rgb(&theme.muted), rgb(&theme.background)) >= 4.5, "{:?}: {}", entry.file_name(), theme.muted);
+        }
+    }
+
+    #[test]
+    fn a_muted_chosen_in_user_json_is_kept() {
+        let d = std::env::temp_dir().join(format!("ws-theme-muted-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("theme.json"), r##"{"background":"#000000","opacity":1.0,"foreground":"#ffffff","accent":"#ff0000","muted":"#111111","font_family":"A","font_size":12,"position":"top"}"##).unwrap();
+        assert_ne!(Theme::load(&d.join("theme.json")).unwrap().muted, "#111111");
+        std::fs::write(d.join("user.json"), r##"{"muted":"#222222"}"##).unwrap();
+        assert_eq!(Theme::load(&d.join("theme.json")).unwrap().muted, "#222222");
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]

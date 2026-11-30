@@ -258,6 +258,10 @@ mod tests {
 
 // Cantidad de toasts en el centro de notificaciones; None si el acceso no fue concedido.
 pub fn notification_count() -> Option<usize> {
+    // en la shell de sesión manda la lista del panel, que descuenta lo descartado
+    if let Some(shown) = crate::wpn::visible_count() {
+        return Some(shown);
+    }
     use windows::UI::Notifications::Management::{UserNotificationListener, UserNotificationListenerAccessStatus};
     use windows::UI::Notifications::NotificationKinds;
     let Some(l) = UserNotificationListener::Current().ok() else { return crate::wpn::toast_count() };

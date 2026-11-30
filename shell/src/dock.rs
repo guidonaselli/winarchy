@@ -891,6 +891,12 @@ fn monitor_at_cursor() -> (i32, i32, i32, i32) {
     }
 }
 
+pub fn open_center() -> bool {
+    let Some((_, mon, bottom, scale, theme)) = dock_at_cursor() else { return false };
+    crate::center::toggle(mon, bottom, scale, &theme);
+    true
+}
+
 fn dock_at_cursor() -> Option<(R, (i32, i32, i32, i32), bool, f32, Theme)> {
     let at = monitor_at_cursor();
     DOCKS.with(|v| {
@@ -1464,8 +1470,22 @@ pub(crate) fn premul(col: (u8, u8, u8), alpha: f32) -> u32 {
 pub(crate) fn fill_round_a(buf: &mut [u32], stride: i32, rows: i32, r: R, rad: i32, col: (u8, u8, u8), alpha: f32) {
     let rad = crate::tune::corner(rad, r.w.min(r.h));
     let rad = (rad as f32).min(r.w as f32 / 2.0).min(r.h as f32 / 2.0);
+    let (left, right) = (r.x.max(0), (r.x + r.w).min(stride));
+    // entre las dos esquinas la cobertura es total: se pinta sin calcular distancias
+    let side = rad.max(0.0).ceil() as i32;
+    let start = (r.x + side).clamp(left, right.max(left));
+    let end = (r.x + r.w - side).clamp(start, right.max(start));
+    let solid = premul(col, alpha);
     for y in r.y.max(0)..(r.y + r.h).min(rows) {
-        for x in r.x.max(0)..(r.x + r.w).min(stride) {
+        if end > start {
+            let span = &mut buf[(y * stride + start) as usize..(y * stride + end) as usize];
+            if solid >> 24 == 255 {
+                span.fill(solid);
+            } else {
+                span.iter_mut().for_each(|pixel| blend(pixel, solid));
+            }
+        }
+        for x in (left..start).chain(end..right) {
             let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
             let cx = fx.clamp(r.x as f32 + rad, (r.x + r.w) as f32 - rad);
             let cy = fy.clamp(r.y as f32 + rad, (r.y + r.h) as f32 - rad);
@@ -1598,9 +1618,23 @@ pub(crate) unsafe fn draw_label(buf: &mut [u32], stride: i32, rows: i32, cell: R
     draw_text(buf, stride, rows, cell, text, family, scale, fg, font_size, DT_CENTER)
 }
 
-unsafe fn label_font(family: &str, scale: f32, font_size: i32) -> HFONT {
-    let family: Vec<u16> = family.encode_utf16().chain(std::iter::once(0)).collect();
-    CreateFontW(-px(font_size.max(11), scale), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, ANTIALIASED_QUALITY.0 as u32, 0, PCWSTR(family.as_ptr()))
+// Las fuentes se conservan: un panel dibuja decenas de textos por cuadro. Quien la recibe no la borra.
+unsafe fn label_font(family: &str, scale: f32, font_size: i32, weight: i32) -> HFONT {
+    thread_local! { static FONTS: std::cell::RefCell<std::collections::HashMap<(String, i32, i32), isize>> = Default::default(); }
+    let height = -px(font_size.max(11), scale);
+    FONTS.with(|fonts| {
+        let key = (family.to_string(), height, weight);
+        if let Some(font) = fonts.borrow().get(&key) {
+            return HFONT(*font as *mut std::ffi::c_void);
+        }
+        let wide: Vec<u16> = family.encode_utf16().chain(std::iter::once(0)).collect();
+        let font = CreateFontW(height, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, ANTIALIASED_QUALITY.0 as u32, 0, PCWSTR(wide.as_ptr()));
+        // un fallo no se guarda: el próximo texto vuelve a intentar
+        if !font.is_invalid() {
+            fonts.borrow_mut().insert(key, font.0 as isize);
+        }
+        font
+    })
 }
 
 /// Ancho en px con el que `draw_label` dibuja el texto.
@@ -1610,41 +1644,107 @@ pub(crate) unsafe fn text_width(text: &str, family: &str, scale: f32, font_size:
         return 0;
     }
     let screen = GetDC(None);
-    let font = label_font(family, scale, font_size);
+    let font = label_font(family, scale, font_size, 600);
     let old = SelectObject(screen, font);
     let mut size = SIZE::default();
     let _ = GetTextExtentPoint32W(screen, &wide, &mut size);
     SelectObject(screen, old);
-    let _ = DeleteObject(font);
     ReleaseDC(None, screen);
     size.cx
 }
 
 pub(crate) unsafe fn draw_text(buf: &mut [u32], stride: i32, rows: i32, cell: R, text: &str, family: &str, scale: f32, fg: (u8, u8, u8), font_size: i32, align: DRAW_TEXT_FORMAT) {
+    raster(buf, stride, rows, cell, text, family, scale, fg, font_size, 600, align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS)
+}
+
+// Párrafo desde arriba: corta por palabras (y dentro de una palabra más ancha que la celda) y termina en puntos suspensivos si no entra.
+pub(crate) unsafe fn draw_paragraph(buf: &mut [u32], stride: i32, rows: i32, cell: R, text: &str, family: &str, scale: f32, fg: (u8, u8, u8), font_size: i32) {
+    raster(buf, stride, rows, cell, text, family, scale, fg, font_size, 500, DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS)
+}
+
+/// Alto en px que ocupa `draw_paragraph` a ese ancho.
+pub(crate) unsafe fn paragraph_height(text: &str, family: &str, scale: f32, font_size: i32, width: i32) -> i32 {
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    if wide.is_empty() {
+        return 0;
+    }
+    let screen = GetDC(None);
+    let font = label_font(family, scale, font_size, 500);
+    let old = SelectObject(screen, font);
+    let mut rc = RECT { left: 0, top: 0, right: width, bottom: 0 };
+    DrawTextW(screen, &mut wide, &mut rc, DT_CALCRECT | DT_NOPREFIX | DT_WORDBREAK | DT_EDITCONTROL);
+    SelectObject(screen, old);
+    ReleaseDC(None, screen);
+    rc.bottom
+}
+
+// Lienzo de GDI de cada hilo para rasterizar texto: crece hasta el texto más grande y se reutiliza.
+struct Scratch {
+    dc: HDC,
+    bitmap: HBITMAP,
+    bits: *mut u32,
+    size: (i32, i32),
+}
+
+impl Scratch {
+    unsafe fn new(size: (i32, i32)) -> Option<Scratch> {
+        let screen = GetDC(None);
+        let dc = CreateCompatibleDC(screen);
+        ReleaseDC(None, screen);
+        // sin DC no se guarda nada: el próximo texto vuelve a intentar
+        if dc.is_invalid() {
+            return None;
+        }
+        let bmi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: size.0, biHeight: -size.1, biPlanes: 1, biBitCount: 32, biCompression: 0, ..Default::default() }, ..Default::default() };
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let Ok(bitmap) = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+            let _ = DeleteDC(dc);
+            return None;
+        };
+        SelectObject(dc, bitmap);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, COLORREF(0x00FF_FFFF));
+        Some(Scratch { dc, bitmap, bits: bits as *mut u32, size })
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DeleteDC(self.dc);
+            let _ = DeleteObject(self.bitmap);
+        }
+    }
+}
+
+unsafe fn raster(buf: &mut [u32], stride: i32, rows: i32, cell: R, text: &str, family: &str, scale: f32, fg: (u8, u8, u8), font_size: i32, weight: i32, format: DRAW_TEXT_FORMAT) {
     // DrawTextW con un slice vacío recibe un puntero colgante y termina la shell
-    if text.is_empty() {
+    if text.is_empty() || cell.w <= 0 || cell.h <= 0 {
         return;
     }
+    thread_local! { static SCRATCH: std::cell::RefCell<Option<Scratch>> = const { std::cell::RefCell::new(None) }; }
     let (w, h) = (cell.w, cell.h);
-    let wide: Vec<u16> = text.encode_utf16().collect();
-    let screen = GetDC(None);
-    let mem = CreateCompatibleDC(screen);
-    let bmi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: 0, ..Default::default() }, ..Default::default() };
-    let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-    if let Ok(dib) = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
-        let old = SelectObject(mem, dib);
-        let font = label_font(family, scale, font_size);
-        let old_font = SelectObject(mem, font);
-        let src = std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
-        src.fill(0);
-        SetBkMode(mem, TRANSPARENT);
-        SetTextColor(mem, COLORREF(0x00FF_FFFF));
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    SCRATCH.with(|scratch| {
+        let mut scratch = scratch.borrow_mut();
+        let held = scratch.as_ref().map_or((0, 0), |s| s.size);
+        if w > held.0 || h > held.1 {
+            *scratch = Scratch::new((w.max(held.0), h.max(held.1)));
+        }
+        let Some(s) = scratch.as_ref() else { return };
+        let wide_row = s.size.0 as usize;
+        // GDI puede tener dibujo pendiente del texto anterior sobre los mismos píxeles
+        let _ = GdiFlush();
+        let src = std::slice::from_raw_parts_mut(s.bits, wide_row * h as usize);
+        src.chunks_mut(wide_row).for_each(|row| row[..w as usize].fill(0));
+        let old_font = SelectObject(s.dc, label_font(family, scale, font_size, weight));
         let mut rc = RECT { left: 0, top: 0, right: w, bottom: h };
-        let mut tmp = wide.clone();
-        DrawTextW(mem, &mut tmp, &mut rc, align | DT_VCENTER | DT_NOPREFIX | DT_SINGLELINE | DT_END_ELLIPSIS);
+        DrawTextW(s.dc, &mut wide, &mut rc, format | DT_NOPREFIX);
+        SelectObject(s.dc, old_font);
+        let _ = GdiFlush();
         for y in 0..h {
             for x in 0..w {
-                let p = src[(y * w + x) as usize];
+                let p = src[y as usize * wide_row + x as usize];
                 let c = ((p >> 16) & 255).max((p >> 8) & 255).max(p & 255);
                 let (dx, dy) = (cell.x + x, cell.y + y);
                 if c > 0 && dx >= 0 && dy >= 0 && dx < stride && dy < rows {
@@ -1652,13 +1752,7 @@ pub(crate) unsafe fn draw_text(buf: &mut [u32], stride: i32, rows: i32, cell: R,
                 }
             }
         }
-        SelectObject(mem, old_font);
-        let _ = DeleteObject(font);
-        SelectObject(mem, old);
-        let _ = DeleteObject(dib);
-    }
-    let _ = DeleteDC(mem);
-    ReleaseDC(None, screen);
+    })
 }
 
 fn render() {
@@ -3162,6 +3256,25 @@ unsafe fn dock_msg(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             LRESULT(0)
         }
         _ => DefWindowProcW(h, m, wp, lp),
+    }
+}
+
+#[cfg(test)]
+mod scratch_tests {
+    use super::*;
+
+    // El lienzo de texto es compartido: lo que dejó un texto grande no puede aparecer en el siguiente.
+    #[test]
+    fn a_reused_text_canvas_draws_like_a_new_one() {
+        let draw = |text: &str, w: i32, h: i32| {
+            let mut buf = vec![0u32; (w * h) as usize];
+            unsafe { draw_paragraph(&mut buf, w, h, R { x: 0, y: 0, w, h }, text, "Segoe UI", 1.0, (255, 255, 255), 13) };
+            buf
+        };
+        let fresh = std::thread::spawn(move || draw("ab", 60, 20)).join().unwrap();
+        draw(&"MMMMMMMM ".repeat(40), 300, 200);
+        assert_eq!(draw("ab", 60, 20), fresh);
+        assert!(fresh.iter().any(|pixel| *pixel != 0));
     }
 }
 

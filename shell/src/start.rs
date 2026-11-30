@@ -254,6 +254,11 @@ unsafe fn enumerate() -> Option<Vec<App>> {
     (!apps.is_empty()).then_some(apps)
 }
 
+// Nombre con el que la app figura en el Inicio.
+pub(crate) fn app_name(open: &str) -> Option<String> {
+    APPS.lock().unwrap().iter().find(|a| a.open.eq_ignore_ascii_case(open)).map(|a| a.name.clone())
+}
+
 fn notify() {
     let h = HWND_ATOMIC.load(Ordering::Relaxed);
     if h != 0 {
