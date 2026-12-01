@@ -1,6 +1,6 @@
 // Menú contextual del dock: una ventana propia y activa (recibe el teclado y se descarta al perder el foco),
 // dibujada con el theme. La lógica de qué entradas hay y dónde cae cada fila es pura.
-use crate::dock::{blend, fill_round_a, pick_target, premul};
+use crate::dock::{fill_round_a, pick_target};
 use crate::i18n::{t, K};
 use crate::layout::{px, R};
 use crate::theme::{contrasting_color as close_glyph_color, rgb, Theme};
@@ -448,8 +448,12 @@ fn shell_execute(path: &str, args: &str) -> bool {
     }
 }
 
-pub(crate) unsafe fn font_for(theme: &Theme, scale: f32) -> HFONT {
-    crate::surface::font(&theme.font_family, -px((theme.font_size - 1).max(10), scale), 500, ANTIALIASED_QUALITY)
+pub(crate) fn font_px(theme: &Theme, scale: f32) -> i32 {
+    px((theme.font_size - 1).max(10), scale)
+}
+
+pub(crate) unsafe fn label_size(theme: &Theme, scale: f32, text: &str) -> (i32, i32) {
+    crate::text::measure(text, &theme.font_family, font_px(theme, scale), crate::text::REGULAR, 0, DT_SINGLELINE)
 }
 
 pub(crate) unsafe fn show(c: Ctx) {
@@ -476,20 +480,8 @@ pub(crate) unsafe fn show(c: Ctx) {
         .collect();
     let (row, pad, padx) = (px(crate::tune::space(32), c.scale), px(6, c.scale), px(14, c.scale));
     let close_button = if c.picker && !c.closeable_wins.is_empty() { px(26, c.scale) } else { 0 };
-    let screen = GetDC(None);
-    let mem = CreateCompatibleDC(screen);
-    let font = font_for(&c.theme, c.scale);
-    let old = SelectObject(mem, font);
-    let mut widest = px(150, c.scale);
-    for l in &labels {
-        let wide: Vec<u16> = l.encode_utf16().collect();
-        let mut e = SIZE::default();
-        let _ = GetTextExtentPoint32W(mem, &wide, &mut e);
-        widest = widest.max(e.cx + 2 * padx + close_button);
-    }
-    SelectObject(mem, old);
-    let _ = DeleteDC(mem);
-    ReleaseDC(None, screen);
+    let widths = labels.iter().map(|l| label_size(&c.theme, c.scale, l).0 + 2 * padx + close_button);
+    let widest = widths.fold(px(150, c.scale), i32::max);
 
     let gap = px(8, c.scale);
     let available = (if c.bottom { c.bar.y - c.mon.1 - gap } else { c.mon.3 - c.bar.y - c.bar.h - gap }) - crate::layout::bar_h(c.scale) - gap;
@@ -626,34 +618,13 @@ fn open_progress(m: &Menu) -> f32 {
     if m.animate { (m.born.elapsed().as_secs_f32() * 1000.0 / crate::tune::ms(OPEN_MS)).min(1.0) } else { 1.0 }
 }
 
-// Texto sobre negro y la luminancia pasa a alfa: GDI no escribe alfa propio en un DIB de 32 bits.
 unsafe fn paint(m: &Menu) {
     let (w, h) = m.size;
     let s = m.scale;
     let Some(mut kept) = crate::surface::frame(m.hwnd, (w, h)) else { return };
     let mem = kept.dc;
-    let font = font_for(&m.theme, s);
-    let old_font = SelectObject(mem, font);
     let buf = kept.pixels();
-    SetBkMode(mem, TRANSPARENT);
-    SetTextColor(mem, COLORREF(0x00FF_FFFF));
     let padx = px(14, s);
-    for (i, l) in m.labels.iter().enumerate().skip(m.first).take(m.visible) {
-        let mut wide: Vec<u16> = l.encode_utf16().collect();
-        let can_close = matches!(m.acts.get(i), Some(Act::Focus(id)) if m.closeable_wins.contains(id));
-        let local = (i - m.first) as i32;
-        let mut rc = RECT { left: padx, top: m.pad + local * m.row, right: if can_close { m.close_x - px(4, s) } else { w - padx }, bottom: m.pad + (local + 1) * m.row };
-        if !wide.is_empty() {
-            DrawTextW(mem, &mut wide, &mut rc, DT_LEFT | DT_VCENTER | DT_NOPREFIX | DT_SINGLELINE | DT_END_ELLIPSIS);
-        }
-        if can_close {
-            let mut close: Vec<u16> = "×".encode_utf16().collect();
-            let mut rc = RECT { left: m.close_x, top: rc.top, right: w - padx, bottom: rc.bottom };
-            DrawTextW(mem, &mut close, &mut rc, DT_CENTER | DT_VCENTER | DT_NOPREFIX | DT_SINGLELINE);
-        }
-    }
-    let coverage: Vec<u32> = buf.iter().map(|p| ((*p >> 16) & 255).max((*p >> 8) & 255).max(*p & 255)).collect();
-    buf.fill(0);
     let (bg, fg, accent) = (rgb(&m.theme.background), rgb(&m.theme.foreground), rgb(&m.theme.accent));
     fill_round_a(buf, w, h, R { x: 0, y: 0, w, h }, px(12, s), bg, 0.97);
     if m.visible < m.acts.len() {
@@ -672,12 +643,16 @@ unsafe fn paint(m: &Menu) {
         fill_round_a(buf, w, h, R { x: m.close_x, y: m.pad + (i - m.first) as i32 * m.row + px(4, s), w: w - padx - m.close_x, h: m.row - px(8, s) }, px(5, s), accent, 1.0);
     }
     let close_fg = close_glyph_color(accent);
-    for (i, c) in coverage.iter().enumerate() {
-        if *c > 0 {
-            let x = (i % w as usize) as i32;
-            let y = (i / w as usize) as i32;
-            let selected_close = close_active.is_some_and(|row| x >= m.close_x && x < w - padx && y >= m.pad + (row - m.first) as i32 * m.row && y < m.pad + (row - m.first + 1) as i32 * m.row);
-            blend(&mut buf[i], premul(if selected_close { close_fg } else { fg }, *c as f32 / 255.0));
+    let size_px = font_px(&m.theme, s);
+    for (i, l) in m.labels.iter().enumerate().skip(m.first).take(m.visible) {
+        let can_close = matches!(m.acts.get(i), Some(Act::Focus(id)) if m.closeable_wins.contains(id));
+        let top = m.pad + (i - m.first) as i32 * m.row;
+        let right = if can_close { m.close_x - px(4, s) } else { w - padx };
+        let mut write = |cell: R, text: &str, color, align| crate::text::draw(buf, (w, h), cell, text, &m.theme.font_family, size_px, crate::text::REGULAR, color, align | DT_VCENTER | DT_SINGLELINE);
+        write(R { x: padx, y: top, w: right - padx, h: m.row }, l, fg, DT_LEFT | DT_END_ELLIPSIS);
+        if can_close {
+            let color = if close_active == Some(i) { close_fg } else { fg };
+            write(R { x: m.close_x, y: top, w: w - padx - m.close_x, h: m.row }, "×", color, DT_CENTER);
         }
     }
     let (sz, src) = (SIZE { cx: w, cy: h }, POINT::default());
@@ -687,7 +662,6 @@ unsafe fn paint(m: &Menu) {
     let off = ((1.0 - e) * px(10, s) as f32) as i32;
     let pos = POINT { x: m.pos.x, y: m.pos.y + if m.bottom { off } else { -off } };
     let _ = UpdateLayeredWindow(m.hwnd, None, Some(&pos), Some(&sz), mem, Some(&src), COLORREF(0), Some(&bf), ULW_ALPHA);
-    SelectObject(mem, old_font);
     let _ = PostMessageW(m.hwnd, WM_ACCESS_UPDATE, WPARAM(0), LPARAM(0));
 }
 

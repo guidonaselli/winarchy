@@ -1,7 +1,6 @@
-// Superficie GDI que cada ventana layered conserva entre cuadros, y las fuentes compartidas.
+// Superficie GDI que cada ventana layered conserva entre cuadros.
 use std::cell::RefCell;
 use std::collections::HashMap;
-use windows::core::PCWSTR;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::*;
 
@@ -135,24 +134,6 @@ pub unsafe fn assert_same_on_a_larger_surface(hwnd: HWND, mut paint: impl FnMut(
         assert_eq!(a, b, "row {y} of {w}x{h}");
     }
     release(hwnd);
-}
-
-/// Fuente compartida del hilo: quien la recibe no la borra.
-pub unsafe fn font(family: &str, height: i32, weight: i32, quality: FONT_QUALITY) -> HFONT {
-    thread_local! { static FONTS: RefCell<HashMap<(String, i32, i32, u8), isize>> = Default::default(); }
-    FONTS.with(|fonts| {
-        let key = (family.to_string(), height, weight, quality.0);
-        if let Some(font) = fonts.borrow().get(&key) {
-            return HFONT(*font as *mut std::ffi::c_void);
-        }
-        let wide: Vec<u16> = family.encode_utf16().chain(std::iter::once(0)).collect();
-        let font = CreateFontW(height, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, quality.0 as u32, 0, PCWSTR(wide.as_ptr()));
-        // un fallo no se guarda: el próximo texto vuelve a intentar
-        if !font.is_invalid() {
-            fonts.borrow_mut().insert(key, font.0 as isize);
-        }
-        font
-    })
 }
 
 #[cfg(test)]

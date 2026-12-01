@@ -24,7 +24,7 @@ fn data(photo: Option<Photo>, image: Option<String>) -> Data {
     let toast = |app: &str, minutes: i64, title: &str, text: &str| Toast { id: minutes, arrival: NOW - minutes * MIN, title: title.into(), text: text.into(), app: Some(app.into()), photo: None, image: None };
     let mut toasts = vec![
         toast("chat", 0, "Ana", "Are we still on for tonight? I can bring the second controller and something to eat if you host."),
-        toast("chat", 4, "Marco in #raids", "Server restarted, you can join again"),
+        toast("chat", 4, "Marco in #raids", "Restarted ✅ 🎮 再起動しました שלום 0O1lI"),
         toast("store", 25, "Download complete", "Your update is ready to play"),
         toast("store", 32, "Wishlist sale", "Three games on your wishlist are discounted this week, including the one you looked at yesterday"),
         toast("store", 41, "Friend request", "Someone wants to add you"),
@@ -261,7 +261,7 @@ fn render_preview() {
         let stripes: Vec<u32> = (0..64 * 48).map(|i| if (i % 64 / 8) % 2 == 0 { 0xFFD8_A657 } else { 0xFFA9_B665 }).collect();
         write_bmp(&source, &stripes, (64, 48), 0);
         let photo = Photo { path: source.to_string_lossy().into_owned(), round: true };
-        for (scale, tag) in [(1.0f32, "100"), (1.5, "150")] {
+        for (scale, tag) in [(1.0f32, "100"), (1.25, "125"), (1.5, "150"), (2.0, "200")] {
             let size = (px(model::WIDTH_DIP, scale), px(900, scale));
             let shots: [(&str, Data, Ui, &str); 8] = [
                 ("default", data(Some(photo.clone()), Some(photo.path.clone())), Ui::default(), "gruvbox"),

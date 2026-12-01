@@ -236,7 +236,7 @@ unsafe fn render_base(buf: &mut [u32], size: (i32, i32), g: &Geo, s: &Switcher, 
         let title = crate::dock::clip_title(title, MAX_TITLE);
         let (size, font) = (scale * g.factor, theme.font_size.max(12));
         // ícono y título se centran juntos; los 2 px evitan que el antialias fuerce los puntos suspensivos
-        let text_w = (crate::dock::text_width(&title, &theme.font_family, size, font) + 2).min(label.w - lead);
+        let text_w = (crate::dock::text_width(&title, &theme.font_family, size, font, crate::text::BOLD) + 2).min(label.w - lead);
         let x = label.x + (label.w - lead - text_w) / 2;
         if let Some(ic) = &s.icons[i] {
             crate::start::blit(buf, (w, h), x, label.y + (label.h - icon) / 2, icon, &crate::start::scale_icon(ic, icon));

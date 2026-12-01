@@ -1,6 +1,7 @@
 // Colores y dibujo del panel: la paleta sale del theme con contraste garantizado y el lienzo aplica la escala.
 use crate::dock::{blend, draw_label, draw_paragraph, fill_round_a, premul, raster};
 use crate::layout::{px, R};
+use crate::text::{BOLD, REGULAR};
 use crate::theme::{contrasting_color, mix, readable, rgb, Theme};
 use windows::Win32::Graphics::Gdi::{DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER};
 
@@ -8,9 +9,6 @@ type Color = (u8, u8, u8);
 
 const TEXT_MIN: f64 = 4.5;
 const MARK_MIN: f64 = 3.0;
-// GDI lleva 600 a Bold en familias que solo tienen Regular y Bold: queda para los títulos.
-const REGULAR: i32 = 400;
-const TITLE: i32 = 600;
 const ICONS_FONT: &str = "Segoe MDL2 Assets";
 
 // `muted` no se usa: en varios themes es un gris de texto y deja ilegible lo que se escriba encima.
@@ -112,7 +110,7 @@ impl Canvas<'_> {
     }
 
     pub fn title(&mut self, r: R, text: &str, color: Color, size: i32) {
-        self.line(r, text, color, size, TITLE, DT_LEFT);
+        self.line(r, text, color, size, BOLD, DT_LEFT);
     }
 
     pub fn left(&mut self, r: R, text: &str, color: Color, size: i32) {
