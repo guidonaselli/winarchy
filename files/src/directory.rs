@@ -162,23 +162,37 @@ fn user_sid() -> Option<String> {
 
 // Puts a deleted item back where it was; refuses to overwrite something that has taken its place.
 pub fn restore(data: &std::path::Path, original: &std::path::Path) -> Result<(), String> {
-    if original.exists() {
+    // a dangling link counts as taken: the rename would replace it
+    if original.symlink_metadata().is_ok() {
         return Err(format!("{} already exists", original.display()));
     }
     if let Some(parent) = original.parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
-    fs::rename(data, original).map_err(|error| error.to_string())?;
+    fs::rename(data, original).map_err(|error| match error.kind() {
+        io::ErrorKind::CrossesDevices => tr("Choose a folder on the drive the item was deleted from").to_owned(),
+        _ => error.to_string(),
+    })?;
     let _ = fs::remove_file(info_of(data));
     Ok(())
 }
 
 // Deletes a Recycle Bin item for good, together with its bookkeeping file.
 pub fn purge(data: &std::path::Path) -> Result<(), String> {
+    if !is_bin_item(data) {
+        return Err(format!("{} is not a Recycle Bin item", data.display()));
+    }
     let removed = if data.is_dir() { fs::remove_dir_all(data) } else { fs::remove_file(data) };
     removed.map_err(|error| format!("{}: {error}", data.display()))?;
     let _ = fs::remove_file(info_of(data));
     Ok(())
+}
+
+// The only thing `purge` may erase: `<drive>\$Recycle.Bin\<SID>\$R…`
+fn is_bin_item(path: &std::path::Path) -> bool {
+    let name = |path: &std::path::Path| path.file_name().map_or_else(String::new, |name| name.to_string_lossy().to_ascii_uppercase());
+    let Some((user, bin)) = path.parent().and_then(|user| Some((user, user.parent()?))) else { return false };
+    name(path).starts_with("$R") && name(user).starts_with("S-") && name(bin) == "$RECYCLE.BIN" && bin.parent().is_some_and(|root| root.parent().is_none())
 }
 
 fn info_of(data: &std::path::Path) -> PathBuf {
@@ -201,6 +215,20 @@ mod recycle_tests {
         let (original, deleted) = parse_recycle_info(&info).unwrap();
         assert_eq!(original, PathBuf::from(r"C:\Users\a\note.txt"));
         assert_eq!(deleted, std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(86_400));
+    }
+
+    #[test]
+    fn purge_only_accepts_recycle_bin_items() {
+        assert!(is_bin_item(std::path::Path::new(r"C:\$Recycle.Bin\S-1-5-21\$RABC.txt")));
+        for path in [
+            r"C:\Users\a\Documents",
+            r"C:\Users\a\$Recycle.Bin\S-1-5-21\$RABC",
+            r"C:\$Recycle.Bin\S-1-5-21\$RABC\inner.txt",
+            r"C:\$Recycle.Bin\S-1-5-21\$IABC.txt",
+            r"C:\$Recycle.Bin\S-1-5-21",
+        ] {
+            assert!(!is_bin_item(std::path::Path::new(path)), "{path}");
+        }
     }
 
     #[test]
@@ -445,11 +473,45 @@ pub fn places() -> Vec<(String, PathBuf)> {
         }
         places.insert(0, (tr("Home").to_owned(), home));
     }
-    // only whether WSL is installed is checked here: touching the share itself can start the WSL VM and stall startup
-    if std::env::var_os("SystemRoot").is_some_and(|root| PathBuf::from(root).join(r"System32\wsl.exe").exists()) {
-        places.push(("WSL".to_owned(), PathBuf::from(r"\\wsl.localhost")));
-    }
+    // the names come from the registry: touching a share can start the WSL VM and stall startup, and its root cannot be listed
+    places.extend(wsl_distributions().into_iter().map(|name| {
+        let path = PathBuf::from(format!(r"\\wsl.localhost\{name}"));
+        (name, path)
+    }));
     places
+}
+
+fn wsl_distributions() -> Vec<String> {
+    use windows::{
+        Win32::{
+            Foundation::ERROR_SUCCESS,
+            System::Registry::{HKEY, HKEY_CURRENT_USER, KEY_READ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW},
+        },
+        core::{PCWSTR, PWSTR, w},
+    };
+    let mut names = Vec::new();
+    unsafe {
+        let mut root = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, w!(r"Software\Microsoft\Windows\CurrentVersion\Lxss"), None, KEY_READ, &mut root) != ERROR_SUCCESS {
+            return names;
+        }
+        for index in 0.. {
+            // each distribution is a GUID subkey
+            let mut key = [0u16; 256];
+            let mut length = key.len() as u32;
+            if RegEnumKeyExW(root, index, Some(PWSTR(key.as_mut_ptr())), &mut length, None, None, None, None) != ERROR_SUCCESS {
+                break;
+            }
+            let mut name = [0u16; 256];
+            let mut size = std::mem::size_of_val(&name) as u32;
+            if RegGetValueW(root, PCWSTR(key.as_ptr()), w!("DistributionName"), RRF_RT_REG_SZ, None, Some(name.as_mut_ptr().cast()), Some(&mut size)) == ERROR_SUCCESS {
+                names.push(String::from_utf16_lossy(&name[..name.iter().position(|&c| c == 0).unwrap_or(0)]));
+            }
+        }
+        let _ = RegCloseKey(root);
+    }
+    names.sort();
+    names
 }
 
 pub fn format_size(entry: &Entry) -> String {

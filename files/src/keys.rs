@@ -8,7 +8,8 @@ use windows::Win32::{
     },
     UI::{
         Accessibility::{
-            CUIAutomation, IUIAutomation, UIA_ComboBoxControlTypeId, UIA_CustomControlTypeId, UIA_EditControlTypeId,
+            CUIAutomation, IUIAutomation, IUIAutomationTextPattern, TextPatternRangeEndpoint_End, TextUnit_Character,
+            UIA_TextPatternId, UIA_ComboBoxControlTypeId, UIA_CustomControlTypeId, UIA_EditControlTypeId,
             UIA_GroupControlTypeId, UIA_ListControlTypeId, UIA_ListItemControlTypeId, UIA_MenuControlTypeId,
             UIA_MenuItemControlTypeId, UIA_PaneControlTypeId, UIA_WindowControlTypeId, UIA_CONTROLTYPE_ID,
         },
@@ -243,6 +244,23 @@ fn key_allowed(key: Key) -> bool {
             kind != UIA_EditControlTypeId && !navigating.contains(&kind)
         }
         _ => kind != UIA_EditControlTypeId,
+    }
+}
+
+// UI Automation because Reactor has no selection call; like every call into this process, never from the UI thread.
+pub fn select_all_but(kept: i32) -> windows::core::Result<()> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let automation: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+        let element = automation.GetFocusedElement()?;
+        // focus may have moved to another application since the field reported it
+        if element.CurrentProcessId()? as u32 != std::process::id() {
+            return Ok(());
+        }
+        let text: IUIAutomationTextPattern = element.GetCurrentPatternAs(UIA_TextPatternId)?;
+        let range = text.DocumentRange()?;
+        range.MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Character, -kept)?;
+        range.Select()
     }
 }
 

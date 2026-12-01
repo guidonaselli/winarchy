@@ -183,6 +183,9 @@ const ZERO_WIDTH: char = '\u{200B}';
 
 impl Explorer {
     fn crumbs(&self) -> Vec<(String, PathBuf)> {
+        if !matches!(self.view, Place::Folder | Place::Search) {
+            return vec![(tr(self.view.title()).to_owned(), self.path.clone())];
+        }
         let mut crumbs: Vec<_> = self
             .path
             .ancestors()
@@ -212,10 +215,13 @@ impl Explorer {
 impl Explorer {
     fn commands(&self) -> Vec<Command> {
         let (some, one) = (!self.selected.is_empty(), self.selected.len() == 1);
+        let binned = self.selected.iter().any(|path| self.bin_origins.contains_key(path));
+        let listing = matches!(self.view, Place::Folder | Place::Search);
         let idle = !self.deleting && !self.transferring;
         let in_folder = idle && self.view == Place::Folder;
         // Recycle Bin rows are the shell's `$R…` files: only Restore and Delete permanently are safe on them
-        let editable = some && self.view != Place::RecycleBin;
+        let in_bin = self.view == Place::RecycleBin;
+        let editable = some && !binned;
         let command = |label: &str, message: Message, icon: Option<icons::Icon>, enabled: bool| Command {
             label: tr_dynamic(label),
             message: Some(message),
@@ -236,7 +242,7 @@ impl Explorer {
             command("Create file", Message::Ask(Prompt::NewFile), Some(icons::Icon::FilePlus), in_folder),
             separator(),
             command("Cut", Message::Clip(true), Some(icons::Icon::Scissors),editable),
-            command("Copy", Message::Clip(false), Some(icons::Icon::Copy), some),
+            command("Copy", Message::Clip(false), Some(icons::Icon::Copy), editable),
             command("Paste here", Message::Paste, Some(icons::Icon::ClipboardText), clipboard::has_files() && in_folder),
             separator(),
             command("Rename selected", Message::Ask(Prompt::Rename), Some(icons::Icon::PencilSimple), editable && idle),
@@ -244,18 +250,18 @@ impl Explorer {
             command("Move to…", Message::Ask(Prompt::MoveTo), Some(icons::Icon::Scissors), editable && idle),
             command("Delete to Recycle Bin", Message::DeleteSelected, Some(icons::Icon::Trash), editable && idle),
             command("Delete permanently", Message::DeletePermanently, Some(icons::Icon::Trash), some && idle),
-            command("Copy path", Message::CopyPath(false), Some(icons::Icon::LinkSimple), true),
-            command("Copy path with quotes", Message::CopyPath(true), Some(icons::Icon::LinkSimple), true),
-            command("Show in folder", Message::ShowInFolder, Some(icons::Icon::FolderOpen), one),
+            command("Copy path", Message::CopyPath(false), Some(icons::Icon::LinkSimple), !binned),
+            command("Copy path with quotes", Message::CopyPath(true), Some(icons::Icon::LinkSimple), !binned),
+            command("Show in folder", Message::ShowInFolder, Some(icons::Icon::FolderOpen), one && !binned),
             command("Paste as shortcut", Message::PasteShortcut, Some(icons::Icon::LinkSimple), clipboard::has_files() && in_folder),
             command("Create shortcut", Message::CreateShortcut, Some(icons::Icon::LinkSimple), one && editable),
             command("Compress to zip", Message::Compress, Some(icons::Icon::FileZip), editable && !self.transferring),
-            command("Extract here", Message::Extract, Some(icons::Icon::FileZip), one && !self.transferring && self.selected.iter().next().is_some_and(|path| path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")))),
-            command("Edit in Notepad", Message::RunVerb("notepad"), Some(icons::Icon::PencilSimple), one),
+            command("Extract here", Message::Extract, Some(icons::Icon::FileZip), one && !binned && !self.transferring && self.selected.iter().next().is_some_and(|path| path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")))),
+            command("Edit in Notepad", Message::RunVerb("notepad"), Some(icons::Icon::PencilSimple), one && !binned),
             command("Share", Message::Share, Some(icons::Icon::ShareNetwork),editable),
             command("Add tags", Message::Ask(Prompt::Tags), Some(icons::Icon::Tag),editable),
             command("Clear tags", Message::Tag(false), Some(icons::Icon::Tag),editable),
-            command(OPEN_WITH, Message::CloseMenu, None, one && self.selected.iter().all(|path| path.is_file())),
+            command(OPEN_WITH, Message::CloseMenu, None, one && !binned && self.selected.iter().all(|path| path.is_file())),
             command("Properties", Message::RunVerb("properties"), Some(icons::Icon::Info), one),
             command(ORGANIZE, Message::CloseMenu, Some(icons::Icon::DotsThree), some),
             command("Show more options", Message::NativeMenu, Some(icons::Icon::DotsThree), self.view == Place::Folder || editable),
@@ -274,7 +280,7 @@ impl Explorer {
                 },
                 Message::TogglePin,
                 None,
-                true,
+                !binned,
             ),
             command(
                 if !self.selected.is_empty() && self.selected.iter().all(|path| self.favorites.contains(path)) {
@@ -284,17 +290,20 @@ impl Explorer {
                 },
                 Message::ToggleFavorite,
                 Some(icons::Icon::Star),
-                some,
+                editable,
             ),
-            command("Open in new tab", Message::OpenInTab(self.pin_target()), Some(icons::Icon::FolderOpen), one),
-            command("Open in editor", Message::OpenEditor, Some(icons::Icon::PencilSimple), true),
+            command("Open in new tab", Message::OpenInTab(self.pin_target()), Some(icons::Icon::FolderOpen), one && !binned),
+            command("Open in editor", Message::OpenEditor, Some(icons::Icon::PencilSimple), !binned),
             command("Settings file", Message::OpenSettings, None, true),
             command("Storage settings", Message::OpenStorageSense, None, true),
             command("Copy SHA-256", Message::Hash, None, one && self.selected.iter().all(|path| path.is_file())),
             command("Folder size", Message::FolderSize, None, self.view == Place::Folder),
-            command("Restore", Message::RestoreSelected, None, some && self.view == Place::RecycleBin),
+            command("Restore", Message::RestoreSelected, Some(icons::Icon::ArrowCounterClockwise), some && in_bin && idle),
+            command("Restore all", Message::RestoreAll, Some(icons::Icon::ArrowCounterClockwise), in_bin && idle && !self.entries.is_empty()),
             command("Open Recycle Bin", Message::OpenRecycleBin, Some(icons::Icon::Trash), true),
-            command("Empty Recycle Bin", Message::EmptyRecycleBin, Some(icons::Icon::Trash), true),
+            command("Empty Recycle Bin", Message::EmptyRecycleBin, Some(icons::Icon::Trash), idle && !(in_bin && self.entries.is_empty())),
+            command(VIEW, Message::CloseMenu, Some(icons::Icon::SidebarSimple), true),
+            command(ALL_COMMANDS, Message::CloseMenu, Some(icons::Icon::DotsThree), true),
             command(self.sort_label(SortKey::Name, "Sort by name"), Message::Sort(SortKey::Name), None, true),
             command(self.sort_label(SortKey::Size, "Sort by size"), Message::Sort(SortKey::Size), None, true),
             command(self.sort_label(SortKey::Modified, "Sort by date"), Message::Sort(SortKey::Modified), None, true),
@@ -309,7 +318,7 @@ impl Explorer {
             command("Invert selection", Message::InvertSelection, None, true),
             command(if self.hide_extensions { "Extensions: hidden" } else { "Extensions: shown" }, Message::ToggleExtensions, None, true),
             command(if self.show_hidden { "Hidden: shown" } else { "Hidden: off" }, Message::ToggleHidden, None, true),
-            command(if self.recursive { "Subfolders: on" } else { "Subfolders: off" }, Message::ToggleRecursive, None, true),
+            command(if self.recursive { "Subfolders: on" } else { "Subfolders: off" }, Message::ToggleRecursive, None, listing),
             command("New window", Message::NewWindow, None, true),
             command(
                 match self.language {
@@ -323,7 +332,7 @@ impl Explorer {
             ),
         ];
         all.extend(apps);
-        all.push(command("Choose another app…", Message::RunVerb("openas"), None, one && self.selected.iter().all(|path| path.is_file())));
+        all.push(command("Choose another app…", Message::RunVerb("openas"), None, one && !self.selected.iter().any(|path| self.bin_origins.contains_key(path)) && self.selected.iter().all(|path| path.is_file())));
         all
     }
 }
@@ -540,6 +549,12 @@ enum Message {
     Clip(bool),
     Refresh,
     Focus(bool),
+    PromptFocused,
+    RestoreAll,
+    ConfirmPurge,
+    CancelPurge,
+    FocusPurge,
+    Purged(Vec<String>),
     Resize(WindowSize),
     MarqueeStart(f64, f64),
     MarqueeMove(bool),
@@ -586,7 +601,7 @@ enum Message {
     RowHover(Option<PathBuf>),
     RowDrag(PathBuf),
     PinDrag(PathBuf),
-    DragStarted(PathBuf, String, Option<[[u8; 3]; 3]>, bool),
+    DragStarted(PathBuf, bool),
     DragEnded((i32, i32), bool),
     DroppedOnSidebar(DroppedData),
     NativeMenu,
@@ -685,7 +700,9 @@ struct Explorer {
     pinned: Vec<PathBuf>,
     favorites: Vec<PathBuf>,
     bin_origins: std::collections::HashMap<PathBuf, PathBuf>,
-    purge_armed: HashSet<PathBuf>,
+    // Recycle Bin items waiting for the delete confirmation; empty while no dialog is open.
+    asking: Option<Erase>,
+    cancel_ref: ElementRef<Button>,
     thumbs: std::sync::Arc<std::collections::HashMap<PathBuf, PathBuf>>,
     open_with: Vec<(String, PathBuf, Option<PathBuf>)>,
     view: Place,
@@ -796,7 +813,8 @@ impl Component for Explorer {
             pinned: saved.pinned.clone(),
             favorites: saved.favorites.clone(),
             bin_origins: std::collections::HashMap::new(),
-            purge_armed: HashSet::new(),
+            asking: None,
+            cancel_ref: ElementRef::new(),
             thumbs: std::sync::Arc::default(),
             open_with: Vec::new(),
             view: Place::Folder,
@@ -829,6 +847,13 @@ impl Component for Explorer {
                 self.filter = filter;
                 self.refresh_status();
             }
+            // `$R…` files are never opened, copied or renamed in place
+            Message::Clip(_) | Message::CopyPath(_) | Message::RenameSelected | Message::TransferSelected(_) if self.selected.iter().any(|path| self.bin_origins.contains_key(path)) => {
+                self.status = tr("Restore the items first").to_owned();
+            }
+            Message::OpenFolder(path) | Message::OpenFile(path) | Message::OpenInTab(path) if self.bin_origins.contains_key(&path) => {
+                self.status = tr("Restore the items first").to_owned();
+            }
             Message::Clip(cut) => {
                 if !self.selected.is_empty() {
                     self.clipboard = self.selected.iter().cloned().collect();
@@ -850,7 +875,8 @@ impl Component for Explorer {
             Message::Undo => self.step_history(false, context),
             Message::Redo => self.step_history(true, context),
             Message::Dropped(DroppedData::StorageItems(items)) => {
-                if !(self.deleting || self.transferring) {
+                // in the Recycle Bin `path` is still the folder left behind
+                if !(self.deleting || self.transferring || self.view == Place::RecycleBin) {
                     // dragging items out of this folder and releasing over the window must not duplicate them
                     let paths: Vec<PathBuf> = items.into_iter().map(|item| PathBuf::from(item.path)).filter(|path| path.parent() != Some(self.path.as_path())).collect();
                     if !paths.is_empty() {
@@ -942,6 +968,7 @@ impl Component for Explorer {
                 }
             }
             Message::OpenView(view) => {
+                self.asking = None;
                 self.load_generation += 1;
                 self.view = view;
                 self.recursive = false;
@@ -1176,7 +1203,7 @@ impl Component for Explorer {
             }
             Message::NewWindow => {
                 let folder = match self.selected.iter().collect::<Vec<_>>()[..] {
-                    [path] if path.is_dir() => path.clone(),
+                    [path] if path.is_dir() && !self.bin_origins.contains_key(path) => path.clone(),
                     _ => self.path.clone(),
                 };
                 let opened = std::env::current_exe()
@@ -1188,6 +1215,9 @@ impl Component for Explorer {
                 };
             }
             Message::ToggleRecursive => {
+                if !matches!(self.view, Place::Folder | Place::Search) {
+                    return;
+                }
                 self.recursive = !self.recursive;
                 self.selected.clear();
                 self.entries.clear();
@@ -1375,11 +1405,8 @@ impl Component for Explorer {
             }
             Message::OpenRecycleBin => self.update(Message::OpenView(Place::RecycleBin), context),
             Message::EmptyRecycleBin => {
-                if let Err(error) = shell::empty_recycle_bin() {
-                    self.status = format!("{}: {error}", tr("Could not run"));
-                    self.has_error = true;
-                } else if self.view == Place::RecycleBin {
-                    self.update(Message::OpenView(Place::RecycleBin), context);
+                if self.asking.is_none() {
+                    self.ask_before_erasing(Erase::Everything, context);
                 }
             }
             Message::Thumbs(generation, ready, rest) => {
@@ -1433,15 +1460,57 @@ impl Component for Explorer {
                 self.status = format!("{}: {} · {files} {}", file_label(&path).unwrap_or_else(|| path.display().to_string()), directory::format_bytes(bytes), tr("files"));
             }
             Message::RestoreSelected => {
-                let moves: Vec<_> = self.selected.iter().filter_map(|data| Some((data.clone(), self.bin_origins.get(data)?.clone()))).collect();
-                let failures: Vec<String> = moves.iter().filter_map(|(data, original)| directory::restore(data, original).err()).collect();
-                self.update(Message::OpenView(Place::RecycleBin), context);
+                let items = self.selected.iter().cloned().collect();
+                self.restore_items(items, None, context);
+            }
+            Message::RestoreAll => {
+                let items = self.entries.iter().map(|entry| entry.path.clone()).collect();
+                self.restore_items(items, None, context);
+            }
+            Message::ConfirmPurge => {
+                let paths: Vec<PathBuf> = match self.asking.take() {
+                    Some(Erase::Items(items)) => items.into_iter().filter(|path| self.bin_origins.contains_key(path)).collect(),
+                    Some(Erase::Everything) if !(self.deleting || self.transferring) => {
+                        if let Err(error) = shell::empty_recycle_bin() {
+                            self.status = format!("{}: {error}", tr("Could not run"));
+                            self.has_error = true;
+                        } else if self.view == Place::RecycleBin {
+                            self.update(Message::OpenView(Place::RecycleBin), context);
+                        }
+                        return;
+                    }
+                    Some(Erase::Everything) | None => return,
+                };
+                if paths.is_empty() || self.deleting || self.transferring {
+                    return;
+                }
+                self.deleting = true;
+                self.status = tr("Deleting permanently…").to_owned();
+                self.has_error = false;
+                let _task = context.spawn_background(move |_| Message::Purged(paths.iter().filter_map(|data| directory::purge(data).err()).collect()));
+            }
+            Message::CancelPurge => self.asking = None,
+            Message::FocusPurge => {
+                // a dialog already closed leaves the reference unbound
+                let _ = self.cancel_ref.request_focus();
+            }
+            Message::Purged(failures) => {
+                self.deleting = false;
+                if self.view == Place::RecycleBin {
+                    self.update(Message::OpenView(Place::RecycleBin), context);
+                } else {
+                    self.refresh_status();
+                }
                 self.has_error = !failures.is_empty();
-                self.status = if failures.is_empty() { tr("Restored").to_owned() } else { failures.join(" · ") };
+                if self.has_error {
+                    self.status = failures.join(" · ");
+                }
             }
             Message::Crumb(label) => {
                 let index = label.chars().rev().take_while(|c| *c == ZERO_WIDTH).count();
-                if let Some((_, path)) = self.crumbs().into_iter().nth(index) {
+                if let Some((_, path)) = self.crumbs().into_iter().nth(index)
+                    && matches!(self.view, Place::Folder | Place::Search)
+                {
                     self.navigate(path, context);
                 }
             }
@@ -1533,7 +1602,8 @@ impl Component for Explorer {
                     let scale = shell::dip_scale();
                     marquee.current = (marquee.origin.0 + f64::from(now.0 - marquee.screen.0) / scale, marquee.origin.1 + f64::from(now.1 - marquee.screen.1) / scale);
                     let (left, top, right, bottom) = (marquee.screen.0.min(now.0), marquee.screen.1.min(now.1), marquee.screen.0.max(now.0), marquee.screen.1.max(now.1));
-                    let hit: HashSet<&str> = marquee.rows.iter().filter(|(_, rect)| rect.0 < right && rect.2 > left && rect.1 < bottom && rect.3 > top).map(|(name, _)| name.as_str()).collect();
+                    // shortcut: rows are told apart by name, so namesakes are left to Ctrl+click until rows carry their path
+                    let hit: HashSet<&str> = marquee.rows.iter().filter(|(_, rect)| rect.0 < right && rect.2 > left && rect.1 < bottom && rect.3 > top).map(|(name, _)| name.as_str()).filter(|name| self.entries.iter().filter(|entry| entry.name == *name).count() == 1).collect();
                     let mut selected = marquee.base.clone();
                     selected.extend(self.entries.iter().filter(|entry| hit.contains(entry.name.as_str())).map(|entry| entry.path.clone()));
                     if selected != self.selected {
@@ -1603,9 +1673,10 @@ impl Component for Explorer {
                     }
                     return;
                 }
-                if label == tr_dynamic(ORGANIZE) {
+                let submenu = [(ORGANIZE, MenuKind::Organize), (VIEW, MenuKind::View), (ALL_COMMANDS, MenuKind::All)].into_iter().find(|(name, _)| label == tr_dynamic(name));
+                if let Some((_, kind)) = submenu {
                     if let Some((x, y, _)) = self.menu {
-                        self.menu = Some((x, y, MenuKind::Organize));
+                        self.menu = Some((x, y, kind));
                         self.menu_focus = None;
                     }
                     return;
@@ -1687,7 +1758,17 @@ impl Component for Explorer {
                 self.focus_attempts = 0;
                 self.retry_focus_soon(context);
             }
-            Message::Focus(true) | Message::RefreshDrives => self.drives = directory::drives(),
+            Message::PromptFocused if self.prompt == Some(Prompt::Rename) => {
+                // with several items the typed name is a stem shared by all, so nothing is kept
+                let folder = self.entries.iter().any(|entry| entry.is_directory && self.selected.contains(&entry.path));
+                let kept = if self.selected.len() == 1 { extension_length(&self.new_folder_name, folder) } else { 0 };
+                let _task = context.spawn_background(move |_| {
+                    // a field without a text pattern only loses the preselection
+                    let _ = keys::select_all_but(kept);
+                    Message::Focus(true)
+                });
+            }
+            Message::PromptFocused | Message::Focus(true) | Message::RefreshDrives => self.drives = directory::drives(),
             Message::Focus(false) => {
                 if self.focus_attempts < 10 {
                     let _task = context.spawn_background(|_| {
@@ -1868,11 +1949,7 @@ impl Component for Explorer {
                     return;
                 }
                 self.drag_polling = true;
-                let count = if self.selected.contains(&path) { self.selected.len() } else { 1 };
-                let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-                let label = if count > 1 { format!("{name}  +{}", count - 1) } else { name };
-                let colors = self.theme.as_ref().and_then(Theme::icon_colors);
-                let _task = context.spawn_background(move |_| Message::DragStarted(path, label, colors, shell::drag_started()));
+                let _task = context.spawn_background(move |_| Message::DragStarted(path, shell::drag_started()));
             }
             Message::PinDrag(path) => {
                 if self.drag_polling || self.deleting || self.transferring {
@@ -1880,11 +1957,9 @@ impl Component for Explorer {
                 }
                 self.drag_polling = true;
                 self.pin_drag = Some(path.clone());
-                let label = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-                let colors = self.theme.as_ref().and_then(Theme::icon_colors);
-                let _task = context.spawn_background(move |_| Message::DragStarted(path, label, colors, shell::drag_started()));
+                let _task = context.spawn_background(move |_| Message::DragStarted(path, shell::drag_started()));
             }
-            Message::DragStarted(origin, label, colors, started) => {
+            Message::DragStarted(origin, started) => {
                 if !started {
                     self.drag_polling = false;
                     self.pin_drag = None;
@@ -1893,26 +1968,33 @@ impl Component for Explorer {
                 if self.pin_drag.is_some() {
                     // the release that ends this drag must not count as a click on the pin
                     self.pin_armed = None;
+                    let label = origin.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                    let colors = self.theme.as_ref().and_then(Theme::icon_colors);
                     let _task = context.spawn_background(move |_| {
-                        let (point, copy) = shell::follow_drag(&label, colors);
+                        let (point, copy) = shell::follow_drag(Some((&label, colors)));
                         Message::DragEnded(point, copy)
                     });
                     return;
                 }
                 if !self.selected.contains(&origin) {
-                    self.selected = HashSet::from([origin]);
+                    self.selected = HashSet::from([origin.clone()]);
                     self.refresh_status();
                 }
                 self.dragged = self.selected.clone();
                 let paths: Vec<PathBuf> = self.selected.iter().cloned().collect();
-                if let Err(error) = shell::xaml_drag(&paths) {
+                // `$R…` files never leave the bin: no system drag, only a drop on one of our folders, which restores
+                let mut ghost = self.view == Place::RecycleBin;
+                if !ghost && let Err(error) = shell::xaml_drag(&paths) {
                     self.status = format!("{}: {error}", tr("Drag failed"));
                     self.has_error = true;
+                    ghost = true;
                 }
+                let label = ghost.then(|| self.shown_name(&origin));
+                let colors = self.theme.as_ref().and_then(Theme::icon_colors);
                 let _task = context.spawn_background(move |_| {
-                        let (point, copy) = shell::follow_drag(&label, colors);
-                        Message::DragEnded(point, copy)
-                    });
+                    let (point, copy) = shell::follow_drag(label.as_deref().map(|label| (label, colors)));
+                    Message::DragEnded(point, copy)
+                });
             }
             Message::DragEnded((x, y), copy) => {
                 self.drag_polling = false;
@@ -1930,6 +2012,17 @@ impl Component for Explorer {
                         let moved = self.pinned.remove(from);
                         self.pinned.insert(to, moved);
                         self.write_settings(self.pinned.clone(), self.favorites.clone());
+                    }
+                    return;
+                }
+                if self.view == Place::RecycleBin {
+                    if let Some((dip_x, _, name, _)) = scroll::locate(x, y)
+                        && dip_x >= 0.0 && dip_x < self.sidebar_width
+                        // nothing can be pinned from the bin, so the whole folder row restores into it
+                        && let SidebarDrop::Into(folder) = self.sidebar_drop(&name, 0.5)
+                    {
+                        let items = self.selected.iter().cloned().collect();
+                        self.restore_items(items, Some(folder), context);
                     }
                     return;
                 }
@@ -2139,7 +2232,9 @@ impl Component for Explorer {
         let thumbs = self.thumbs.clone();
         let per_row = layout.cell_width().map_or(1, |cell| ((width / cell) as usize).max(1));
         let group = self.group;
-        let columns = self.columns;
+        let in_bin = self.view == Place::RecycleBin;
+        let columns = if in_bin { Columns { size: BIN_LOCATION_WIDTH, ..self.columns } } else { self.columns };
+        let origins = if in_bin { self.bin_origins.clone() } else { Default::default() };
         let compact = self.layout == Layout::List || (self.layout == Layout::Details && self.list_width < COMPACT_BELOW);
         let lines = group::lines(&visible, group, per_row, now);
         let source = VirtualSource::new(
@@ -2164,6 +2259,7 @@ impl Component for Explorer {
                         hide_extensions,
                         compact,
                         layout == Layout::Details,
+                        origins.get(&entry.path).and_then(|original| original.parent()).map(|folder| file_label(folder).unwrap_or_else(|| folder.display().to_string())).as_deref(),
                         thumbs.get(&entry.path).map(PathBuf::as_path),
                     ),
                     Layout::Tiles | Layout::Grid => {
@@ -2222,8 +2318,12 @@ impl Component for Explorer {
                 .iter()
                 .enumerate()
                 .map(|(index, path)| {
-                    let name = path.file_name().map_or_else(|| path.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
                     let active = index == self.active_tab;
+                    let name = if active && !matches!(self.view, Place::Folder | Place::Search) {
+                        tr(self.view.title()).to_owned()
+                    } else {
+                        path.file_name().map_or_else(|| path.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned())
+                    };
                     let title = Button::new()
                         .style(ButtonStyle::Subtle)
                         .horizontal_alignment(HorizontalAlignment::Stretch)
@@ -2276,7 +2376,7 @@ impl Component for Explorer {
         let muted = self.theme.as_ref().map(Theme::muted);
         let mut info_items = Vec::new();
         if !self.details.is_empty() {
-            let name = self.selected.iter().next().and_then(|path| path.file_name()).map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            let name = self.selected.iter().next().map(|path| self.shown_name(path)).unwrap_or_default();
             info_items.push(KeyedView::new(4usize, title(&name, self.theme.as_ref().map(Theme::foreground))));
             info_items.push(KeyedView::new(0usize, wrapped_text(&self.details, muted, DETAILS_LINES)));
         }
@@ -2299,8 +2399,8 @@ impl Component for Explorer {
                 .columns([
                     GridLength::Pixel(CHECK_WIDTH),
                     GridLength::STAR,
-                    GridLength::Pixel(self.columns.size),
-                    GridLength::Pixel(self.columns.modified + ROW_TRAILING),
+                    GridLength::Pixel(columns.size),
+                    GridLength::Pixel(columns.modified + ROW_TRAILING),
                 ])
                 .column_spacing(COLUMN_GAP)
                 .children((
@@ -2313,9 +2413,13 @@ impl Component for Explorer {
                         .on_is_checked_changed(context.callback(Message::SelectAll))
                         .tooltip(tr("Select all").to_owned()),
                     self.sort_button(context, SortKey::Name, tr("Name"), 1, HorizontalAlignment::Left),
-                    self.sort_button(context, SortKey::Size, tr("Size"), 2, HorizontalAlignment::Right),
-                    self.sort_button(context, SortKey::Modified, tr("Modified"), 3, HorizontalAlignment::Right),
-                    self.resize_handle(context, Column::Size, 2),
+                    if in_bin {
+                        View::from(caption(tr("Original location"), self.theme.as_ref().map(Theme::muted)).grid_column(2).vertical_alignment(VerticalAlignment::Center))
+                    } else {
+                        self.sort_button(context, SortKey::Size, tr("Size"), 2, HorizontalAlignment::Right)
+                    },
+                    self.sort_button(context, SortKey::Modified, tr(if in_bin { "Deleted" } else { "Modified" }), 3, HorizontalAlignment::Right),
+                    if in_bin { View::from(StackPanel::new()) } else { self.resize_handle(context, Column::Size, 2) },
                     self.resize_handle(context, Column::Modified, 3),
                 ))
                 .into()
@@ -2494,7 +2598,7 @@ impl Component for Explorer {
                             .placeholder_text(tr("Filter by name"))
                             .element_ref(&self.filter_ref)
                             .on_text_changed(context.callback(Message::Filter)),
-                        self.subfolders_toggle(context),
+                        if matches!(self.view, Place::Folder | Place::Search) { self.subfolders_toggle(context) } else { View::from(StackPanel::new()) },
                     )),
                 )),
             command_bar,
@@ -2711,6 +2815,11 @@ impl Component for Explorer {
         if let Some((x, y, target)) = &self.menu {
             items.push(KeyedView::new(1usize, self.context_menu(context, *x, *y, *target)));
         }
+        if let Some(erase) = &self.asking {
+            // keyed per question, so a focused button is never carried from one to the other
+            let key = if matches!(erase, Erase::Everything) { 4usize } else { 3 };
+            items.push(KeyedView::new(key, self.erase_dialog(erase, context)));
+        }
         Grid::new().background_optional(background).keyed_children(items).into()
     }
 }
@@ -2735,7 +2844,7 @@ impl Explorer {
 
     fn menu_items(&self, kind: MenuKind) -> Vec<(String, bool)> {
         let commands = self.commands();
-        self.menu_entries(&commands, kind).into_iter().map(|command| (command.label.clone(), command.enabled)).collect()
+        self.menu_entries(&commands, kind).into_iter().map(|command| (command.label.clone(), command.enabled && command.message.is_some())).collect()
     }
 
     fn move_menu_focus(&mut self, down: bool) {
@@ -2816,7 +2925,10 @@ impl Explorer {
             let label = tr_dynamic(label);
             commands.iter().find(|command| command.label == label)
         };
+        let pick = |labels: &[&str]| -> Vec<&'a Command> { labels.iter().filter_map(|label| find(label)).collect() };
         match kind {
+            MenuKind::Item if self.view == Place::RecycleBin => pick(&["Restore", "Delete permanently"]),
+            MenuKind::Background if self.view == Place::RecycleBin => pick(&["Restore all", "Empty Recycle Bin"]),
             MenuKind::Item => ["Cut", "Copy", "Paste here", "Rename selected", "Delete to Recycle Bin", "Compress to zip", "Extract here", OPEN_WITH, ORGANIZE, "Properties", "Show more options"].iter().filter_map(|label| find(label)).collect(),
             MenuKind::Organize => ["Copy path", "Share", "Add tags", "Add to favorites", "Remove from favorites", "Pin to sidebar", "Unpin from sidebar", "Terminal here"].iter().filter_map(|label| find(label)).collect(),
             MenuKind::OpenWith => commands.iter().filter(|command| matches!(command.message, Some(Message::OpenWithApp(_))) || command.label == tr_dynamic("Choose another app…")).collect(),
@@ -2825,8 +2937,27 @@ impl Explorer {
             MenuKind::New => NEW_LABELS.iter().filter_map(|label| find(label)).collect(),
             MenuKind::Sort => self.sort_labels().iter().filter_map(|label| find(label)).collect(),
             MenuKind::More => {
-                let shown: Vec<String> = NEW_LABELS.iter().chain(&TOOL_LABELS).copied().chain(self.sort_labels()).chain([ORGANIZE, OPEN_WITH]).map(tr_dynamic).collect();
-                commands.iter().filter(|command| command.message.is_some() && !matches!(command.message, Some(Message::OpenWithApp(_))) && !shown.contains(&command.label)).collect()
+                let mut entries: Vec<&Command> = Vec::new();
+                let hidden: &[&str] = if self.window_width < NARROW_BAR_BELOW { &NARROW_HIDDEN } else { &[] };
+                for label in hidden.iter().chain(&MORE_LABELS) {
+                    if label.is_empty() {
+                        // a group with nothing available leaves no stray divider
+                        if entries.last().is_some_and(|last| last.message.is_some()) {
+                            entries.extend(commands.iter().find(|command| command.message.is_none()));
+                        }
+                    } else {
+                        entries.extend(find(label).filter(|command| command.enabled));
+                    }
+                }
+                entries
+            }
+            MenuKind::View => commands
+                .iter()
+                .filter(|command| matches!(command.message, Some(Message::TogglePane | Message::CycleLayout | Message::ToggleExtensions | Message::ToggleHidden | Message::ToggleRecursive)))
+                .collect(),
+            MenuKind::All => {
+                let shown: Vec<String> = [ORGANIZE, OPEN_WITH, VIEW, ALL_COMMANDS].into_iter().map(tr_dynamic).collect();
+                commands.iter().filter(|command| command.enabled && command.message.is_some() && !matches!(command.message, Some(Message::OpenWithApp(_))) && !shown.contains(&command.label)).collect()
             }
         }
     }
@@ -2838,13 +2969,22 @@ impl Explorer {
     fn context_menu(&self, context: &ViewContext<Self>, x: f64, y: f64, kind: MenuKind) -> View {
         let commands = self.commands();
         let entries = self.menu_entries(&commands, kind);
-        let height = entries.len() as f64 * MENU_ITEM_HEIGHT + 2.0 * MENU_PADDING;
+        let height = entries.iter().map(|command| if command.message.is_some() { MENU_ITEM_HEIGHT } else { MENU_SEPARATOR_HEIGHT }).sum::<f64>() + 2.0 * MENU_PADDING;
         let left = x.min(self.window_width - MENU_WIDTH - WINDOW_MARGIN).max(0.0);
         let height = height.min(self.window_height - 2.0 * WINDOW_MARGIN);
         let top = y.min(self.window_height - height - WINDOW_MARGIN).max(0.0);
         let items = entries.into_iter().enumerate().map(|(index, command)| {
+            // keyed by menu and command: a reused button keeps keyboard focus and would carry it onto another command
+            let key = format!("{}-{index}-{}", kind as usize, command.label);
+            if command.message.is_none() {
+                let rule = Border::new()
+                    .height(DIVIDER)
+                    .margin(Thickness::new(ROW_GAP, (MENU_SEPARATOR_HEIGHT - DIVIDER) / 2.0, ROW_GAP, (MENU_SEPARATOR_HEIGHT - DIVIDER) / 2.0))
+                    .background_optional(self.theme.as_ref().map(Theme::muted));
+                return KeyedView::new(key, rule);
+            }
             KeyedView::new(
-                index,
+                key,
                 Border::new()
                     .corner_radius(CornerRadius::uniform(CARD_RADIUS))
                     .background_optional(if self.menu_focus == Some(index) { self.theme.as_ref().and_then(Theme::selection) } else { None })
@@ -2898,6 +3038,13 @@ impl Explorer {
     }
 
     fn handle_key(&mut self, key: keys::Key, context: &ComponentContext<Self>) {
+        // the confirmation owns the keyboard; Enter reaches its focused button natively, so it is never answered here
+        if self.asking.is_some() {
+            if key == keys::Key::Cancel {
+                self.asking = None;
+            }
+            return;
+        }
         match key {
             keys::Key::Copy => self.update(Message::Clip(false), context),
             keys::Key::Cut => self.update(Message::Clip(true), context),
@@ -2991,10 +3138,12 @@ impl Explorer {
     fn request_address_focus(&mut self, context: &ComponentContext<Self>) {
         self.focus_attempts += 1;
         let sender = context.sender();
+        let prompt = self.focus_prompt;
         let report = move |result: Result<bool, _>| {
-            let _ = sender.send(Message::Focus(matches!(result, Ok(true))));
+            let focused = matches!(result, Ok(true));
+            let _ = sender.send(if focused && prompt { Message::PromptFocused } else { Message::Focus(focused) });
         };
-        let accepted = if self.focus_prompt { self.prompt_ref.request_focus_result(report) } else { self.address_ref.request_focus_result(report) };
+        let accepted = if prompt { self.prompt_ref.request_focus_result(report) } else { self.address_ref.request_focus_result(report) };
         if !accepted {
             self.focus_attempts = u8::MAX;
         }
@@ -3095,7 +3244,7 @@ impl Explorer {
     }
 
     fn paste(&mut self, context: &ComponentContext<Self>) {
-        if self.deleting || self.transferring {
+        if self.deleting || self.transferring || self.view == Place::RecycleBin {
             return;
         }
         let (paths, cut) = match clipboard::get_files() {
@@ -3218,14 +3367,43 @@ impl Explorer {
             )
         };
         let separator = || Border::new().width(DIVIDER).height(BAR_DIVIDER_HEIGHT).margin(Thickness::new(ROW_GAP, 0.0, ROW_GAP, 0.0)).background_optional(theme.map(Theme::muted)).into();
-        let more = anchored(MenuKind::More, &tr("More"), icon(icons::Icon::DotsThree, ICON_SIZE, theme).into(), Some(tr("More").to_owned()));
-        let mut left: Vec<View> = vec![dropdown(icons::Icon::Plus, tr("New"), MenuKind::New), separator()];
-        left.extend(TOOL_LABELS.iter().filter_map(|label| tool(label)));
-        left.push(separator());
-        left.push(dropdown(icons::Icon::SortAscending, tr("Sort"), MenuKind::Sort));
-        left.push(more);
+        let labelled = |label: &str, shown: &'static str, glyph: icons::Icon| -> Option<View> {
+            let command = find(label)?;
+            Some(
+                Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .automation_name(command.label.clone())
+                    .is_enabled(command.enabled)
+                    .on_click(context.message(Message::Command(command.label.clone())))
+                    .content(
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(ROW_GAP)
+                            .children((icon_state(glyph, ICON_SIZE, theme, command.enabled), text(tr(shown), theme.map(if command.enabled { Theme::foreground } else { Theme::muted })))),
+                    )
+                    .into(),
+            )
+        };
+        let narrow = self.window_width < NARROW_BAR_BELOW;
+        let in_bin = self.view == Place::RecycleBin;
+        let mut left: Vec<(&str, View)> = Vec::new();
+        let bin_tool = |label: &'static str, shown: &'static str, glyph: icons::Icon| labelled(label, shown, glyph).map(|view| (label, view));
+        if in_bin {
+            if self.selected.is_empty() {
+                left.extend(bin_tool("Restore all", "Restore all", icons::Icon::ArrowCounterClockwise));
+            } else {
+                left.extend(bin_tool("Restore", "Restore", icons::Icon::ArrowCounterClockwise));
+                left.extend(bin_tool("Delete permanently", "Delete", icons::Icon::X));
+            }
+            left.extend(bin_tool("Empty Recycle Bin", "Empty|bin", icons::Icon::Trash));
+        } else {
+            left.extend([("New", dropdown(icons::Icon::Plus, tr("New"), MenuKind::New)), ("New rule", separator())]);
+            left.extend(TOOL_LABELS.iter().filter(|label| !(narrow && NARROW_HIDDEN.contains(label))).filter_map(|label| Some((*label, tool(label)?))));
+        }
+        left.push(("Sort rule", separator()));
+        left.push(("Sort", dropdown(icons::Icon::SortAscending, tr("Sort"), MenuKind::Sort)));
+        let more = (!in_bin).then(|| ("More", anchored(MenuKind::More, &tr("More"), icon(icons::Icon::DotsThree, ICON_SIZE, theme).into(), Some(tr("More").to_owned()))));
         let details = Border::new()
-            .grid_column(1)
             .corner_radius(CornerRadius::uniform(CARD_RADIUS))
             .background_optional(if self.hide_pane { None } else { theme.and_then(Theme::selection) })
             .content(
@@ -3233,15 +3411,22 @@ impl Explorer {
                     .style(ButtonStyle::Subtle)
                     .automation_name(tr("Details"))
                     .on_click(context.message(Message::TogglePane))
-                    .content(
+                    .content(if narrow {
+                        icon(icons::Icon::SidebarSimple, ICON_SIZE, theme)
+                    } else {
                         StackPanel::new()
                             .orientation(Orientation::Horizontal)
                             .spacing(ROW_GAP)
-                            .children((icon(icons::Icon::SidebarSimple, ICON_SIZE, theme), text(tr("Details"), theme.map(Theme::foreground)))),
-                    )
+                            .children((icon(icons::Icon::SidebarSimple, ICON_SIZE, theme), text(tr("Details"), theme.map(Theme::foreground))))
+                            .into()
+                    })
                     .tooltip(tr("Preview pane")),
             );
-        let right = details;
+        // its own column, so a narrow window clips the tools and never the overflow menu
+        let right = StackPanel::new()
+            .grid_column(1)
+            .orientation(Orientation::Horizontal)
+            .keyed_children(more.into_iter().chain(Some(("Details", View::from(details)))).map(|(key, view)| KeyedView::new(key, view)).collect::<Vec<_>>());
         Grid::new()
             .columns([GridLength::STAR, GridLength::Auto])
             .children((
@@ -3249,7 +3434,7 @@ impl Explorer {
                     .grid_column(0)
                     .orientation(Orientation::Horizontal)
                     .vertical_alignment(VerticalAlignment::Center)
-                    .keyed_children(left.into_iter().enumerate().map(|(index, view)| KeyedView::new(index, view)).collect::<Vec<_>>()),
+                    .keyed_children(left.into_iter().map(|(key, view)| KeyedView::new(key, view)).collect::<Vec<_>>()),
                 right,
             ))
             .into()
@@ -3464,6 +3649,7 @@ impl Explorer {
     }
 
     fn load_path(&mut self, path: PathBuf, context: &ComponentContext<Self>) {
+        self.asking = None;
         self.path = path.clone();
         self.tabs[self.active_tab] = path.clone();
         self.notice = None;
@@ -3485,6 +3671,15 @@ impl Explorer {
     }
 
     fn queue_load(&mut self, path: PathBuf, context: &ComponentContext<Self>) {
+        // a late reload must not fill another view, least of all the bin, with a folder's real files
+        if !matches!(self.view, Place::Folder | Place::Search) {
+            let failure = self.has_error.then(|| self.status.clone());
+            self.update(Message::OpenView(self.view), context);
+            if let Some(failure) = failure {
+                (self.status, self.has_error) = (failure, true);
+            }
+            return;
+        }
         self.load_generation += 1;
         let generation = self.load_generation;
         let requested_path = path.clone();
@@ -3520,25 +3715,15 @@ impl Explorer {
         if self.deleting || self.transferring || self.selected.is_empty() {
             return;
         }
-        let paths: Vec<_> = self.selected.iter().cloned().collect();
         if self.view == Place::RecycleBin {
-            if !permanent {
-                return;
-            }
-            if self.purge_armed != self.selected {
-                self.purge_armed = self.selected.clone();
-                self.status = tr("Press Delete permanently again to erase these items for good").to_owned();
-                return;
-            }
-            self.purge_armed.clear();
-            let failures: Vec<String> = paths.iter().filter_map(|data| directory::purge(data).err()).collect();
-            self.update(Message::OpenView(Place::RecycleBin), context);
-            self.has_error = !failures.is_empty();
-            if !failures.is_empty() {
-                self.status = failures.join(" · ");
+            // nothing is recycled twice, so both delete keys ask and then erase
+            let items: HashSet<PathBuf> = self.selected.iter().filter(|path| self.bin_origins.contains_key(*path)).cloned().collect();
+            if !items.is_empty() {
+                self.ask_before_erasing(Erase::Items(items), context);
             }
             return;
         }
+        let paths: Vec<_> = self.selected.iter().cloned().collect();
         let parent = self.path.clone();
         self.deleting = true;
         self.status = tr(if permanent { "Deleting permanently…" } else { "Deleting to Recycle Bin…" }).to_owned();
@@ -3547,6 +3732,71 @@ impl Explorer {
             let result = shell::delete(&paths, permanent);
             Message::DeleteComplete(parent, result)
         });
+    }
+
+    fn ask_before_erasing(&mut self, erase: Erase, context: &ComponentContext<Self>) {
+        self.asking = Some(erase);
+        let _task = context.spawn_background(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(DIALOG_FOCUS_DELAY_MS));
+            Message::FocusPurge
+        });
+    }
+
+    fn shown_name(&self, path: &Path) -> String {
+        self.entries.iter().find(|entry| entry.path == path).map_or_else(|| file_label(path).unwrap_or_default(), |entry| entry.name.clone())
+    }
+
+    // Puts Recycle Bin items back where they were, or into `folder` under their original names.
+    fn restore_items(&mut self, items: Vec<PathBuf>, folder: Option<PathBuf>, context: &ComponentContext<Self>) {
+        if self.deleting || self.transferring {
+            return;
+        }
+        // shortcut: a rename cannot cross drives, so restoring into a folder of another drive reports the system error.
+        let failures: Vec<String> = items
+            .iter()
+            .filter_map(|data| {
+                let original = self.bin_origins.get(data)?;
+                let target = folder.as_ref().zip(original.file_name()).map_or_else(|| original.clone(), |(folder, name)| folder.join(name));
+                directory::restore(data, &target).err()
+            })
+            .collect();
+        self.update(Message::OpenView(Place::RecycleBin), context);
+        self.has_error = !failures.is_empty();
+        self.status = if failures.is_empty() { tr("Restored").to_owned() } else { failures.join(" · ") };
+    }
+
+    fn erase_dialog(&self, erase: &Erase, context: &ViewContext<Self>) -> View {
+        let theme = self.theme.as_ref();
+        let (heading, target, confirm, confirm_name) = match erase {
+            Erase::Items(items) => {
+                let target = match items.iter().next() {
+                    Some(path) if items.len() == 1 => self.shown_name(path),
+                    _ => format!("{} {}", items.len(), tr("items")),
+                };
+                ("Delete permanently?", target, "Delete permanently", "Confirm permanent delete")
+            }
+            Erase::Everything => ("Empty the Recycle Bin?", tr("Every item on all drives will be erased").to_owned(), "Empty|bin", "Confirm emptying"),
+        };
+        let backdrop = Border::new().opacity(DIALOG_DIM).background_optional(theme.map(Theme::background)).on_pointer_pressed(context.callback(|_: PointerEventInfo| Message::CancelPurge));
+        let buttons = StackPanel::new().orientation(Orientation::Horizontal).spacing(ROW_GAP).horizontal_alignment(HorizontalAlignment::Right).children((
+            Button::new().element_ref(&self.cancel_ref).automation_name(tr("Cancel")).on_click(context.message(Message::CancelPurge)).content(text(tr("Cancel"), theme.map(Theme::foreground))),
+            Button::new().style(ButtonStyle::Accent).automation_name(tr(confirm_name)).on_click(context.message(Message::ConfirmPurge)).content(text(tr(confirm), None)),
+        ));
+        let card = Border::new()
+            .width(DIALOG_WIDTH)
+            .horizontal_alignment(HorizontalAlignment::Center)
+            .vertical_alignment(VerticalAlignment::Center)
+            .padding(Thickness::new(DIALOG_PADDING, DIALOG_PADDING, DIALOG_PADDING, DIALOG_PADDING))
+            .corner_radius(CornerRadius::uniform(MENU_RADIUS))
+            .border_thickness(Thickness::new(DIVIDER, DIVIDER, DIVIDER, DIVIDER))
+            .border_brush_optional(theme.map(Theme::muted))
+            .background_optional(theme.map(Theme::surface))
+            .content(StackPanel::new().spacing(DIALOG_GAP).children((
+                title(tr(heading), theme.map(Theme::foreground)),
+                wrapped_text(&format!("{target}\n{}", tr("This cannot be undone.")), theme.map(Theme::foreground), DIALOG_LINES),
+                buttons,
+            )));
+        Grid::new().children((backdrop, card)).into()
     }
 
     fn delete_complete(
@@ -3900,6 +4150,12 @@ const RECENT_LIMIT: usize = 200;
 const THUMB_LIMIT: usize = 400;
 const THUMB_BATCH: usize = 6;
 
+// What the open confirmation would erase for good.
+enum Erase {
+    Items(HashSet<PathBuf>),
+    Everything,
+}
+
 enum SidebarDrop {
     Into(PathBuf),
     Pin(usize),
@@ -3925,6 +4181,7 @@ fn row(
     hide_extensions: bool,
     compact: bool,
     show_size: bool,
+    location: Option<&str>,
     thumb: Option<&Path>,
 ) -> View {
     let glyph: View = match thumb.and_then(|file| Image::new().source_file(file).ok()) {
@@ -3942,14 +4199,17 @@ fn row(
     let check = select_box(entry, is_selected, hovered, sender, busy).grid_column(0);
     let button = open_button(entry, sender, 1, HorizontalAlignment::Left, name);
     let grid = Grid::new().column_spacing(COLUMN_GAP);
+    // the Recycle Bin shows where each item came from in place of its size
+    let detail = location.map_or_else(|| directory::format_size(entry), str::to_owned);
     let content: View = if compact {
-        if show_size {
+        if show_size || location.is_some() {
             grid.columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
                 .children((
                     check,
                     button,
-                    caption(&directory::format_size(entry), theme.map(Theme::muted))
+                    caption(&detail, theme.map(Theme::muted))
                         .grid_column(2)
+                        .max_width(BIN_LOCATION_WIDTH)
                         .vertical_alignment(VerticalAlignment::Center)
                         .margin(Thickness::new(0.0, 0.0, ROW_TRAILING, 0.0)),
                 ))
@@ -3967,9 +4227,9 @@ fn row(
         .children((
             check,
             button,
-            caption(&directory::format_size(entry), theme.map(Theme::muted))
+            caption(&detail, theme.map(Theme::muted))
                 .grid_column(2)
-                .horizontal_alignment(HorizontalAlignment::Right)
+                .horizontal_alignment(if location.is_some() { HorizontalAlignment::Left } else { HorizontalAlignment::Right })
                 .vertical_alignment(VerticalAlignment::Center),
             caption(&directory::format_modified(entry), theme.map(Theme::muted))
                 .grid_column(3)
@@ -4094,6 +4354,12 @@ struct Marquee {
 
 const ORGANIZE: &str = "Organize ▸";
 const OPEN_WITH: &str = "Open with ▸";
+const VIEW: &str = "View ▸";
+const ALL_COMMANDS: &str = "All commands…";
+// toolbar tools that move into the overflow menu in a narrow window
+const NARROW_HIDDEN: [&str; 2] = ["Copy path", "Share"];
+// empty labels are dividers
+const MORE_LABELS: [&str; 12] = ["Copy to…", "Move to…", "Compress to zip", "Extract here", "Paste as shortcut", "", "Terminal here", "Pin to sidebar", "Unpin from sidebar", "", VIEW, ALL_COMMANDS];
 const NEW_LABELS: [&str; 4] = ["Create folder", "Create file", "Create shortcut", "Git clone"];
 const TOOL_LABELS: [&str; 7] = ["Cut", "Copy", "Copy path", "Paste here", "Rename selected", "Share", "Delete to Recycle Bin"];
 
@@ -4107,6 +4373,8 @@ enum MenuKind {
     More,
     Organize,
     OpenWith,
+    View,
+    All,
 }
 
 // Duotone icon: an accent-tinted layer under a foreground outline, drawn from a themed SVG.
@@ -4290,6 +4558,25 @@ mod launch_tests {
         assert_eq!(parse(&[r"/root,C:\"]).as_deref(), Some(r"C:\"));
         assert_eq!(parse(&["/e"]), None);
         assert_eq!(parse(&[]), None);
+    }
+}
+
+// Characters of `.ext` at the end of a file name; folders and dot files have none.
+fn extension_length(name: &str, folder: bool) -> i32 {
+    let extension = std::path::Path::new(name).extension().filter(|_| !folder);
+    extension.map_or(0, |extension| extension.to_string_lossy().chars().count() as i32 + 1)
+}
+
+#[cfg(test)]
+mod rename_tests {
+    use super::extension_length;
+
+    #[test]
+    fn renaming_preselects_the_name_without_its_extension() {
+        assert_eq!(extension_length("nota.txt", false), 4);
+        assert_eq!(extension_length("a.tar.gz", false), 3);
+        assert_eq!(extension_length(".gitignore", false), 0);
+        assert_eq!(extension_length("v1.2", true), 0);
     }
 }
 

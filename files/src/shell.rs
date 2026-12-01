@@ -467,8 +467,9 @@ pub fn empty_recycle_bin() -> Result<(), String> {
     unsafe extern "system" {
         fn SHEmptyRecycleBinW(window: *mut std::ffi::c_void, root: *const u16, flags: u32) -> i32;
     }
-    // Windows shows its own confirmation unless flags ask otherwise.
-    let result = unsafe { SHEmptyRecycleBinW(std::ptr::null_mut(), std::ptr::null(), 0) };
+    // the caller asks first: Windows' own question can be switched off, so it is never relied on
+    const SHERB_NOCONFIRMATION: u32 = 1;
+    let result = unsafe { SHEmptyRecycleBinW(std::ptr::null_mut(), std::ptr::null(), SHERB_NOCONFIRMATION) };
     // S_OK, or the "already empty" result Windows returns for an empty bin.
     if result == 0 || result == 0x8000_0001u32 as i32 { Ok(()) } else { Err(format!("0x{:08X}", result as u32)) }
 }
@@ -1005,9 +1006,10 @@ pub fn drag_started() -> bool {
     }
 }
 
-// Shows the hand cursor and a label that follows the pointer until the left button is released; returns where it was released and whether Ctrl was down just before.
+// Waits until the left button is released and returns where, and whether Ctrl was down just before. A drag that Windows
+// does not draw itself passes a label, which then follows the pointer under a hand cursor.
 #[cfg(windows)]
-pub fn follow_drag(label: &str, colors: Option<[[u8; 3]; 3]>) -> ((i32, i32), bool) {
+pub fn follow_drag(label: Option<(&str, Option<[[u8; 3]; 3]>)>) -> ((i32, i32), bool) {
     use windows::Win32::{
         Foundation::POINT,
         UI::{
@@ -1018,13 +1020,17 @@ pub fn follow_drag(label: &str, colors: Option<[[u8; 3]; 3]>) -> ((i32, i32), bo
             },
         },
     };
-    let [_, accent, background] = colors.unwrap_or(DEFAULT_ICON_COLORS);
-    let ghost = Ghost::new(label, background, accent);
+    let ghost = label.and_then(|(label, colors)| {
+        let [_, accent, background] = colors.unwrap_or(DEFAULT_ICON_COLORS);
+        Ghost::new(label, background, accent)
+    });
     let mut point = POINT::default();
     let mut ctrl = false;
     unsafe {
         // the system arrow becomes the hand while dragging; the user's cursor scheme is reloaded on release
-        if let Ok(hand) = LoadCursorW(None, IDC_HAND).and_then(|cursor| CopyIcon(HICON(cursor.0))) {
+        if label.is_some()
+            && let Ok(hand) = LoadCursorW(None, IDC_HAND).and_then(|cursor| CopyIcon(HICON(cursor.0)))
+        {
             let _ = SetSystemCursor(HCURSOR(hand.0), OCR_NORMAL);
         }
         while GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 {
@@ -1040,7 +1046,9 @@ pub fn follow_drag(label: &str, colors: Option<[[u8; 3]; 3]>) -> ((i32, i32), bo
             }
             std::thread::sleep(crate::style::DRAG_POLL);
         }
-        let _ = SystemParametersInfoW(SPI_SETCURSORS, 0, None, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+        if label.is_some() {
+            let _ = SystemParametersInfoW(SPI_SETCURSORS, 0, None, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+        }
         let _ = GetCursorPos(&mut point);
     }
     ((point.x, point.y), ctrl)
@@ -1052,7 +1060,7 @@ pub fn drag_started() -> bool {
 }
 
 #[cfg(not(windows))]
-pub fn follow_drag(_label: &str, _colors: Option<[[u8; 3]; 3]>) -> ((i32, i32), bool) {
+pub fn follow_drag(_label: Option<(&str, Option<[[u8; 3]; 3]>)>) -> ((i32, i32), bool) {
     ((0, 0), false)
 }
 
@@ -1068,6 +1076,10 @@ pub fn xaml_drag(paths: &[PathBuf]) -> Result<(), String> {
     };
     use windows_collections::IIterable;
 
+    thread_local! {
+        static HANDLER: std::cell::RefCell<Option<(UIElement, i64)>> = const { std::cell::RefCell::new(None) };
+    }
+
     let failed = |error: windows::core::Error| error.message();
     let (element, arguments) = windows_reactor::take_last_pointer().ok_or("no pointer press to drag from")?;
     let (element, arguments) = unsafe { (IUnknown::from_raw(element), IUnknown::from_raw(arguments)) };
@@ -1075,7 +1087,11 @@ pub fn xaml_drag(paths: &[PathBuf]) -> Result<(), String> {
     let arguments: PointerRoutedEventArgs = arguments.cast().map_err(failed)?;
     let point = arguments.GetCurrentPoint(&element).map_err(failed)?;
     let paths = paths.to_vec();
-    element
+    // one handler at a time: a leftover one would overwrite the next drag's files with its own
+    if let Some((previous, token)) = HANDLER.take() {
+        let _ = previous.RemoveDragStarting(token);
+    }
+    let token = element
         .DragStarting(&TypedEventHandler::new(move |_, arguments: windows::core::Ref<DragStartingEventArgs>| {
             if let Some(arguments) = arguments.as_ref() {
                 arguments.SetAllowedOperations(DataPackageOperation::Copy | DataPackageOperation::Move | DataPackageOperation::Link)?;
@@ -1089,10 +1105,13 @@ pub fn xaml_drag(paths: &[PathBuf]) -> Result<(), String> {
                     }));
                 }
                 arguments.Data()?.SetStorageItems(&IIterable::<IStorageItem>::from(items), true)?;
+                // only the visual: the drag already carries its files
+                let _ = arguments.show_package_icon();
             }
             Ok(())
         }))
         .map_err(failed)?;
+    HANDLER.set(Some((element.clone(), token)));
     element.StartDragAsync(&point).map_err(failed)?;
     Ok(())
 }
