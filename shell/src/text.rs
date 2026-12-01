@@ -11,8 +11,10 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::*;
 
 pub const REGULAR: i32 = 400;
-// Bold queda más liviano que el de GDI sobre fondo oscuro: el énfasis usa ExtraBold
-pub const BOLD: i32 = 800;
+pub const BOLD: i32 = 700;
+// en tamaños chicos Bold queda más liviano que el de GDI sobre fondo oscuro: ahí el énfasis usa ExtraBold
+const SMALL_BOLD: i32 = 800;
+const SMALL_BOLD_BELOW_PX: i32 = 24;
 // por debajo de este tamaño los trazos se ajustan al píxel; por encima se respetan las formas de la fuente
 const SNAP_BELOW_PX: i32 = 14;
 // shortcut: al llenarse se vacía entera; pasar a LRU si un panel abierto no entra
@@ -95,7 +97,11 @@ impl Engine {
             self.faces.insert(family.into(), face);
         }
         let (family, own) = &self.faces[family];
-        let weight = own.filter(|_| weight != BOLD).unwrap_or(weight);
+        let weight = match weight {
+            BOLD if font_px < SMALL_BOLD_BELOW_PX => SMALL_BOLD,
+            BOLD => BOLD,
+            _ => own.unwrap_or(weight),
+        };
         let family: Vec<u16> = family.encode_utf16().chain(std::iter::once(0)).collect();
         let breaks = |c: u16| matches!(c, 10..=13 | 0x85 | 0x2028 | 0x2029);
         let text: Vec<u16> = text.encode_utf16().map(|c| if has(DT_SINGLELINE) && breaks(c) { 32 } else { c }).collect();
