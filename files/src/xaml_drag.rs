@@ -49,6 +49,29 @@ impl DragStartingEventArgs {
             .and_then(|| windows_core::Type::from_abi(result__))
         }
     }
+    // Without this the drag shows a picture of the whole source element; this one is the shell's icon for the dragged files.
+    pub fn show_package_icon(&self) -> windows_core::Result<()> {
+        // Microsoft.UI.Xaml.IDragUI: the four bitmap setters precede SetContentFromDataPackage
+        #[repr(C)]
+        struct DragUi {
+            base: windows_core::IInspectable_Vtbl,
+            bitmap_setters: [usize; 4],
+            set_content_from_data_package:
+                unsafe extern "system" fn(*mut core::ffi::c_void) -> windows_core::HRESULT,
+        }
+        let this = self;
+        unsafe {
+            let mut raw = core::ptr::null_mut();
+            (windows_core::Interface::vtable(this).DragUI)(
+                windows_core::Interface::as_raw(this),
+                &mut raw,
+            )
+            .ok()?;
+            let ui: windows_core::IUnknown = windows_core::Type::from_abi(raw)?;
+            let vtable = *(windows_core::Interface::as_raw(&ui) as *const *const DragUi);
+            ((*vtable).set_content_from_data_package)(windows_core::Interface::as_raw(&ui)).ok()
+        }
+    }
     pub fn AllowedOperations(
         &self,
     ) -> windows_core::Result<windows::ApplicationModel::DataTransfer::DataPackageOperation> {
@@ -199,7 +222,10 @@ pub struct IDragStartingEventArgs_Vtbl {
         *mut core::ffi::c_void,
         *mut *mut core::ffi::c_void,
     ) -> windows_core::HRESULT,
-    DragUI: usize,
+    pub DragUI: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
     pub AllowedOperations: unsafe extern "system" fn(
         *mut core::ffi::c_void,
         *mut windows::ApplicationModel::DataTransfer::DataPackageOperation,
