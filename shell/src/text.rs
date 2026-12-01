@@ -3,7 +3,7 @@ use crate::layout::R;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use windows::core::{w, Result, PCWSTR};
-use windows::Win32::Foundation::RECT;
+use windows::Win32::Foundation::{BOOL, D2DERR_RECREATE_TARGET, RECT};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
@@ -39,6 +39,7 @@ struct Engine {
     scratch: Option<Scratch>,
     drawn: HashMap<Key, Vec<u32>>,
     held: usize,
+    faces: HashMap<String, (String, Option<i32>)>,
 }
 
 impl Engine {
@@ -63,13 +64,41 @@ impl Engine {
         for tag in [DWRITE_FONT_FEATURE_TAG_STANDARD_LIGATURES, DWRITE_FONT_FEATURE_TAG_CONTEXTUAL_ALTERNATES] {
             plain.AddFontFeature(DWRITE_FONT_FEATURE { nameTag: tag, parameter: 0 })?;
         }
-        Ok(Engine { write, target, brush, snapped, smooth, plain, scratch: None, drawn: HashMap::new(), held: 0 })
+        Ok(Engine { write, target, brush, snapped, smooth, plain, scratch: None, drawn: HashMap::new(), held: 0, faces: HashMap::new() })
     }
 
-    unsafe fn layout(&self, text: &str, family: &str, font_px: i32, weight: i32, size: (i32, i32), format: DRAW_TEXT_FORMAT) -> Result<IDWriteTextLayout> {
+    // Los themes pueden nombrar una cara como en GDI ("Segoe UI Semibold"); DirectWrite pide familia y peso.
+    unsafe fn face(&self, name: &str) -> Result<(String, Option<i32>)> {
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut fonts = None;
+        self.write.GetSystemFontCollection(&mut fonts, false)?;
+        let (mut index, mut exists) = (0, BOOL::default());
+        if let Some(fonts) = fonts {
+            fonts.FindFamilyName(PCWSTR(wide.as_ptr()), &mut index, &mut exists)?;
+        }
+        let mut logfont = LOGFONTW::default();
+        if exists.as_bool() || wide.len() > logfont.lfFaceName.len() {
+            return Ok((name.into(), None));
+        }
+        logfont.lfFaceName[..wide.len()].copy_from_slice(&wide);
+        let Ok(font) = self.write.GetGdiInterop()?.CreateFontFromLOGFONT(&logfont) else { return Ok((name.into(), None)) };
+        let names = font.GetFontFamily()?.GetFamilyNames()?;
+        let mut family = vec![0u16; names.GetStringLength(0)? as usize + 1];
+        names.GetString(0, &mut family)?;
+        Ok((String::from_utf16_lossy(&family[..family.len() - 1]), Some(font.GetWeight().0)))
+    }
+
+    unsafe fn layout(&mut self, text: &str, family: &str, font_px: i32, weight: i32, size: (i32, i32), format: DRAW_TEXT_FORMAT) -> Result<IDWriteTextLayout> {
         let has = |flag: DRAW_TEXT_FORMAT| format.0 & flag.0 != 0;
+        if !self.faces.contains_key(family) {
+            let face = self.face(family)?;
+            self.faces.insert(family.into(), face);
+        }
+        let (family, own) = &self.faces[family];
+        let weight = own.filter(|_| weight != BOLD).unwrap_or(weight);
         let family: Vec<u16> = family.encode_utf16().chain(std::iter::once(0)).collect();
-        let text: Vec<u16> = text.encode_utf16().map(|c| if has(DT_SINGLELINE) && (c == 10 || c == 13) { 32 } else { c }).collect();
+        let breaks = |c: u16| matches!(c, 10..=13 | 0x85 | 0x2028 | 0x2029);
+        let text: Vec<u16> = text.encode_utf16().map(|c| if has(DT_SINGLELINE) && breaks(c) { 32 } else { c }).collect();
         let style = self.write.CreateTextFormat(PCWSTR(family.as_ptr()), None, DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, font_px as f32, w!("en-us"))?;
         style.SetWordWrapping(if has(DT_WORDBREAK) { DWRITE_WORD_WRAPPING_EMERGENCY_BREAK } else { DWRITE_WORD_WRAPPING_NO_WRAP })?;
         style.SetTextAlignment(if has(DT_CENTER) { DWRITE_TEXT_ALIGNMENT_CENTER } else if has(DT_RIGHT) { DWRITE_TEXT_ALIGNMENT_TRAILING } else { DWRITE_TEXT_ALIGNMENT_LEADING })?;
@@ -108,6 +137,7 @@ impl Engine {
         let options = D2D1_DRAW_TEXT_OPTIONS(D2D1_DRAW_TEXT_OPTIONS_CLIP.0 | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT.0);
         self.target.DrawTextLayout(D2D_POINT_2F::default(), &layout, &self.brush, options);
         self.target.EndDraw(None, None)?;
+        let _ = GdiFlush();
         Ok(pixels.chunks(wide_row).flat_map(|row| &row[..w as usize]).copied().collect())
     }
 
@@ -183,10 +213,26 @@ fn with_engine<T>(f: impl FnOnce(&mut Engine) -> Result<T>) -> Option<T> {
     ENGINE.with(|engine| {
         let mut engine = engine.borrow_mut();
         if engine.is_none() {
-            *engine = unsafe { Engine::new() }.ok();
+            *engine = unsafe { Engine::new() }.map_err(|error| report(&error)).ok();
         }
-        f(engine.as_mut()?).ok()
+        f(engine.as_mut()?)
+            .map_err(|error| {
+                report(&error);
+                if error.code() == D2DERR_RECREATE_TARGET {
+                    *engine = None;
+                }
+            })
+            .ok()
     })
+}
+
+fn report(error: &windows::core::Error) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if let Some(host) = crate::HOST.get() {
+            crate::boot_log(&host.root, &format!("text: {error}"));
+        }
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -247,6 +293,19 @@ mod tests {
         let fresh = std::thread::spawn(move || paint(0xFFE0_E0E0)).join().unwrap();
         paint(0xFF20_2020);
         assert_eq!(paint(0xFFE0_E0E0), fresh);
+    }
+
+    #[test]
+    fn a_gdi_face_name_keeps_its_weight() {
+        let width = |family, weight| unsafe { measure("Notification settings", family, 20, weight, 0, DT_SINGLELINE) };
+        assert_eq!(width("Segoe UI Semibold", REGULAR), width(FAMILY, 600));
+        assert_ne!(width(FAMILY, REGULAR), width(FAMILY, 600));
+    }
+
+    #[test]
+    fn single_line_text_ignores_unicode_line_breaks() {
+        let height = |text| unsafe { measure(text, FAMILY, 16, REGULAR, 0, DT_SINGLELINE).1 };
+        assert_eq!(height("uno\u{2028}dos\u{2029}tres\r\ncuatro"), height("uno"));
     }
 
     #[test]

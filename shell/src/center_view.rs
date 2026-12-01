@@ -299,7 +299,17 @@ pub fn build(ui: &mut Ui, data: &Data, before: &[Key], look: &Look, heights: &mu
         &entries,
         &sizes,
         selected,
-        |i, width| *heights.entry((data.toasts[i].key(), width)).or_insert_with(|| look.paragraph_height(&data.toasts[i].text, width)),
+        |i, width| {
+            let key = (data.toasts[i].key(), width);
+            heights.get(&key).copied().unwrap_or_else(|| {
+                let height = look.paragraph_height(&data.toasts[i].text, width);
+                // un cero es una medición fallida: no se guarda
+                if height > 0 {
+                    heights.insert(key, height);
+                }
+                height
+            })
+        },
         |i| {
             let toast = &data.toasts[i];
             model::Detail { image: toast.image.is_some(), open: toast.app.is_some().then(|| button_width(&data.open_label(toast))), dismiss: button_width(t(K::CenterDismiss)) }

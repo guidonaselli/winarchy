@@ -624,11 +624,8 @@ unsafe fn render_pill(pill: HWND) {
         if need_raw > need && width >= need {
             draw_text(pixels, canvas, font, &label, clip, fg, DT_VCENTER);
         } else {
-            let mut x = clip.x;
-            for (seg, dim) in segments(&label) {
-                let cell = R { x, w: clip.x + clip.w - x, ..clip };
+            for (seg, dim, cell) in segment_cells(&label, clip, width_of) {
                 text::draw(pixels, canvas, cell, &seg, font.family, font.px, font.weight, if dim { muted } else { fg }, DT_VCENTER | DT_SINGLELINE);
-                x += width_of(&seg);
             }
         }
     }
@@ -712,14 +709,6 @@ unsafe fn render_pill(pill: HWND) {
                 if mask[(y * width + x) as usize] >= 1.0 {
                     pixels[i] = layout::blend_toward(pixels[i], bg, fade);
                 }
-            }
-        }
-    }
-    // las formas y el fundido no escriben alfa: dentro de la isla todo queda opaco
-    for (row, cover) in pixels.chunks_mut(stride as usize).zip(mask.chunks(width as usize)) {
-        for (p, a) in row.iter_mut().zip(cover) {
-            if *a >= 1.0 {
-                *p |= 0xFF00_0000;
             }
         }
     }
@@ -836,6 +825,21 @@ fn segments(label: &str) -> Vec<(String, bool)> {
             let dim = t == "·" || (item_start && t.len() >= 3 && t.chars().all(|c| c.is_ascii_uppercase()));
             item_start = t.is_empty() || t == "·";
             (w.to_string(), dim)
+        })
+        .collect()
+}
+
+// Cada palabra se ubica por el ancho de lo que la precede: sumar anchos redondeados recorta la última.
+fn segment_cells(label: &str, clip: R, width_of: impl Fn(&str) -> i32) -> Vec<(String, bool, R)> {
+    let mut end = 0;
+    segments(label)
+        .into_iter()
+        .map(|(seg, dim)| {
+            let x = clip.x + width_of(&label[..end]);
+            end += seg.len();
+            // 2 px de holgura: el redondeo del prefijo y el del segmento pueden pasarse del ancho total
+            let w = (width_of(&seg) + 1).min(clip.x + clip.w + 2 - x);
+            (seg, dim, R { x, w, ..clip })
         })
         .collect()
 }
@@ -1813,6 +1817,18 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_island_word_gets_room_for_its_whole_width() {
+        let label = "VOL 50% · una etiqueta larga con varias palabras para sumar redondeos";
+        let width_of = |s: &str| unsafe { crate::text::measure(s, "Segoe UI", 16, crate::text::BOLD, 0, windows::Win32::Graphics::Gdi::DT_SINGLELINE).0 };
+        let clip = crate::layout::R { x: 7, y: 0, w: width_of(label), h: 30 };
+        let cells = super::segment_cells(label, clip, width_of);
+        assert_eq!(cells.iter().map(|c| c.0.as_str()).collect::<String>(), label);
+        for (seg, _, cell) in cells {
+            assert!(cell.w >= width_of(&seg), "{seg}: {}", cell.w);
+        }
+    }
+
     use std::path::PathBuf;
 
     #[test]
