@@ -4112,13 +4112,15 @@ fn select_box(entry: &Entry, is_selected: bool, shown: bool, sender: &LocalSende
         )
 }
 
-fn open_button(entry: &Entry, sender: &LocalSender<Message>, column: i32, align: HorizontalAlignment, content: impl Into<View>) -> View {
+fn open_button(entry: &Entry, sender: &LocalSender<Message>, column: i32, align: HorizontalAlignment, name: String, stretch: bool, content: impl Into<View>) -> View {
     let action = Message::RowClick(entry.path.clone());
-    Button::new()
+    let button = Button::new()
         .grid_column(column)
-        .horizontal_content_alignment(align)
+        .horizontal_content_alignment(align);
+    let button = if stretch { button.horizontal_alignment(HorizontalAlignment::Stretch) } else { button };
+    button
         .style(ButtonStyle::Subtle)
-        .automation_name(entry.name.clone())
+        .automation_name(name)
         .on_click(sender.message(action))
         .content(content)
 }
@@ -4197,7 +4199,7 @@ fn row(
             text(&display_name(entry, hide_extensions), theme.map(Theme::foreground)),
         ));
     let check = select_box(entry, is_selected, hovered, sender, busy).grid_column(0);
-    let button = open_button(entry, sender, 1, HorizontalAlignment::Left, name);
+    let button = open_button(entry, sender, 1, HorizontalAlignment::Left, entry.name.clone(), true, name);
     let grid = Grid::new().column_spacing(COLUMN_GAP);
     // the Recycle Bin shows where each item came from in place of its size
     let detail = location.map_or_else(|| directory::format_size(entry), str::to_owned);
@@ -4207,11 +4209,18 @@ fn row(
                 .children((
                     check,
                     button,
-                    caption(&detail, theme.map(Theme::muted))
-                        .grid_column(2)
-                        .max_width(BIN_LOCATION_WIDTH)
-                        .vertical_alignment(VerticalAlignment::Center)
-                        .margin(Thickness::new(0.0, 0.0, ROW_TRAILING, 0.0)),
+                    open_button(
+                        entry,
+                        sender,
+                        2,
+                        HorizontalAlignment::Left,
+                        format!("{}: {}", tr(if location.is_some() { "Original location" } else { "Size" }), entry.name),
+                        true,
+                        caption(&detail, theme.map(Theme::muted))
+                            .max_width(BIN_LOCATION_WIDTH)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .margin(Thickness::new(0.0, 0.0, ROW_TRAILING, 0.0)),
+                    ),
                 ))
                 .into()
         } else {
@@ -4227,15 +4236,26 @@ fn row(
         .children((
             check,
             button,
-            caption(&detail, theme.map(Theme::muted))
-                .grid_column(2)
-                .horizontal_alignment(if location.is_some() { HorizontalAlignment::Left } else { HorizontalAlignment::Right })
-                .vertical_alignment(VerticalAlignment::Center),
-            caption(&directory::format_modified(entry), theme.map(Theme::muted))
-                .grid_column(3)
-                .horizontal_alignment(HorizontalAlignment::Right)
-                .vertical_alignment(VerticalAlignment::Center)
-                .margin(Thickness::new(0.0, 0.0, ROW_TRAILING, 0.0)),
+            open_button(
+                entry,
+                sender,
+                2,
+                if location.is_some() { HorizontalAlignment::Left } else { HorizontalAlignment::Right },
+                format!("{}: {}", tr(if location.is_some() { "Original location" } else { "Size" }), entry.name),
+                true,
+                caption(&detail, theme.map(Theme::muted)).vertical_alignment(VerticalAlignment::Center),
+            ),
+            open_button(
+                entry,
+                sender,
+                3,
+                HorizontalAlignment::Right,
+                format!("{}: {}", tr(if location.is_some() { "Deleted" } else { "Modified" }), entry.name),
+                true,
+                caption(&directory::format_modified(entry), theme.map(Theme::muted))
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .margin(Thickness::new(0.0, 0.0, ROW_TRAILING, 0.0)),
+            ),
         ))
         .into()
     };
@@ -4293,13 +4313,13 @@ fn tile(
         .content(if layout == Layout::Grid {
             // one cell: the icon and name centered on the whole card, the checkbox floating over its corner
             Grid::new().children((
-                open_button(entry, sender, 0, HorizontalAlignment::Center, content),
+                open_button(entry, sender, 0, HorizontalAlignment::Center, entry.name.clone(), false, content),
                 select_box(entry, is_selected, hovered, sender, busy).horizontal_alignment(HorizontalAlignment::Left).vertical_alignment(VerticalAlignment::Top),
             ))
         } else {
             Grid::new().columns([GridLength::Auto, GridLength::STAR]).children((
                 select_box(entry, is_selected, hovered, sender, busy).grid_column(0),
-                open_button(entry, sender, 1, HorizontalAlignment::Left, content),
+                open_button(entry, sender, 1, HorizontalAlignment::Left, entry.name.clone(), false, content),
             ))
         })
         .into()
