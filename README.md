@@ -113,7 +113,7 @@ winarchy assistant on|off|status       # voice assistant
 winarchy shell status | activate --yes | deactivate   # Winarchy as the Windows shell (opt-in)
 winarchy taskbar hide|autohide|show
 winarchy heal-monitors
-winarchy update [--core | --self]
+winarchy update [--core | --self | --all]
 winarchy menu
 winarchy webapp install <name> <url> | remove <name> | list
 winarchy screenshot [region|window|full|last|scrolling|record|record-gif|stop|ocr|qr|color|ruler|pin]

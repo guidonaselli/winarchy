@@ -57,8 +57,66 @@ function Update-WinarchyWingetPackage {
     [pscustomobject]@{ Id = $Id; Status = $status; Output = $out.Trim() }
 }
 
+# Apps de usuario (nunca komorebi, shell, Explorer ni terminales) que winget no puede
+# actualizar mientras corren: se cierran, se reintenta y se relanzan.
+$script:WingetRetryApps = @{ 'ShareX.ShareX' = @{ Process = 'ShareX'; Arguments = '-silent' } }
+
+function Update-WinarchyWingetPackageRestarting {
+    <# Como Update-WinarchyWingetPackage, pero si falla con la app corriendo la cierra,
+       reintenta una vez y la relanza. #>
+    param([Parameter(Mandatory)][string]$Id)
+    $result = Update-WinarchyWingetPackage -Id $Id
+    $app = $script:WingetRetryApps[$Id]
+    if ($result.Status -ne 'failed' -or -not $app) { return $result }
+    $procs = @(Get-Process -Name $app.Process -ErrorAction SilentlyContinue)
+    if ($procs.Count -eq 0) { return $result }
+    $exe = $procs.Path | Where-Object { $_ } | Select-Object -First 1
+    Write-WinarchyInfo "$Id is running: closing it to update, then restarting it."
+    $procs | ForEach-Object { $null = $_.CloseMainWindow() }
+    $procs | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue
+    # shortcut: una app de bandeja sin ventana ignora CloseMainWindow; se la termina tras 5 s
+    $procs | Where-Object { -not $_.HasExited } | Stop-Process -Force -ErrorAction SilentlyContinue
+    try { $result = Update-WinarchyWingetPackage -Id $Id }
+    finally { if ($exe -and (Test-Path $exe)) { Start-Process $exe -ArgumentList $app.Arguments } }
+    $result
+}
+
+function Update-WinarchyAllManagers {
+    <# `winarchy update --all`: lo que Winarchy no declara. Devuelve los gestores que fallaron. #>
+    Write-WinarchyInfo 'Updating everything else (--all): winget (pins respected), scoop, choco...'
+    $failed = @()
+    # | Out-Host: la salida de los gestores no debe mezclarse con el valor devuelto
+    winget upgrade --all --source winget --silent --accept-package-agreements --accept-source-agreements | Out-Host
+    if ($LASTEXITCODE -notin 0, -1978335189) { $failed += 'winget' }
+    if (Get-Command scoop -ErrorAction SilentlyContinue) {
+        scoop update | Out-Host
+        scoop update * | Out-Host
+        if ($LASTEXITCODE -ne 0) { $failed += 'scoop' }
+    }
+    if (Get-Command choco -ErrorAction SilentlyContinue) {
+        $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrator')
+        if ($admin) {
+            choco upgrade all -y | Out-Host
+            $code = $LASTEXITCODE
+        }
+        else {
+            # Solo choco corre elevado, en un hijo con su prompt de UAC: Winarchy no se eleva.
+            try {
+                $child = Start-Process (Get-Process -Id $PID).Path -Verb RunAs -PassThru -ArgumentList @(
+                    '-NoProfile', '-Command', 'choco upgrade all -y; exit $LASTEXITCODE')
+                if ($child.WaitForExit(1800000)) { $code = $child.ExitCode }
+                else { Write-WinarchyWarn 'choco did not finish in 30 minutes; leaving it running.'; $code = 1 }
+            }
+            catch { Write-WinarchyWarn "choco skipped: elevation was declined ($($_.Exception.Message))."; $code = 0 }
+        }
+        if ($code -ne 0) { $failed += 'choco' }
+    }
+    $failed
+}
+
 function Invoke-WinarchyUpdate {
-    param([switch]$Core, [switch]$Self)
+    param([switch]$Core, [switch]$Self, [switch]$All)
+    if ($All -and ($Core -or $Self)) { throw '--all cannot be combined with --core or --self.' }
     if ($Self) { Invoke-WinarchySelfUpdate; return }
     $lockPath = Join-Path (Get-WinarchyRoot) 'versions.lock.toml'
     $lock = Import-WinarchyToml -Path $lockPath
@@ -71,7 +129,7 @@ function Invoke-WinarchyUpdate {
 
     $results = foreach ($id in $ids) {
         if ($Core) { winget pin remove --id $id --exact --source winget 2>$null | Out-Null }
-        $result = Update-WinarchyWingetPackage -Id $id
+        $result = Update-WinarchyWingetPackageRestarting -Id $id
         if ($Core) { winget pin add --id $id --exact --source winget 2>$null | Out-Null }
         Write-Host ("  {0,-12} {1}" -f $result.Status, $id)
         $result
@@ -81,7 +139,8 @@ function Invoke-WinarchyUpdate {
     $flowPlugins = if ($Core) { 0 } else { Update-WinarchyFlowPlugins }
 
     $scoopUpdated = 0
-    if (-not $Core -and $lock.ContainsKey('scoop') -and (Get-Command scoop -ErrorAction SilentlyContinue)) {
+    # con --all, `scoop update *` ya cubre las declaradas
+    if (-not $Core -and -not $All -and $lock.ContainsKey('scoop') -and (Get-Command scoop -ErrorAction SilentlyContinue)) {
         # Solo las apps que Winarchy declara. `scoop update *` actualizaba todo lo que
         # tuvieras instalado con scoop (ffmpeg, 7zip, lo que sea), que no es asunto nuestro.
         $listed = scoop list 2>$null | Out-String
@@ -96,6 +155,7 @@ function Invoke-WinarchyUpdate {
     # Los fallos se reportan: antes se perdían en la salida de winget y un paquete que no
     # se actualizó (típicamente por estar corriendo) pasaba desapercibido.
     $failed = @($results | Where-Object { $_.Status -eq 'failed' })
+    $allFailed = if ($All) { @(Update-WinarchyAllManagers) } else { @() }
     $missing = @($results | Where-Object { $_.Status -eq 'missing' })
     foreach ($f in $failed) {
         Write-WinarchyErr "$($f.Id): update failed. If the app is running, close it and retry — the installer cannot replace files in use."
@@ -125,8 +185,10 @@ function Invoke-WinarchyUpdate {
     }
     Write-WinarchyUpdateNotice | Out-Null
     $updated = @($results | Where-Object { $_.Status -eq 'updated' }).Count
+    foreach ($m in $allFailed) { Write-WinarchyErr "--all: $m reported errors; run it directly to see why." }
+    $failedCount = $failed.Count + $allFailed.Count
     $summary = "$updated winget package(s) updated$(if ($scoopUpdated) { ", $scoopUpdated scoop app(s) checked" })$(if ($flowPlugins) { ", $flowPlugins Flow plugin(s) updated" })."
-    if ($failed.Count -gt 0) { Write-WinarchyErr "Update finished with $($failed.Count) failure(s); $summary" }
+    if ($failedCount -gt 0) { Write-WinarchyErr "Update finished with $failedCount failure(s); $summary" }
     else { Write-WinarchyOk "Update complete: $summary" }
 }
 

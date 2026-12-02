@@ -143,7 +143,8 @@ function Invoke-Winarchy {
         'update' {
             Invoke-WinarchyUpdate `
                 -Core:($rest -contains '--core' -or $rest -contains '-core') `
-                -Self:($rest -contains '--self' -or $rest -contains '-self')
+                -Self:($rest -contains '--self' -or $rest -contains '-self') `
+                -All:($rest -contains '--all' -or $rest -contains '-all')
         }
         'menu' { Send-WinarchyAhkRequest -Flag 'show-menu.flag' }
         'files' {

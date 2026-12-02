@@ -3716,6 +3716,73 @@ Describe 'First install on a clean machine' {
         }
     }
 
+    It 'closes a running app whose update failed, retries once and restarts it' {
+        InModuleScope Winarchy {
+            $script:Calls = 0; $script:Started = $null
+            Mock Update-WinarchyWingetPackage { $script:Calls++; [pscustomobject]@{ Id = $Id; Status = $(if ($script:Calls -eq 1) { 'failed' } else { 'updated' }); Output = '' } }
+            Mock Get-Process { [pscustomobject]@{ Path = 'C:\x\ShareX.exe'; HasExited = $true } | Add-Member ScriptMethod CloseMainWindow { $true } -PassThru }
+            Mock Wait-Process {}
+            Mock Test-Path { $true }
+            Mock Start-Process { $script:Started = $ArgumentList }
+            Mock Write-WinarchyInfo {}
+            (Update-WinarchyWingetPackageRestarting -Id 'ShareX.ShareX').Status | Should -Be 'updated'
+            $script:Calls | Should -Be 2
+            $script:Started | Should -Be '-silent'
+        }
+    }
+
+    It 'does not retry when the failed app is not running' {
+        InModuleScope Winarchy {
+            Mock Update-WinarchyWingetPackage { [pscustomobject]@{ Id = $Id; Status = 'failed'; Output = '' } }
+            Mock Get-Process {}
+            (Update-WinarchyWingetPackageRestarting -Id 'ShareX.ShareX').Status | Should -Be 'failed'
+            Should -Invoke Update-WinarchyWingetPackage -Times 1 -Exactly
+        }
+    }
+
+    It 'returns only the names of the managers that failed under --all' {
+        InModuleScope Winarchy {
+            function winget { 'upgrading...'; $global:LASTEXITCODE = 0 }
+            function scoop { 'scoop output'; $global:LASTEXITCODE = 1 }
+            Mock Get-Command { if ($Name -eq 'choco') { $null } else { $true } }
+            Mock Write-WinarchyInfo {}
+            Mock Write-WinarchyWarn {}
+            $r = @(Update-WinarchyAllManagers)
+            $r | Should -Be @('scoop')
+        }
+    }
+
+    It 'force-stops a running app that ignores the close request' {
+        InModuleScope Winarchy {
+            $script:Calls = 0
+            Mock Update-WinarchyWingetPackage { $script:Calls++; [pscustomobject]@{ Id = $Id; Status = $(if ($script:Calls -eq 1) { 'failed' } else { 'updated' }); Output = '' } }
+            Mock Get-Process { [pscustomobject]@{ Id = 1; Path = 'C:\x\ShareX.exe'; HasExited = $false } | Add-Member ScriptMethod CloseMainWindow { $true } -PassThru }
+            Mock Wait-Process {}
+            Mock Stop-Process {}
+            Mock Test-Path { $false }
+            Mock Write-WinarchyInfo {}
+            Update-WinarchyWingetPackageRestarting -Id 'ShareX.ShareX' | Out-Null
+            Should -Invoke Stop-Process -Times 1 -Exactly
+        }
+    }
+
+    It 'runs choco in an elevated child when the shell is not elevated, and reports its failure' {
+        InModuleScope Winarchy {
+            function winget { $global:LASTEXITCODE = 0 }
+            Mock Get-Command { if ($Name -eq 'scoop') { $null } else { $true } }
+            Mock Start-Process { [pscustomobject]@{ ExitCode = 1 } | Add-Member ScriptMethod WaitForExit { $true } -PassThru }
+            Mock Write-WinarchyInfo {}
+            Mock Write-WinarchyWarn {}
+            $r = @(Update-WinarchyAllManagers)
+            $r | Should -Be @('choco')
+            Should -Invoke Start-Process -Times 1 -Exactly -ParameterFilter { $Verb -eq 'RunAs' }
+        }
+    }
+
+    It 'refuses --all together with --core or --self' {
+        InModuleScope Winarchy { { Invoke-WinarchyUpdate -All -Core } | Should -Throw '*cannot be combined*' }
+    }
+
     It 'reads the installed version of a winget package' {
         InModuleScope Winarchy {
             function winget {

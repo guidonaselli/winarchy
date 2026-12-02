@@ -177,7 +177,7 @@ the change once komorebi restarts.
 those apps you have disabled locally. `winarchy doctor` reports the pinned revision and the
 current collisions.
 
-## Updates — three axes
+## Updates — three axes (plus an opt-in `--all`)
 
 Winarchy is the single update channel; third-party auto-updaters (YASB, Flow) are off.
 
@@ -185,7 +185,10 @@ Winarchy is the single update channel; third-party auto-updaters (YASB, Flow) ar
 | --- | --- | --- |
 | `winarchy update` | the packages Winarchy declares in `versions.lock.toml`, plus scoop | reports the outcome per package; warns if a core or Winarchy update is available |
 | `winarchy update --core` | pinned core: komorebi / YASB / Flow Launcher / AutoHotkey | unpins, upgrades, repins, rewrites `versions.lock.toml` |
+| `winarchy update --all` | the normal update, then everything else: `winget upgrade --all` (pins respected), `scoop update *`, `choco upgrade all` (in an elevated child, with a UAC prompt) | opt-in; not available with `--core`/`--self` |
 | `winarchy update --self` | Winarchy itself (CLI, templates, configs, AHK, themes) | `git fetch` + `git merge --ff-only` of `release` (must be checked out) + idempotent migration (`install.ps1`, mode preserved) |
+
+If a declared app is running and winget cannot replace its files (ShareX), `update` closes it, retries once and restarts it. komorebi, the shell and terminals are never closed.
 
 `winarchy update` deliberately touches only what Winarchy declares, not every package on
 the machine: the stack owns its own dependencies, not your unrelated apps. Core components
