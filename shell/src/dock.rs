@@ -1762,7 +1762,7 @@ fn render() {
                 } else if hv > 0.0 {
                     fill_round_a(buf, stride, h, *cell, px(10, scale), fg, 0.10 * hv);
                 }
-                let dim = if item.other_ws { 0.5 } else { 1.0 } * entry;
+                let dim = entry;
                 let lift = px(2, scale) as f32;
                 let sc = if motion { (1.0 + 0.14 * hv) * (0.6 + 0.4 * entry) * if pressed == Some(idx) { 0.92 } else { 1.0 } } else { 1.0 };
                 let (ccx, ccy) = (cell.x as f32 + cell.w as f32 / 2.0, cell.y as f32 + cell.h as f32 / 2.0 - lift - if motion { px(2, scale) as f32 * hv } else { 0.0 });
@@ -1801,6 +1801,8 @@ fn render() {
                 let marker = R { x: cell.x + (cell.w - dw) / 2, y: cell.y + cell.h - dot - px(3, scale), w: dw, h: dot };
                 if attn {
                     draw_attention_marker(buf, stride, h, marker, px(1, scale).max(1), urgent);
+                } else if item.other_ws {
+                    fill_round_a(buf, stride, h, marker, dot / 2, fg, 0.25);
                 } else {
                     fill_round_a(buf, stride, h, marker, dot / 2, if item.active { accent } else { fg }, if item.active { 1.0 } else { 0.6 });
                 }
