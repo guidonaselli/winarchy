@@ -805,16 +805,30 @@ ToggleFlow() {
         return 0
     }
     if ProcessExist('Flow.Launcher.exe') {
-        wasVisible := WinExist(FlowWindow)
-        Send('!{Space}')   ; sin {Blind}: un Win-up crudo con Win apretada abre el menú Inicio
-        if wasVisible
-            return 0
-        hwnd := WinWait(FlowWindow, , 2)
-        if hwnd
-            SetTimer(LogFlowPlacement.Bind(hwnd), -300)
-        else
+        hwnd := WinExist(FlowWindow)
+        if !hwnd || WinActive('ahk_id ' hwnd) {
+            Send('!{Space}')   ; sin {Blind}: un Win-up crudo con Win apretada abre el menú Inicio
+            if hwnd
+                return 0
+            hwnd := WinWait(FlowWindow, , 2)
+        }
+        if !hwnd {
             WLog('flow did not show after Alt+Space')
-        return hwnd ? hwnd : 0
+            return 0
+        }
+        if WinGetMinMax('ahk_id ' hwnd) = -1
+            WinRestore('ahk_id ' hwnd)
+        SetTimer(LogFlowPlacement.Bind(hwnd), -300)
+        loop 10 {
+            if !DllCall('user32\IsWindow', 'ptr', hwnd)
+                return 0
+            try WinActivate('ahk_id ' hwnd)
+            if WinActive('ahk_id ' hwnd)
+                return hwnd
+            Sleep(30)
+        }
+        WLog('flow did not take the foreground after Alt+Space')
+        return 0
     }
     ; Cold start: todavía no hay proceso corriendo (recién logueado), así que tampoco
     ; hay hotkey de Flow registrado — acá sí hace falta lanzar el exe.
