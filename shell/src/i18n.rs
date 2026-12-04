@@ -45,6 +45,7 @@ messages! {
     LaunchFailed => ("Could not open the app", "No se pudo abrir la app"),
     Battery => ("BAT", "BAT"),
     NotificationDismiss => ("Dismiss notification", "Descartar notificación"),
+    AppBadge => ("App badge", "Insignia de la aplicación"),
     MenuOpen => ("Open", "Abrir"),
     MenuNewWindow => ("New window", "Nueva ventana"),
     MenuElevate => ("Run as administrator", "Ejecutar como administrador"),

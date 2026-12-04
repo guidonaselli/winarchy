@@ -1649,6 +1649,22 @@ pub(crate) unsafe fn raster(buf: &mut [u32], stride: i32, rows: i32, cell: R, te
     crate::text::draw(buf, (stride, rows), cell, text, family, label_px(scale, font_size), weight, fg, format)
 }
 
+fn app_badge<'a>(item: &Item, badges: &'a HashMap<String, crate::wpn::Badge>) -> Option<&'a crate::wpn::Badge> {
+    item.aumid.as_ref().and_then(|id| badges.get(&id.to_lowercase()))
+}
+
+fn badge_label(badge: &crate::wpn::Badge) -> String {
+    match badge {
+        crate::wpn::Badge::Count(count) if *count > 99 => "99+".to_string(),
+        crate::wpn::Badge::Count(count) => count.to_string(),
+        crate::wpn::Badge::Glyph(_) => "•".to_string(),
+    }
+}
+
+#[cfg(test)]
+#[path = "dock_badge_tests.rs"]
+mod badge_tests;
+
 fn render() {
     let flashing = with(|d| d.flashing.clone());
     let (hwnd, theme, items, layout_, hover, scale, want_vis, motion, pressed) = with(|d| {
@@ -1687,7 +1703,16 @@ fn render() {
     }
     with(|d| d.sig = sig);
     let (mut titles, focused) = with(|d| (d.accessible_titles.clone(), d.key_target.clone()));
+    let badges = crate::wpn::badges();
     for item in &items {
+        if let Some(badge) = app_badge(item, &badges) {
+            let value = match badge {
+                crate::wpn::Badge::Count(count) => count.to_string(),
+                crate::wpn::Badge::Glyph(glyph) => glyph.clone(),
+            };
+            let name = titles.entry(accessible_group(item)).or_insert_with(|| item.aumid.as_ref().map(|id| crate::wpn::app_label(id)).unwrap_or_else(|| item.key.clone()));
+            name.push_str(&format!(" · {}: {value}", crate::i18n::t(crate::i18n::K::AppBadge)));
+        }
         if let Some(progress) = crate::taskbar::group(&item.wins).filter(|p| p.kind >= crate::taskbar::Kind::Normal) {
             if let Some(title) = titles.get_mut(&accessible_group(item)) {
                 title.push_str(&format!(" ({:.0}%)", progress.fraction * 100.0));
@@ -1770,12 +1795,23 @@ fn render() {
                     Some(ic) => draw_icon(buf, stride, h, ic, ccx, ccy, sc, dim),
                     None => fill_round_a(buf, stride, h, R { x: (ccx - size as f32 / 2.0) as i32, y: (ccy - size as f32 / 2.0) as i32, w: size, h: size }, px(6, scale), fg, 0.25),
                 }
+                let overlay = crate::taskbar::group(&item.wins).and_then(|p| p.overlay);
+                if overlay.is_none() {
+                    if let Some(badge) = app_badge(item, &badges) {
+                        let label = badge_label(badge);
+                        let height = px(16, scale).max(1);
+                        let width = if label.len() > 1 { px(22, scale) } else { height };
+                        let badge_rect = R { x: ((ccx + size as f32 * 0.22) as i32).min(cell.x + cell.w - width), y: (ccy + size as f32 * 0.12) as i32, w: width, h: height };
+                        fill_round_a(buf, stride, h, badge_rect, height / 2, urgent, 1.0);
+                        draw_label(buf, stride, h, badge_rect, &label, &theme.font_family, scale, crate::theme::contrasting_color(urgent), 10);
+                    }
+                }
                 if item.wins.is_empty() {
                     continue;
                 }
                 if let Some(progress) = crate::taskbar::group(&item.wins) {
                     use crate::taskbar::Kind;
-                    if let Some(badge) = &progress.overlay {
+                    if let Some(badge) = &overlay {
                         let side = size as f32 * 0.5;
                         draw_icon(buf, stride, h, badge, ccx + side * 0.6, ccy + side * 0.5, side / badge.w as f32, dim);
                     }

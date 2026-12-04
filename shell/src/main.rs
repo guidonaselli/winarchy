@@ -1699,6 +1699,7 @@ fn main() {
         let pill = CreateWindowExW(ex | WS_EX_LAYERED, pill_class.lpszClassName, w!(""), WS_POPUP, 0, 0, 1, layout::bar_h(scale), None, None, inst, None).unwrap();
 
         STATE.with(|s| *s.borrow_mut() = Some(State::new(session_shell, state_dir.clone(), theme.clone(), theme_path.clone(), scale, (pill, strip), rects[0])));
+        wpn::start_badges();
         let uwphost = if session_shell { uwphost::helper(&root) } else { None };
         if session_shell {
             if let Err(error) = hide_minimized_stubs() {

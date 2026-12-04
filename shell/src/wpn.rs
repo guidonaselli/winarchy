@@ -2,7 +2,7 @@
 // no concede acceso y ShellExperienceHost no corre para dibujar toasts. winsqlite3.dll viene con Windows y se carga en runtime.
 // shortcut: título, cuerpo e imagen local de cada toast; sin botones ni argumentos de lanzamiento (el clic abre la app), sumarlos si hace falta llegar al mensaje.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -37,6 +37,51 @@ static STORE: std::sync::LazyLock<std::sync::Mutex<Store>> = std::sync::LazyLock
 static DISK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static QUIET: AtomicBool = AtomicBool::new(false);
 static REVISION: AtomicU64 = AtomicU64::new(0);
+static BADGES: std::sync::LazyLock<std::sync::Mutex<HashMap<String, Badge>>> = std::sync::LazyLock::new(Default::default);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Badge {
+    Count(u32),
+    Glyph(String),
+}
+
+pub fn badges() -> HashMap<String, Badge> {
+    BADGES.lock().unwrap().clone()
+}
+
+fn badge_value(xml: &str) -> Option<Badge> {
+    let tag = xml.split("<badge").nth(1)?.split('>').next()?;
+    let value = attribute(tag, "value")?;
+    if let Ok(count) = value.parse::<u32>() {
+        return (count > 0).then_some(Badge::Count(count));
+    }
+    ["activity", "alarm", "alert", "attention", "available", "away", "busy", "error", "newMessage", "paused", "playing", "unavailable"]
+        .iter().find(|glyph| glyph.eq_ignore_ascii_case(value))
+        .map(|glyph| Badge::Glyph((*glyph).to_string()))
+}
+
+fn live_badges(uri: &str, now: u64) -> Option<HashMap<String, Badge>> {
+    unsafe {
+        let db = Sqlite::open(uri)?;
+        let mut found = HashMap::new();
+        db.each("SELECT h.PrimaryId, CAST(n.Payload AS TEXT), n.ExpiryTime FROM Notification n JOIN NotificationHandler h ON h.RecordId=n.HandlerId WHERE n.Type='badge' ORDER BY n.ArrivalTime, n.Id", |s| {
+            let column = |i| {
+                let p = (db.text)(s, i);
+                if p.is_null() { String::new() } else { CStr::from_ptr(p).to_string_lossy().into_owned() }
+            };
+            let app = column(0).to_lowercase();
+            if !app.is_empty() {
+                let expiry = (db.int64)(s, 2);
+                if let Some(badge) = badge_value(&column(1)).filter(|_| expiry == 0 || expiry > now as i64) {
+                    found.insert(app, badge);
+                } else {
+                    found.remove(&app);
+                }
+            }
+        })?;
+        Some(found)
+    }
+}
 
 impl Store {
     // Lectura nueva de la base: saca lo descartado y olvida los descartados que el servicio ya no conserva.
@@ -470,6 +515,22 @@ fn decode(s: &str) -> String {
 
 // Muestra los toasts nuevos con el popup propio de la bandeja y mantiene la lista del panel.
 // Parte de la última llegada para no repetir los viejos.
+pub fn start_badges() {
+    let Some(uri) = database_uri() else { return };
+    std::thread::spawn(move || {
+        loop {
+            if let Some(next) = now_filetime().and_then(|now| live_badges(&uri, now)) {
+                let changed = {
+                    let mut current = BADGES.lock().unwrap();
+                    if *current == next { false } else { *current = next; true }
+                };
+                if changed { crate::dock::notify_taskbar(); }
+            }
+            std::thread::sleep(POLL);
+        }
+    });
+}
+
 pub fn start_relay(state_dir: &Path) {
     STORE.lock().unwrap().load(state_dir);
     QUIET.store(state_dir.join(QUIET_FLAG).is_file(), Ordering::Relaxed);
@@ -495,6 +556,10 @@ pub fn start_relay(state_dir: &Path) {
         }
     });
 }
+
+#[cfg(test)]
+#[path = "wpn_badge_tests.rs"]
+mod badge_tests;
 
 #[cfg(test)]
 mod tests {
