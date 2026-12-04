@@ -77,16 +77,16 @@ bat = true
 [shell]
 # SHA256 del winarchy-shell.exe adjunto al Release de esta versión (lo fija el release; docs/RELEASING.md).
 # install.ps1 baja el binario del Release y solo lo instala si el hash coincide.
-sha256 = "898ab63ff8d834179c6d0bfed83d1ae6c1e384949d01314b1b536f62b831d378"
+sha256 = "4ec805635ae2281718cf56631931a983382ebd75ac9b5c2766dd986bcf32c7b3"
 
 [assistant]
 # SHA256 del winarchy-assistant.exe adjunto al Release de esta versión (lo fija el release; docs/RELEASING.md).
-sha256 = "40406a9349500dfd42c9536c708066df2df9155a44d1b286495f8da464480562"
+sha256 = "79e907ce5ac757e30d50c0ac5ea65e1aff8fec8542199c2b6925a9ac7ce92b10"
 
 [uwphost]
 # SHA256 del winarchy-uwphost.exe adjunto al Release (lo fija el release; docs/RELEASING.md). Sin pin no se instala.
-sha256 = "ceecfef07c94b343ed8bbfdc189de67ab16f0cc835e859489185a73db5d0f492"
+sha256 = "46d39af575f9067a47f680d786f48aa47b46bb97714a0bd454a83212e3476c11"
 
 [files]
 # SHA256 del winarchy-files.exe adjunto al Release (lo fija el release; docs/RELEASING.md). Sin pin no se instala.
-sha256 = "400447109a69923bd3df650e2c3004732af613e4a0356bf4d4439a7e57beed29"
+sha256 = "e5c88e1c53391884c0d55b9916d2cd76c2add478986ca48f406d344331654200"
