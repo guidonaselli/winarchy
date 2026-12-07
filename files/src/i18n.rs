@@ -122,6 +122,8 @@ const ES: &[(&str, &str)] = &[
     ("Type the repository URL", "Escribí la URL del repositorio"),
     ("Preview pane: on", "Panel de vista previa: sí"),
     ("Preview pane: off", "Panel de vista previa: no"),
+    ("Sidebar places: list", "Lugares del panel: lista"),
+    ("Sidebar places: icons", "Lugares del panel: íconos"),
     ("Clear tags", "Quitar etiquetas"),
     ("Tags", "Etiquetas"),
     ("Select files to share", "Seleccioná archivos para compartir"),
