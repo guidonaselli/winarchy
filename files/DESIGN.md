@@ -25,3 +25,11 @@
 - **Menús:** con un menú abierto, ↑/↓ recorren los comandos habilitados, Enter ejecuta y Esc cierra.
 - **Mouse:** clic selecciona, doble clic abre, Ctrl+clic alterna, Mayús+clic selecciona un rango, clic del medio abre la carpeta en una pestaña nueva (o cierra la pestaña), botones laterales van atrás y adelante. Las casillas aparecen al pasar el mouse o con la fila seleccionada.
 - **Menú clásico:** «Mostrar más opciones» abre el menú del shell de Windows, con las entradas de terceros.
+
+
+## Panel lateral
+- **Lugares por defecto:** cuadrícula de íconos arriba (nombre en tooltip y nombre accesible); «…» → «Lugares del panel» vuelve a la lista.
+- **Anclados:** debajo, con ícono y nombre, y fondo `selection` al pasar el mouse. Un `.lnk` a carpeta se trata como carpeta y se muestra sin la extensión.
+
+## «Mostrar en carpeta»
+- Cada pestaña se registra en `IShellWindows`: si la carpeta ya está abierta se selecciona el archivo ahí; si no, en la ventana nueva.

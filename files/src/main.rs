@@ -11,6 +11,7 @@ mod icons;
 mod keys;
 mod scroll;
 mod settings;
+mod shell_windows;
 mod shell;
 mod style;
 mod theme;
@@ -273,7 +274,7 @@ impl Explorer {
             command("Git pull", Message::Git("pull"), Some(icons::Icon::GitBranch), self.git_branch.is_some() && !self.transferring),
             command("Git push", Message::Git("push"), Some(icons::Icon::GitBranch), self.git_branch.is_some() && !self.transferring),
             command(
-                if self.pinned.contains(&self.pin_target()) {
+                if self.pinned.iter().any(|pin| self.pin_points_at(pin, &self.pin_target())) {
                     "Unpin from sidebar"
                 } else {
                     "Pin to sidebar"
@@ -309,6 +310,7 @@ impl Explorer {
             command(self.sort_label(SortKey::Modified, "Sort by date"), Message::Sort(SortKey::Modified), None, true),
             command(self.group.label(), Message::CycleGroup, None, true),
             command(if self.hide_pane { "Preview pane: off" } else { "Preview pane: on" }, Message::TogglePane, None, true),
+            command(if self.places_list { "Sidebar places: list" } else { "Sidebar places: icons" }, Message::TogglePlaces, None, true),
             command(self.layout.label(), Message::CycleLayout, None, true),
             command("Reset column widths", Message::ResetColumns, None, self.layout == Layout::Details),
             command("Duplicate tab", Message::DuplicateTab, None, true),
@@ -521,6 +523,11 @@ enum Message {
     ToggleFavorite,
     OpenView(Place),
     PinDown(PathBuf),
+    // folder, item, whether it replaces the selection
+    RevealItem(PathBuf, PathBuf, bool),
+    PinLinks(std::collections::HashMap<PathBuf, PathBuf>),
+    PinHover(Option<PathBuf>),
+    TogglePlaces,
     OpenPin(PathBuf),
     MovePin(i32),
     OpenEditor,
@@ -707,6 +714,15 @@ struct Explorer {
     open_with: Vec<(String, PathBuf, Option<PathBuf>)>,
     view: Place,
     pin_armed: Option<PathBuf>,
+    shell_views: Option<shell_windows::Registry>,
+    shell_attempts: u8,
+    // items "Show in folder" asked for, selected once the listing arrives
+    revealing: Vec<PathBuf>,
+    // pinned .lnk files that point at a folder, with that folder
+    pin_links: std::collections::HashMap<PathBuf, PathBuf>,
+    pins_checked: Vec<PathBuf>,
+    hovered_pin: Option<PathBuf>,
+    places_list: bool,
     tags: std::collections::BTreeMap<PathBuf, Vec<String>>,
     list_width: f64,
 }
@@ -819,6 +835,13 @@ impl Component for Explorer {
             open_with: Vec::new(),
             view: Place::Folder,
             pin_armed: None,
+            shell_views: None,
+            shell_attempts: 0,
+            revealing: Vec::new(),
+            pin_links: Default::default(),
+            pins_checked: Vec::new(),
+            hovered_pin: None,
+            places_list: saved.places_list,
             list_width: DEFAULT_LIST_WIDTH,
         };
         app.queue_load(path, context);
@@ -841,7 +864,30 @@ impl Component for Explorer {
     }
 
     fn update(&mut self, message: Message, context: &ComponentContext<Self>) {
+        self.sync_shell(context);
         match message {
+            Message::RevealItem(folder, item, replace) => {
+                let active = (self.tabs.get(self.active_tab) == Some(&folder)).then_some(self.active_tab);
+                let Some(index) = active.or_else(|| self.tabs.iter().position(|tab| *tab == folder)) else { return };
+                if replace {
+                    self.revealing.clear();
+                    self.selected.clear();
+                }
+                self.revealing.push(item);
+                self.filter.clear();
+                if index != self.active_tab {
+                    self.update(Message::SwitchTab(index), context);
+                } else {
+                    // reloads even the same folder: a file that was just downloaded may not be listed yet
+                    self.navigate(folder, context);
+                }
+            }
+            Message::PinLinks(links) => self.pin_links = links,
+            Message::PinHover(path) => self.hovered_pin = path,
+            Message::TogglePlaces => {
+                self.places_list = !self.places_list;
+                self.save_settings();
+            }
             Message::Address(address) => self.address = address,
             Message::Filter(filter) => {
                 self.filter = filter;
@@ -1008,7 +1054,9 @@ impl Component for Explorer {
                 if self.pin_armed.take().as_ref() != Some(&path) {
                     return;
                 }
-                if path.is_dir() {
+                if let Some(folder) = self.pin_links.get(&path) {
+                    self.navigate(folder.clone(), context);
+                } else if path.is_dir() {
                     self.navigate(path, context);
                 } else {
                     self.update(Message::OpenFile(path), context);
@@ -1016,7 +1064,7 @@ impl Component for Explorer {
             }
             Message::MovePin(delta) => {
                 self.pinned = settings::load().pinned;
-                if let Some(index) = self.pinned.iter().position(|path| *path == self.path) {
+                if let Some(index) = self.pinned.iter().position(|pin| self.pin_points_at(pin, &self.path)) {
                     let target = (index as i32 + delta).clamp(0, self.pinned.len() as i32 - 1) as usize;
                     let moved = self.pinned.remove(index);
                     self.pinned.insert(target, moved);
@@ -1026,7 +1074,7 @@ impl Component for Explorer {
             Message::TogglePin => {
                 self.pinned = settings::load().pinned;
                 let target = self.pin_target();
-                match self.pinned.iter().position(|pinned| *pinned == target) {
+                match self.pinned.iter().position(|pin| self.pin_points_at(pin, &target)) {
                     Some(index) => {
                         self.pinned.remove(index);
                     }
@@ -1928,6 +1976,7 @@ impl Component for Explorer {
                 self.refresh_status();
             }
             Message::OpenInTab(path) => {
+                let path = self.pin_links.get(&path).cloned().unwrap_or(path);
                 if path.is_dir() {
                     self.tabs.push(path);
                     self.save_settings();
@@ -1968,7 +2017,7 @@ impl Component for Explorer {
                 if self.pin_drag.is_some() {
                     // the release that ends this drag must not count as a click on the pin
                     self.pin_armed = None;
-                    let label = origin.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                    let label = self.pin_label(&origin);
                     let colors = self.theme.as_ref().and_then(Theme::icon_colors);
                     let _task = context.spawn_background(move |_| {
                         let (point, copy) = shell::follow_drag(Some((&label, colors)));
@@ -2003,7 +2052,7 @@ impl Component for Explorer {
                 if let Some(pin) = self.pin_drag.take() {
                     let Some((_, _, name, fraction)) = scroll::locate(x, y) else { return };
                     self.pinned = settings::load().pinned;
-                    let target = self.pinned.iter().position(|path| *path != pin && file_label(path).as_deref() == Some(name.as_str()));
+                    let target = self.pinned.iter().position(|path| *path != pin && self.pin_label(path) == name);
                     if let (Some(from), Some(target)) = (self.pinned.iter().position(|path| *path == pin), target) {
                         let mut to = target + usize::from(fraction >= 0.5);
                         if from < to {
@@ -2153,6 +2202,7 @@ impl Component for Explorer {
                         self.apply_sort();
                         self.request_thumbs(context);
                         self.refresh_status();
+                        self.show_revealed(context);
                         if let Some(notice) = self.notice.take() {
                             self.status = notice;
                         }
@@ -2673,35 +2723,63 @@ impl Component for Explorer {
                 .content(Grid::new().columns([GridLength::Pixel(ACCENT_BAR_WIDTH + ROW_GAP), GridLength::STAR, GridLength::Auto]).children((bar, button, eject_cell)))
         };
         let mut sidebar_items: Vec<KeyedView> = Vec::new();
-        sidebar_items.push(KeyedView::new(
-            FAVORITES_KEY,
-            place(tr("Favorites"), icons::Icon::Star, self.view == Place::Favorites, tr("Favorites").to_owned(), Message::OpenView(Place::Favorites), None, None),
-        ));
-        sidebar_items.push(KeyedView::new(
-            RECENT_KEY,
-            place(tr("Recent"), icons::Icon::Clock, self.view == Place::Recent, tr("Recent").to_owned(), Message::OpenView(Place::Recent), None, None),
-        ));
-        sidebar_items.push(KeyedView::new(
-            RECYCLE_BIN_KEY,
-            place(tr("Recycle Bin"), icons::Icon::Trash, self.view == Place::RecycleBin, tr("Recycle Bin").to_owned(), Message::OpenView(Place::RecycleBin), None, None),
-        ));
-        sidebar_items.push(KeyedView::new(
-            THIS_PC_KEY,
-            place(tr("This PC"), icons::Icon::DesktopTower, self.view == Place::ThisPc, tr("This PC").to_owned(), Message::OpenView(Place::ThisPc), None, None),
-        ));
-        for (index, (label, path)) in self.places.iter().enumerate() {
-            let target = path.clone();
-            sidebar_items.push(KeyedView::new(
-                index,
-                place(label, place_icon(path, false), self.view == Place::Folder && *path == self.path, path.to_string_lossy().into_owned(), Message::OpenFolder(path.clone()), Some(target), None),
-            ));
+        let mut defaults: Vec<(String, icons::Icon, bool, String, Message, Option<PathBuf>)> = [
+            ("Favorites", icons::Icon::Star, Place::Favorites),
+            ("Recent", icons::Icon::Clock, Place::Recent),
+            ("Recycle Bin", icons::Icon::Trash, Place::RecycleBin),
+            ("This PC", icons::Icon::DesktopTower, Place::ThisPc),
+        ]
+        .into_iter()
+        .map(|(key, glyph, view)| (tr(key).to_owned(), glyph, self.view == view, tr(key).to_owned(), Message::OpenView(view), None))
+        .collect();
+        defaults.extend(self.places.iter().map(|(label, path)| {
+            let current = self.view == Place::Folder && *path == self.path;
+            (label.clone(), place_icon(path, false), current, path.to_string_lossy().into_owned(), Message::OpenFolder(path.clone()), Some(path.clone()))
+        }));
+        if self.places_list {
+            for (index, (label, glyph, current, tooltip, message, middle)) in defaults.into_iter().enumerate() {
+                sidebar_items.push(KeyedView::new(index, place(&label, glyph, current, tooltip, message, middle, None)));
+            }
+        } else {
+            let per_row = (((self.sidebar_width - SCROLL_ALLOWANCE) / (PLACE_TILE + TIGHT_GAP)) as usize).max(1);
+            let rows = defaults.chunks(per_row).enumerate().map(|(row, tiles)| {
+                let tiles = tiles.iter().enumerate().map(|(slot, (label, glyph, current, _, message, middle))| {
+                    let (message, middle) = (message.clone(), middle.clone());
+                    KeyedView::new(
+                        slot,
+                        Border::new()
+                            .corner_radius(CornerRadius::uniform(CARD_RADIUS))
+                            .background_optional(if *current { theme.and_then(Theme::selection) } else { None })
+                            .on_pointer_pressed(context.callback(move |info: PointerEventInfo| match (&middle, info.is_middle_button_pressed, info.is_right_button_pressed) {
+                                (Some(path), true, _) => Message::OpenInTab(path.clone()),
+                                (Some(path), _, true) => Message::ContextSide(path.clone(), info.window_x, info.window_y),
+                                _ => Message::CloseMenu,
+                            }))
+                            .content(
+                                Button::new()
+                                    .automation_name(label.clone())
+                                    .width(PLACE_TILE)
+                                    .height(PLACE_TILE)
+                                    .style(ButtonStyle::Subtle)
+                                    .on_click(context.message(message))
+                                    .content(icon(*glyph, ICON_SIZE, theme))
+                                    .tooltip(label.clone()),
+                            ),
+                    )
+                });
+                KeyedView::new(row, StackPanel::new().orientation(Orientation::Horizontal).spacing(TIGHT_GAP).keyed_children(tiles.collect::<Vec<_>>()))
+            });
+            sidebar_items.push(KeyedView::new(PLACES_KEY, StackPanel::new().spacing(TIGHT_GAP).margin(Thickness::new(0.0, 0.0, 0.0, CARD_PADDING)).keyed_children(rows.collect::<Vec<_>>())));
         }
         if !self.pinned.is_empty() {
             let pins = self.pinned.iter().map(|path| {
-                let label = path.file_name().map_or_else(|| path.to_string_lossy().into_owned(), |name| name.to_string_lossy().into_owned());
-                let current = self.view == Place::Folder && *path == self.path;
-                let (opened, new_tab, armed) = (path.clone(), path.clone(), path.clone());
-                let glyph = if path.is_dir() { place_icon(path, true) } else { icons::Icon::File };
+                let label = self.pin_label(path);
+                let folder = self.pin_links.get(path).unwrap_or(path);
+                let current = self.view == Place::Folder && *folder == self.path;
+                let (opened, new_tab, armed, entered) = (path.clone(), folder.clone(), path.clone(), path.clone());
+                // a resolved link is known to be a folder: no stat on a possibly stalled target
+                let glyph = if self.pin_links.contains_key(path) || folder.is_dir() { place_icon(folder, true) } else { icons::Icon::File };
+                let hovered = self.hovered_pin.as_ref() == Some(path);
                 KeyedView::new(
                     path.to_string_lossy().into_owned(),
                     {
@@ -2709,7 +2787,9 @@ impl Component for Explorer {
                             .automation_name(label.clone())
                             .corner_radius(CornerRadius::uniform(CARD_RADIUS))
                             // a transparent brush still takes pointer hits across the whole row
-                            .background(if current { theme.and_then(Theme::selection).unwrap_or(Brush::Solid(Color::transparent())) } else { Brush::Solid(Color::transparent()) })
+                            .background(if current || hovered { theme.and_then(Theme::selection).unwrap_or(Brush::Solid(Color::transparent())) } else { Brush::Solid(Color::transparent()) })
+                            .on_pointer_entered(context.callback(move |_: PointerEventInfo| Message::PinHover(Some(entered.clone()))))
+                            .on_pointer_exited(context.callback(|_: PointerEventInfo| Message::PinHover(None)))
                             .padding(Thickness::new(ACCENT_BAR_WIDTH + ROW_GAP - PIN_INDENT_TRIM + PIN_ITEM_INSET, PIN_PADDING, 0.0, PIN_PADDING))
                             .on_pointer_pressed(context.callback(move |info: PointerEventInfo| {
                                 if info.is_middle_button_pressed {
@@ -3440,6 +3520,48 @@ impl Explorer {
             .into()
     }
 
+    // Runs ahead of every message, so tabs and pins are picked up on the one that follows their change.
+    fn sync_shell(&mut self, context: &ComponentContext<Self>) {
+        if self.shell_views.is_none() && self.shell_attempts < SHELL_ATTEMPTS {
+            self.shell_attempts += 1;
+            let sender = context.sender();
+            self.shell_views = shell_windows::Registry::new(std::rc::Rc::new(move |folder, item, replace| {
+                let _ = sender.send(Message::RevealItem(folder, item, replace));
+            }));
+        }
+        // a restarted COM server leaves the proxy dead: the next message builds a new one
+        if self.shell_views.as_mut().is_some_and(|views| !views.sync(&self.tabs)) {
+            self.shell_views = None;
+        }
+        if self.pins_checked != self.pinned {
+            self.pins_checked = self.pinned.clone();
+            let pins = self.pinned.clone();
+            // off the UI thread: a shortcut can point at a stalled drive
+            let _task = context.spawn_background(move |_| {
+                Message::PinLinks(pins.into_iter().filter(|pin| shell::is_link(pin)).filter_map(|pin| shell::folder_link(&pin).ok().flatten().map(|folder| (pin, folder))).collect())
+            });
+        }
+    }
+
+    fn show_revealed(&mut self, context: &ComponentContext<Self>) {
+        let wanted = std::mem::take(&mut self.revealing);
+        let visible = self.visible_entries();
+        let found: Vec<usize> = (0..visible.len()).filter(|index| wanted.contains(&visible[*index].path)).collect();
+        let Some(first) = found.first().copied() else { return };
+        self.focus_entry(&visible, first, false, context);
+        self.selected = found.iter().map(|index| visible[*index].path.clone()).collect();
+        self.refresh_status();
+    }
+
+    fn pin_points_at(&self, pin: &Path, folder: &Path) -> bool {
+        pin == folder || self.pin_links.get(pin).is_some_and(|target| target == folder)
+    }
+
+    fn pin_label(&self, path: &Path) -> String {
+        let name = if self.pin_links.contains_key(path) { path.file_stem() } else { path.file_name() };
+        name.map_or_else(|| path.to_string_lossy().into_owned(), |name| name.to_string_lossy().into_owned())
+    }
+
     fn pane_hidden(&self) -> bool {
         self.hide_pane || self.window_width < AUTO_HIDE_PANE_BELOW
     }
@@ -3447,8 +3569,9 @@ impl Explorer {
     // Where a drop on the sidebar row `name` lands: inside a folder row's middle, otherwise as a pin at the nearer edge.
     fn sidebar_drop(&self, name: &str, fraction: f64) -> SidebarDrop {
         let edge = !(DROP_EDGE..=1.0 - DROP_EDGE).contains(&fraction);
-        if let Some(index) = self.pinned.iter().position(|path| file_label(path).as_deref() == Some(name)) {
-            return if edge || !self.pinned[index].is_dir() { SidebarDrop::Pin(index + usize::from(fraction >= 0.5)) } else { SidebarDrop::Into(self.pinned[index].clone()) };
+        if let Some(index) = self.pinned.iter().position(|path| self.pin_label(path) == name) {
+            let folder = self.pin_links.get(&self.pinned[index]).unwrap_or(&self.pinned[index]);
+            return if edge || !(self.pin_links.contains_key(&self.pinned[index]) || folder.is_dir()) { SidebarDrop::Pin(index + usize::from(fraction >= 0.5)) } else { SidebarDrop::Into(folder.clone()) };
         }
         let folder = self.places.iter().find(|(label, _)| label == name).map(|(_, path)| path)
             .or_else(|| self.drives.iter().find(|drive| drive.label == name).map(|drive| &drive.path));
@@ -3527,6 +3650,7 @@ impl Explorer {
             group: self.group.name().to_owned(),
             tags: self.tags.clone(),
             hide_pane: self.hide_pane,
+            places_list: self.places_list,
             sidebar_width: self.sidebar_width,
             terminal: self.terminal.clone(),
             size_width: self.columns.size,
