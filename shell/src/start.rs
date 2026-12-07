@@ -66,6 +66,7 @@ struct Menu {
     scroll: usize,
     hover: Option<Hit>,
     hover_t: f32,
+    mouse: (i32, i32),
     last: Option<std::time::Instant>,
     anim_on: bool,
     in_menu: bool,
@@ -130,7 +131,7 @@ pub fn init(root: &std::path::Path, theme: &Theme) {
         HWND_ATOMIC.store(hwnd.0 as isize, Ordering::Relaxed);
         let m = Menu {
             hwnd, theme: theme.clone(), scale: 1.0, pos: (0, 0), mon: (0, 0, 0, 0), anchor: Default::default(), bottom: true, open: false, opened_at: std::time::Instant::now(), vis: 0.0, all: false, search: Default::default(),
-            sel: None, scroll: 0, hover: None, hover_t: 0.0, last: None, anim_on: false, in_menu: false, pins_path: root.join("state").join("start-pins.json"),
+            sel: None, scroll: 0, hover: None, hover_t: 0.0, mouse: (-1, -1), last: None, anim_on: false, in_menu: false, pins_path: root.join("state").join("start-pins.json"),
         };
         MENU.with(|c| *c.borrow_mut() = Some(m));
     }
@@ -689,6 +690,7 @@ fn set_all(all: bool) {
         m.all = all;
         m.scroll = 0;
         m.sel = None;
+        m.hover = None;
     });
     paint();
 }
@@ -709,6 +711,8 @@ fn edit_query(edit: model::Edit) {
         m.search.apply(edit);
         m.scroll = 0;
         m.sel = (!m.search.text.trim().is_empty()).then_some(0);
+        // al escribir manda el teclado: sin esto quedan dos filas resaltadas
+        m.hover = None;
     });
     paint();
 }
@@ -782,6 +786,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         }
         WM_MOUSEMOVE => {
             let (x, y) = client(lp);
+            // repintar bajo un mouse quieto también manda WM_MOUSEMOVE: eso no devuelve el resaltado
+            if with(|s| std::mem::replace(&mut s.mouse, (x, y))) == Some((x, y)) {
+                return LRESULT(0);
+            }
             let hit = hit_at(x, y);
             if with(|s| std::mem::replace(&mut s.hover, hit)) != Some(hit) {
                 start_anim(h);
@@ -791,6 +799,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         WM_MOUSEWHEEL => {
             let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as i32;
             with(|s| {
+                s.hover = None;
                 if list_mode(s) {
                     let max = view(s).items.len().saturating_sub(LIST_ROWS);
                     s.scroll = (s.scroll as i32 - delta.signum() * 3).clamp(0, max as i32) as usize;
