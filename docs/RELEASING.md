@@ -35,7 +35,7 @@ estar publicados antes de probar la instalación y antes de mover `release`.
 6. **Windows Sandbox** (feature `Containers-DisposableClientVM`) si la release toca
    `install.ps1`, `boot.ps1` o `versions.lock.toml`:
    `.\tests\sandbox\Start-WinarchySandbox.ps1 -Scenario install`, `-Scenario boot` y
-   `-Scenario selfupdate`. Cada uno tarda ~15 min y termina en `PASS`; los resultados quedan en
+   `-Scenario selfupdate`. Cada uno tarda unos minutos y termina en `PASS`; los resultados quedan en
    `%TEMP%\winarchy-sandbox\`.
 7. **Fast-forward de `release`** al tag (es lo que traccionan los usuarios):
    ```bash
