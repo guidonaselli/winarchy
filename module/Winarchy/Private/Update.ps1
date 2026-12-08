@@ -122,7 +122,11 @@ function Invoke-WinarchyUpdate {
     $lock = Import-WinarchyToml -Path $lockPath
 
     $ids = if ($Core) { @($script:CoreWingetIds.Keys | Where-Object { $_ -ne 'AmN.yasb' -or (Get-Command yasbc -ErrorAction SilentlyContinue) } | Sort-Object) }
-           else { @(Get-WinarchyDeclaredWingetIds -Lock $lock | Where-Object { -not $script:CoreWingetIds.ContainsKey($_) }) }
+           else { @(
+               Get-WinarchyDeclaredWingetIds -Lock $lock | Where-Object { -not $script:CoreWingetIds.ContainsKey($_) }
+               # los opcionales se actualizan solo si están instalados
+               $lock['winget-optional'].Keys | Where-Object { -not $script:CoreWingetIds.ContainsKey($_) -and (Get-WinarchyInstalledVersion -Id $_) }
+           ) }
 
     if ($Core) { Write-WinarchyInfo 'Updating CORE components (pinned; review the changelogs)...' }
     else { Write-WinarchyInfo 'Updating the packages Winarchy declares (core excluded)...' }

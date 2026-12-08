@@ -410,7 +410,7 @@ Describe 'Command palette' {
     It 'retains exactly the useful Flow commands without obsolete shortcuts' {
         InModuleScope Winarchy {
             @($script:PaletteCommands.Args | Sort-Object) | Should -Be @(
-                'agent launch', 'background gallery', 'doctor', 'layout apply', 'layout order',
+                'agent launch', 'background gallery', 'clean', 'disk', 'doctor', 'layout apply', 'layout order',
                 'layout save', 'menu', 'reload', 'screenshot ocr', 'screenshot record',
                 'screenshot region', 'screenshot stop', 'screenshot window', 'theme gallery',
                 'update', 'update --self'

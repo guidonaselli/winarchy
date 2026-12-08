@@ -116,6 +116,8 @@ winarchy heal-monitors
 winarchy update [--core | --self | --all]
 winarchy menu
 winarchy webapp install <name> <url> | remove <name> | list
+winarchy clean | disk                   # FluentCleaner / WinDirStat, installed on demand
+.\install.ps1 -WithBrowser              # installs Helium if there is no Chromium for webapps
 winarchy screenshot [region|window|full|last|scrolling|record|record-gif|stop|ocr|qr|color|ruler|pin]
 winarchy game-mode on|off|status|add <exe>|remove <exe>
 winarchy layout save | apply | order | list | forget <exe>

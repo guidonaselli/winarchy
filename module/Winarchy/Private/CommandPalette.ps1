@@ -15,6 +15,8 @@ $script:PaletteCommands = @(
     @{ Name = 'Record screen';     NameEs = 'Grabar pantalla';              Args = 'screenshot record' }
     @{ Name = 'Stop recording';    NameEs = 'Detener grabación';            Args = 'screenshot stop' }
     @{ Name = 'Text from screen (OCR)'; NameEs = 'Texto de pantalla (OCR)'; Args = 'screenshot ocr' }
+    @{ Name = 'Clean disk';             NameEs = 'Limpiar disco';            Args = 'clean' }
+    @{ Name = 'Disk space';             NameEs = 'Espacio en disco';         Args = 'disk' }
     @{ Name = 'Update apps';            NameEs = 'Actualizar aplicaciones';   Args = 'update' }
     @{ Name = 'Update Winarchy';        NameEs = 'Actualizar Winarchy';      Args = 'update --self' }
 )

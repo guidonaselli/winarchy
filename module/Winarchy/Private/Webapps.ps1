@@ -13,13 +13,14 @@ function Get-WinarchyBrowserExe {
         $progId = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice').ProgId
         $cmd = (Get-ItemProperty "Registry::HKEY_CLASSES_ROOT\$progId\shell\open\command").'(default)'
         # --app solo existe en Chromium: con Firefox como default cae al fallback
-        if ($cmd -match '^"([^"]+)"' -and $Matches[1] -notmatch 'firefox|librewolf|waterfox|iexplore') { return $Matches[1] }
+        if ($cmd -match '^"([^"]+)"' -and $Matches[1] -notmatch 'firefox|librewolf|waterfox|iexplore|\\zen\.exe$') { return $Matches[1] }
     }
     catch { }
     $fallbacks = @(
         "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
         "$env:ProgramFiles (x86)\Microsoft\Edge\Application\msedge.exe",
-        "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe"
+        "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe",
+        "$env:LOCALAPPDATA\imput\Helium\Application\chrome.exe"
     )
     $fallbacks | Where-Object { Test-Path $_ } | Select-Object -First 1
 }
@@ -34,7 +35,7 @@ function Install-WinarchyWebapp {
     }
     if ($Url -notmatch '^https?://\S+$') { throw "Invalid webapp URL '$Url': it must start with http:// or https:// and have no spaces." }
     $browser = Get-WinarchyBrowserExe
-    if (-not $browser) { throw 'No Chromium browser (Chrome/Edge) found to create the webapp.' }
+    if (-not $browser) { throw 'No Chromium browser (Chrome/Edge/Helium) found to create the webapp. Install one with: winget install --id ImputNet.Helium' }
 
     $lnkPath = Join-Path (Get-WinarchyWebappsDir) "$Name.lnk"
     $shell = New-Object -ComObject WScript.Shell

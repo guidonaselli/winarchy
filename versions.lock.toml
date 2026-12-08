@@ -62,6 +62,11 @@ sha256 = "c4680fda08b7e188017ceabed65d2d7252e6a0c0a3e0933a00aa54638a3e4f50"
 # YASB ya no se instala por defecto (la barra por defecto es la shell nativa); lo instala
 # `install.ps1 -WithYasb` o `winarchy bar use yasb`, a la versión pinneada en [core].
 "AmN.yasb" = true
+# Chromium para las webapps: `install.ps1 -WithBrowser`, solo si no hay ninguno.
+"ImputNet.Helium" = true
+# Se instalan a pedido: `winarchy clean` y `winarchy disk`.
+"Builtbybel.FluentCleaner" = true
+"WinDirStat.WinDirStat" = true
 
 [scoop]
 # Las mismas herramientas pueden venir de scoop en vez de winget. Se declaran por nombre

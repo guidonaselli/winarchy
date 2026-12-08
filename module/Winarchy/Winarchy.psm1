@@ -25,6 +25,8 @@ function Show-WinarchyHelp {
     theme gallery             Theme picker with previews (Winarchy menu)
     theme add <git-url> [name]  Install a theme from a repository
     files [folder]              Open the Rust file manager
+    clean                       Open FluentCleaner (offers to install it)
+    disk                        Open WinDirStat, disk space analyzer (offers to install it)
     background list           Backgrounds shipped by the active theme (* = applied)
     background gallery        Wallpaper picker for the active theme (Winarchy menu)
     background set <file>     Apply one of them
@@ -151,6 +153,8 @@ function Invoke-Winarchy {
             if ($rest -contains '--rollback') { Restore-WinarchyFilesPrevious }
             else { Start-WinarchyFiles -Path ($rest -join ' ') }
         }
+        'clean' { Start-WinarchyTool -Name clean }
+        'disk' { Start-WinarchyTool -Name disk }
         'webapp' {
             $sub = if ($rest.Count -ge 1) { $rest[0].ToLower() } else { 'list' }
             switch ($sub) {
