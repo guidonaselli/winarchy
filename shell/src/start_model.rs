@@ -137,7 +137,8 @@ pub fn catalog(apps: &[App], saved: &[String]) -> Vec<App> {
     let mut out = apps.to_vec();
     for open in saved.iter().filter(|o| !is_app(o)) {
         if !out.iter().any(|a| a.open.eq_ignore_ascii_case(open)) {
-            out.push(App { name: place_name(open), open: open.clone() });
+            let name = group_name(open).map_or_else(|| place_name(open), str::to_string);
+            out.push(App { name, open: open.clone() });
         }
     }
     out
@@ -149,7 +150,7 @@ pub fn pinned(cat: &[App], saved: &[String]) -> (Vec<usize>, Vec<usize>) {
     let (mut grid, mut places) = (Vec::new(), Vec::new());
     for open in saved {
         let Some(i) = cat.iter().position(|a| a.open.eq_ignore_ascii_case(open)) else { continue };
-        let list = if is_app(open) { &mut grid } else { &mut places };
+        let list = if in_grid(open) { &mut grid } else { &mut places };
         if !list.contains(&i) {
             list.push(i);
         }
@@ -201,6 +202,121 @@ pub fn unpin(mut base: Vec<String>, open: &str) -> Vec<String> {
 pub fn save_pins(path: &std::path::Path, pins: &[String]) -> std::io::Result<()> {
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, serde_json::to_string_pretty(pins).map_err(std::io::Error::other)?)?;
+    std::fs::rename(&tmp, path)
+}
+
+pub const GROUP_PREFIX: &str = "group:";
+
+// Grupos de la grilla: `start-pins.json` guarda `group:<nombre>` y acá van sus apps.
+pub type Groups = std::collections::BTreeMap<String, Vec<String>>;
+
+pub fn group_name(open: &str) -> Option<&str> {
+    open.strip_prefix(GROUP_PREFIX)
+}
+
+// Lo que se puede agrupar: apps y accesos directos (sin Explorer, un .lnk nuevo no llega a AppsFolder).
+pub fn is_launcher(open: &str) -> bool {
+    is_app(open) || open.to_ascii_lowercase().ends_with(".lnk")
+}
+
+pub fn in_grid(open: &str) -> bool {
+    is_launcher(open) || group_name(open).is_some()
+}
+
+fn free_name(groups: &Groups, wanted: &str) -> String {
+    let taken = |n: &str| groups.keys().any(|k| k.eq_ignore_ascii_case(n));
+    if !taken(wanted) {
+        return wanted.to_string();
+    }
+    (2..).map(|i| format!("{wanted} {i}")).find(|n| !taken(n)).unwrap()
+}
+
+// Mueve un pin delante de `before`; sin `before` va al final.
+pub fn move_pin(mut list: Vec<String>, open: &str, before: Option<&str>) -> Vec<String> {
+    if before.is_some_and(|b| same_place(b, open)) {
+        return list;
+    }
+    list.retain(|p| !same_place(p, open));
+    let at = before.and_then(|b| list.iter().position(|p| same_place(p, b))).unwrap_or(list.len());
+    list.insert(at, open.to_string());
+    list
+}
+
+// Soltar una app sobre otra crea un grupo en su lugar; sobre un grupo la agrega.
+pub fn merge(mut list: Vec<String>, groups: &mut Groups, src: &str, dst: &str, default_name: &str) -> Vec<String> {
+    if !is_launcher(src) || !in_grid(dst) || same_place(src, dst) {
+        return list;
+    }
+    if let Some(name) = group_name(dst) {
+        let Some(members) = groups.get_mut(name) else { return list };
+        if !members.iter().any(|m| same_place(m, src)) {
+            members.push(src.to_string());
+        }
+    } else {
+        let name = free_name(groups, default_name);
+        let Some(at) = list.iter().position(|p| same_place(p, dst)) else { return list };
+        list[at] = format!("{GROUP_PREFIX}{name}");
+        groups.insert(name, vec![dst.to_string(), src.to_string()]);
+    }
+    list.retain(|p| !same_place(p, src));
+    list
+}
+
+// Saca una app del grupo y la deja en la grilla; un grupo de una sola app se disuelve. Devuelve si el grupo sigue.
+pub fn take_out(mut list: Vec<String>, groups: &mut Groups, name: &str, item: &str, before: Option<&str>) -> (Vec<String>, bool) {
+    let pin = format!("{GROUP_PREFIX}{name}");
+    let Some(members) = groups.get_mut(name) else { return (list, false) };
+    members.retain(|m| !same_place(m, item));
+    let alive = members.len() > 1;
+    if !alive {
+        let rest = groups.remove(name).unwrap_or_default();
+        if let Some(at) = list.iter().position(|p| *p == pin) {
+            list.splice(at..=at, rest);
+        }
+    }
+    let before = before.filter(|b| alive || *b != pin);
+    (move_pin(list, item, before), alive)
+}
+
+pub fn ungroup(mut list: Vec<String>, groups: &mut Groups, name: &str) -> Vec<String> {
+    let rest = groups.remove(name).unwrap_or_default();
+    if let Some(at) = list.iter().position(|p| group_name(p) == Some(name)) {
+        list.splice(at..=at, rest);
+    }
+    list
+}
+
+pub fn rename_group(mut list: Vec<String>, groups: &mut Groups, old: &str, wanted: &str) -> (Vec<String>, String) {
+    let wanted = wanted.trim().trim_end_matches(['\\', '/']);
+    if wanted.is_empty() || wanted == old {
+        return (list, old.to_string());
+    }
+    let Some(members) = groups.remove(old) else { return (list, old.to_string()) };
+    let name = free_name(groups, wanted);
+    groups.insert(name.clone(), members);
+    list.iter_mut().filter(|p| group_name(p) == Some(old)).for_each(|p| *p = format!("{GROUP_PREFIX}{name}"));
+    (list, name)
+}
+
+// Un cambio no puede empujar nada fuera de lo que se ve.
+pub fn fits(before: &[String], after: &[String], groups: &Groups) -> bool {
+    let count = |l: &[String]| l.iter().filter(|p| in_grid(p)).count();
+    let max = PIN_COLS * PIN_ROWS;
+    count(after) <= count(before).max(max) && groups.values().all(|m| m.len() <= max)
+}
+
+// `None` si el archivo existe y está roto: no se escribe encima.
+pub fn read_groups(path: &std::path::Path) -> Option<Groups> {
+    match std::fs::read_to_string(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Groups::new()),
+        Err(_) => None,
+        Ok(text) => serde_json::from_str(&text).ok(),
+    }
+}
+
+pub fn save_groups(path: &std::path::Path, groups: &Groups) -> std::io::Result<()> {
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(groups).map_err(std::io::Error::other)?)?;
     std::fs::rename(&tmp, path)
 }
 
@@ -283,6 +399,60 @@ pub fn layout(scale: f32) -> Layout {
     let footer = R { x: 0, y: body_bottom + px(12, scale), w, h: px(FOOTER_DIP, scale) };
     let power = R { x: w - pad - px(40, scale), y: footer.y + (footer.h - px(40, scale)) / 2, w: px(40, scale), h: px(40, scale) };
     Layout { size: (w, footer.y + footer.h), search, header, all_button, cells, rows, footer, power, divider, places }
+}
+
+#[cfg(test)]
+mod group_tests {
+    use super::*;
+
+    fn app(n: &str) -> String {
+        format!(r"shell:AppsFolder\{n}")
+    }
+
+    #[test]
+    fn dropping_an_app_on_another_makes_a_group_and_taking_one_out_dissolves_it() {
+        let mut g = Groups::new();
+        let list = merge(vec![app("a"), app("b"), app("c")], &mut g, &app("c"), &app("a"), "Group");
+        assert_eq!(list, ["group:Group".to_string(), app("b")]);
+        assert_eq!(g["Group"], [app("a"), app("c")]);
+        let list = merge(list, &mut g, &app("b"), "group:Group", "Group");
+        assert_eq!(g["Group"].len(), 3);
+        let (list, alive) = take_out(list, &mut g, "Group", &app("b"), None);
+        assert!(alive);
+        let (list, alive) = take_out(list, &mut g, "Group", &app("c"), Some("group:Group"));
+        assert!(!alive && g.is_empty());
+        assert_eq!(list, [app("a"), app("b"), app("c")]);
+    }
+
+    #[test]
+    fn shortcuts_live_in_the_grid_and_can_be_grouped() {
+        let mut g = Groups::new();
+        let list = merge(vec![app("a"), r"C:\s\Flow.lnk".to_string()], &mut g, r"C:\s\Flow.lnk", &app("a"), "G");
+        assert_eq!(list, ["group:G"]);
+        assert!(in_grid(r"C:\s\Flow.lnk") && !in_grid(r"C:\s"));
+    }
+
+    #[test]
+    fn nothing_overflows_the_grid() {
+        let full: Vec<String> = (0..17).map(|i| app(&i.to_string())).chain(["group:G".to_string()]).collect();
+        let mut g = Groups::from([("G".to_string(), vec![app("x"), app("y")])]);
+        let before = g.clone();
+        let after = ungroup(full.clone(), &mut g, "G");
+        assert!(!fits(&full, &after, &g));
+        assert!(fits(&full, &full, &before));
+    }
+
+    #[test]
+    fn reorder_rename_and_ungroup() {
+        let mut g = Groups::from([("Group".to_string(), vec![app("a"), app("b")]), ("TV".to_string(), vec![app("d"), app("e")])]);
+        let list = vec!["group:Group".to_string(), app("c"), "group:TV".to_string()];
+        let list = move_pin(list, &app("c"), Some("group:Group"));
+        assert_eq!(list[0], app("c"));
+        let (list, name) = rename_group(list, &mut g, "Group", " tv ");
+        assert_eq!(name, "tv 2");
+        assert_eq!(list[1], "group:tv 2");
+        assert_eq!(ungroup(list, &mut g, "tv 2"), [app("c"), app("a"), app("b"), "group:TV".to_string()]);
+    }
 }
 
 #[cfg(test)]

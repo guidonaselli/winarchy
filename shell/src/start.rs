@@ -1,7 +1,8 @@
 // Menú Inicio propio: pineados, todas las apps (AppsFolder), búsqueda por teclado y energía.
 // Sin Explorer no existe el Inicio de Windows; esta ventana lo reemplaza y se cierra al perder el foco.
 // Pineados: apps en la grilla y carpetas, archivos o .url en la franja de lugares; se anclan soltándolos sobre el logo del dock y se quitan con el menú contextual.
-// shortcut: sin recomendados ni recientes (Recent está vacío sin Explorer), sin renombrar ni reordenar, y agregar un lugar solo por arrastre; sumar si hace falta.
+// Grupos: soltar una app sobre otra los crea; soltar entre celdas reordena.
+// shortcut: sin recomendados ni recientes (Recent está vacío sin Explorer), los lugares no se reordenan y se agregan solo por arrastre; sumar si hace falta.
 use crate::dock::{approach, blend, draw_label, draw_text, ease, fill_round_a, style, HOVER_MS};
 use crate::i18n::{t, K};
 use crate::layout::{px, R};
@@ -34,6 +35,7 @@ pub const CLASS: PCWSTR = w!("WinarchyShellStart");
 
 static APPS: Mutex<Vec<App>> = Mutex::new(Vec::new());
 static ICONS: Mutex<Option<HashMap<String, crate::dock::Icon>>> = Mutex::new(None);
+static GROUPS_PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 static PINS_PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 static LOADING: AtomicBool = AtomicBool::new(false);
 static HWND_ATOMIC: AtomicIsize = AtomicIsize::new(0);
@@ -71,6 +73,22 @@ struct Menu {
     anim_on: bool,
     in_menu: bool,
     pins_path: std::path::PathBuf,
+    group: Option<String>,
+    rename: Option<model::Search>,
+    drag: Option<Drag>,
+}
+
+struct Drag {
+    open: String,
+    from: (i32, i32),
+    moved: bool,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+enum Drop {
+    Merge(usize),
+    Before(usize),
+    Out,
 }
 
 thread_local! {
@@ -98,8 +116,12 @@ fn saved_list(path: &std::path::Path, apps: &[App]) -> Vec<String> {
 fn view(m: &Menu) -> View {
     let apps = APPS.lock().unwrap().clone();
     let saved = saved_list(&m.pins_path, &apps);
-    let cat = model::catalog(&apps, &saved);
-    let (items, grid_len) = if !m.search.text.trim().is_empty() {
+    let cat = model::catalog(&apps, &with_members(&saved));
+    let (items, grid_len) = if let Some(name) = m.group.as_ref().filter(|_| m.search.text.trim().is_empty()) {
+        let items: Vec<usize> = groups().get(name).into_iter().flatten().filter_map(|o| cat.iter().position(|a| a.open.eq_ignore_ascii_case(o))).take(model::PIN_COLS * model::PIN_ROWS).collect();
+        let n = items.len();
+        (items, n)
+    } else if !m.search.text.trim().is_empty() {
         let found = model::filter(&cat, &m.search.text);
         let n = found.len();
         (found, n)
@@ -114,6 +136,116 @@ fn view(m: &Menu) -> View {
     View { cat, items, grid_len }
 }
 
+// Pines y miembros de grupos: un miembro que no es app también necesita nombre e ícono.
+fn with_members(saved: &[String]) -> Vec<String> {
+    saved.iter().cloned().chain(groups().into_values().flatten()).collect()
+}
+
+fn groups() -> model::Groups {
+    GROUPS_PATH.get().and_then(|p| model::read_groups(p)).unwrap_or_default()
+}
+
+// Escribe grupos antes que pines: un pin nunca queda apuntando a un grupo que no existe.
+fn edit_groups(f: impl FnOnce(Vec<String>, &mut model::Groups) -> Vec<String>) {
+    let Some(path) = GROUPS_PATH.get() else { return };
+    let Some(mut all) = model::read_groups(path) else { return };
+    let old = all.clone();
+    let saved = edit_pins(|base| {
+        let next = f(base.clone(), &mut all);
+        if model::fits(&base, &next, &all) && model::save_groups(path, &all).is_ok() { next } else { base }
+    });
+    if !saved {
+        let _ = model::save_groups(path, &old);
+    }
+}
+
+fn open_group(name: Option<String>) {
+    with(|m| {
+        m.group = name;
+        m.rename = None;
+        m.search = Default::default();
+        m.all = false;
+        m.sel = None;
+        m.hover = None;
+        m.drag = None;
+    });
+    unsafe {
+        let _ = ReleaseCapture();
+    }
+    paint();
+}
+
+fn commit_rename() {
+    let Some((old, wanted)) = with(|m| Some((m.group.clone()?, m.rename.take()?.text))).flatten() else { return };
+    let mut name = old.clone();
+    edit_groups(|base, all| {
+        let (list, new) = model::rename_group(base, all, &old, &wanted);
+        name = new;
+        list
+    });
+    if !groups().contains_key(&name) {
+        name = old;
+    }
+    with(|m| m.group = Some(name));
+    paint();
+}
+
+// Zona central de una celda: agrupar; bordes: reordenar. Dentro de un grupo, soltar fuera de la grilla saca la app.
+fn drop_at(x: i32, y: i32, dragged: &str) -> Option<Drop> {
+    let (scale, in_group, len) = with(|m| (m.scale, m.group.is_some(), view(m).grid_len))?;
+    let l = model::layout(scale);
+    let cell = l.cells.iter().position(|r| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h);
+    match cell {
+        None => in_group.then_some(Drop::Out),
+        Some(n) => {
+            let r = l.cells[n];
+            Some(if n >= len {
+                Drop::Before(len)
+            } else if x < r.x + r.w / 4 {
+                Drop::Before(n)
+            } else if x >= r.x + r.w * 3 / 4 {
+                Drop::Before(n + 1)
+            } else if in_group || model::group_name(dragged).is_some() {
+                Drop::Before(if x < r.x + r.w / 2 { n } else { n + 1 })
+            } else {
+                Drop::Merge(n)
+            })
+        }
+    }
+}
+
+fn drop_drag(open: String, target: Drop) {
+    let Some((group, shown)) = with(|m| {
+        let v = view(m);
+        (m.group.clone(), v.items.iter().take(v.grid_len).map(|i| v.cat[*i].open.clone()).collect::<Vec<_>>())
+    }) else {
+        return;
+    };
+    match (group, target) {
+        (Some(name), Drop::Out) => {
+            edit_groups(|base, all| model::take_out(base, all, &name, &open, None).0);
+            open_group(None);
+        }
+        (Some(name), Drop::Before(n)) => edit_groups(|base, all| {
+            if let Some(members) = all.get_mut(&name) {
+                *members = model::move_pin(std::mem::take(members), &open, shown.get(n).map(String::as_str));
+            }
+            base
+        }),
+        (None, Drop::Before(n)) => {
+            edit_pins(|base| model::move_pin(base, &open, shown.get(n).map(String::as_str)));
+        }
+        (None, Drop::Merge(n)) => {
+            if let Some(dst) = shown.get(n) {
+                edit_groups(|base, all| model::merge(base, all, &open, dst, t(K::StartGroupName)));
+            }
+        }
+        _ => {}
+    }
+    with(|m| m.sel = None);
+    paint();
+}
+
 fn list_mode(m: &Menu) -> bool {
     m.all || !m.search.text.trim().is_empty()
 }
@@ -121,6 +253,7 @@ fn list_mode(m: &Menu) -> bool {
 // Se crea oculto al arrancar la shell; `root` es la raíz de Winarchy (de ahí sale `state/`).
 pub fn init(root: &std::path::Path, theme: &Theme) {
     let _ = PINS_PATH.set(root.join("state").join("start-pins.json"));
+    let _ = GROUPS_PATH.set(root.join("state").join("start-groups.json"));
     unsafe {
         let Ok(inst) = GetModuleHandleW(PCWSTR::null()) else { return };
         let class = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst.into(), hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), lpszClassName: CLASS, style: CS_DBLCLKS, ..Default::default() };
@@ -131,7 +264,7 @@ pub fn init(root: &std::path::Path, theme: &Theme) {
         HWND_ATOMIC.store(hwnd.0 as isize, Ordering::Relaxed);
         let m = Menu {
             hwnd, theme: theme.clone(), scale: 1.0, pos: (0, 0), mon: (0, 0, 0, 0), anchor: Default::default(), bottom: true, open: false, opened_at: std::time::Instant::now(), vis: 0.0, all: false, search: Default::default(),
-            sel: None, scroll: 0, hover: None, hover_t: 0.0, mouse: (-1, -1), last: None, anim_on: false, in_menu: false, pins_path: root.join("state").join("start-pins.json"),
+            sel: None, scroll: 0, hover: None, hover_t: 0.0, mouse: (-1, -1), last: None, anim_on: false, in_menu: false, pins_path: root.join("state").join("start-pins.json"), group: None, rename: None, drag: None,
         };
         MENU.with(|c| *c.borrow_mut() = Some(m));
     }
@@ -153,9 +286,10 @@ fn refresh() {
                 *LOADED_AT.lock().unwrap() = Some(std::time::Instant::now());
                 notify();
                 let saved = PINS_PATH.get().map_or_else(Vec::new, |p| saved_list(p, &apps));
-                let cat = model::catalog(&apps, &saved);
+                let cat = model::catalog(&apps, &with_members(&saved));
                 let (grid, places) = model::pinned(&cat, &saved);
-                let order = places.iter().chain(&grid).copied().chain((0..apps.len()).filter(|i| !grid.contains(i)));
+                let members = (apps.len()..cat.len()).filter(|i| !grid.contains(i) && !places.contains(i));
+                let order = places.iter().chain(&grid).copied().chain(members).chain((0..apps.len()).filter(|i| !grid.contains(i)));
                 for (n, i) in order.enumerate() {
                     cache_icon(&cat[i].open);
                     if n % 12 == 11 {
@@ -200,7 +334,7 @@ fn fetch_place_icons() {
         use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         if let Some(model::Saved::Ok(saved)) = PINS_PATH.get().map(|p| model::read_pins(p)) {
-            saved.iter().filter(|o| !model::is_app(o)).for_each(|o| cache_icon(o));
+            with_members(&saved).iter().filter(|o| !model::is_app(o) && model::group_name(o).is_none()).for_each(|o| cache_icon(o));
         }
         notify();
         CoUninitialize();
@@ -317,6 +451,9 @@ pub fn toggle(anchor: R, mon: (i32, i32, i32, i32), bottom: bool, scale: f32, th
         m.scroll = 0;
         m.sel = None;
         m.hover = None;
+        m.group = None;
+        m.rename = None;
+        m.drag = None;
         m.hwnd
     }) else {
         return;
@@ -447,13 +584,23 @@ fn paint() {
             let (text, color) = if query.is_empty() { (t(K::StartSearch).to_string(), muted) } else if with(|m| m.search.selected) == Some(true) { (query.clone(), rgb(&theme.accent)) } else { (format!("{query}|"), fg) };
             draw_text(buf, w, h, R { x: l.search.x + pad_text, ..l.search }, &text, &theme.font_family, scale, color, font, DT_LEFT);
 
-            let heading = if !query.is_empty() { "" } else if all { t(K::StartAllApps).trim_end_matches(['>', ' ']) } else { t(K::StartPinned) };
-            draw_text(buf, w, h, R { x: l.header.x + pad_text, ..l.header }, heading, &theme.font_family, scale, fg, font, DT_LEFT);
+            let (group, rename, drag, mouse) = with(|m| (m.group.clone(), m.rename.as_ref().map(|r| r.text.clone()), m.drag.as_ref().filter(|d| d.moved).map(|d| d.open.clone()), m.mouse)).unwrap_or_default();
+            let heading = match (&rename, &group) {
+                _ if !query.is_empty() => String::new(),
+                (Some(text), _) => format!("{text}|"),
+                (None, Some(name)) => name.clone(),
+                _ if all => t(K::StartAllApps).trim_end_matches(['>', ' ']).to_string(),
+                _ => t(K::StartPinned).to_string(),
+            };
+            if rename.is_some() {
+                shade(buf, R { w: l.all_button.x - l.header.x - pad_text, ..l.header }, 0.08);
+            }
+            draw_text(buf, w, h, R { x: l.header.x + pad_text, ..l.header }, &heading, &theme.font_family, scale, fg, font, DT_LEFT);
             if query.is_empty() {
                 if hover == Some(Hit::All) {
                     shade(buf, l.all_button, 0.10 * ease(hover_t));
                 }
-                draw_label(buf, w, h, l.all_button, if all { t(K::StartBack) } else { t(K::StartAllApps) }, &theme.font_family, scale, fg, font - 1);
+                draw_label(buf, w, h, l.all_button, if all || group.is_some() { t(K::StartBack) } else { t(K::StartAllApps) }, &theme.font_family, scale, fg, font - 1);
             }
 
             let side = px(ICON_DIP, scale);
@@ -480,14 +627,46 @@ fn paint() {
                     if on(Hit::Cell(n), n) {
                         shade(buf, *cell, if sel == Some(n) { 0.16 } else { 0.10 * ease(hover_t) });
                     }
-                    if let Some(p) = icon_pixels(&app.open, side) {
-                        blit(buf, (w, h), cell.x + (cell.w - side) / 2, cell.y + px(10, scale), side, &p);
+                    let at = (cell.x + (cell.w - side) / 2, cell.y + px(10, scale));
+                    if let Some(name) = model::group_name(&app.open) {
+                        shade(buf, R { x: at.0 - px(4, scale), y: at.1 - px(4, scale), w: side + px(8, scale), h: side + px(8, scale) }, 0.12);
+                        let mini = (side - px(2, scale)) / 2;
+                        for (k, member) in groups().get(name).into_iter().flatten().take(4).enumerate() {
+                            if let Some(p) = icon_pixels(member, mini) {
+                                blit(buf, (w, h), at.0 + (k % 2) as i32 * (side - mini), at.1 + (k / 2) as i32 * (side - mini), mini, &p);
+                            }
+                        }
+                    } else if let Some(p) = icon_pixels(&app.open, side) {
+                        blit(buf, (w, h), at.0, at.1, side, &p);
                     }
                     let label = R { x: cell.x + px(2, scale), y: cell.y + px(10, scale) + side + px(4, scale), w: cell.w - px(4, scale), h: px(22, scale) };
                     draw_label(buf, w, h, label, &app.name, &theme.font_family, scale, fg, font - 2);
                 }
                 fill_round_a(buf, w, h, l.divider, 0, fg, 0.10);
-                if items.len() == v.grid_len {
+                if let Some(open) = &drag {
+                    match drop_at(mouse.0, mouse.1, open) {
+                        Some(Drop::Merge(n)) => {
+                            if v.items.get(n).is_some_and(|i| !apps[*i].open.eq_ignore_ascii_case(open)) {
+                                fill_round_a(buf, w, h, l.cells[n], px(8, scale), accent, 0.30);
+                            }
+                        }
+                        Some(Drop::Before(n)) => {
+                            let after = n >= v.grid_len || (n > 0 && n % model::PIN_COLS == 0 && mouse.0 > w / 2);
+                            if let Some(r) = l.cells.get(if after { n.saturating_sub(1) } else { n }) {
+                                let x = if after { r.x + r.w - px(3, scale) } else { r.x };
+                                fill_round_a(buf, w, h, R { x, y: r.y + px(8, scale), w: px(3, scale), h: r.h - px(16, scale) }, px(1, scale), accent, 1.0);
+                            }
+                        }
+                        _ => {}
+                    }
+                    let at = (mouse.0 - side / 2, mouse.1 - side / 2);
+                    if let Some(p) = icon_pixels(open, side) {
+                        blit(buf, (w, h), at.0, at.1, side, &p);
+                    } else {
+                        fill_round_a(buf, w, h, R { x: at.0, y: at.1, w: side, h: side }, px(8, scale), accent, 0.60);
+                    }
+                }
+                if group.is_none() && items.len() == v.grid_len {
                     let hint = R { w: l.divider.w, ..l.places[0] };
                     draw_text(buf, w, h, R { x: hint.x + pad_text, ..hint }, t(K::StartPlacesHint), &theme.font_family, scale, muted, font - 2, DT_LEFT);
                 }
@@ -570,7 +749,11 @@ fn publish(hwnd: HWND, l: &model::Layout, v: &View, is_list: bool, scroll: usize
     nodes.push(("search".to_string(), search));
     if query.trim().is_empty() {
         let mut toggle = accesskit::Node::new(accesskit::Role::Button);
-        toggle.set_label(if all { t(K::StartPinned) } else { t(K::StartAllApps) }.trim_end_matches(['>', ' ']).to_string());
+        let group = with(|m| m.group.clone().map(|n| m.rename.as_ref().map_or(n, |r| r.text.clone()))).flatten();
+        toggle.set_label(match group {
+            Some(name) => format!("{} ({name})", t(K::StartBack).trim_start_matches(['<', ' '])),
+            None => if all { t(K::StartPinned) } else { t(K::StartAllApps) }.trim_end_matches(['>', ' ']).to_string(),
+        });
         toggle.set_bounds(bounds(&l.all_button));
         toggle.add_action(accesskit::Action::Click);
         nodes.push(("all".to_string(), toggle));
@@ -599,7 +782,8 @@ fn hit_at(x: i32, y: i32) -> Option<Hit> {
     if list {
         l.rows.iter().position(inside).map(|n| Hit::Row(scroll + n))
     } else {
-        l.cells.iter().position(inside).map(Hit::Cell).or_else(|| l.places.iter().position(inside).map(Hit::Chip))
+        let len = with(|m| view(m).grid_len)?;
+        l.cells.iter().take(len).position(inside).map(Hit::Cell).or_else(|| l.places.iter().position(inside).map(Hit::Chip))
     }
 }
 
@@ -622,6 +806,9 @@ fn open_at(position: usize) -> Option<String> {
 
 fn launch_at(position: usize) {
     if let Some(open) = open_at(position) {
+        if let Some(name) = model::group_name(&open) {
+            return open_group(Some(name.to_string()));
+        }
         let elevate = unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 && GetKeyState(VK_SHIFT.0 as i32) < 0 } && crate::dock_menu::elevatable(&open);
         close();
         if elevate {
@@ -636,11 +823,14 @@ fn launch_at(position: usize) {
 unsafe fn item_menu(position: usize, at: (i32, i32)) {
     let Some(open) = open_at(position) else { return };
     let pinned = PINS_PATH.get().is_some_and(|p| matches!(model::read_pins(p), model::Saved::Ok(v) if v.iter().any(|o| o.eq_ignore_ascii_case(&open))));
-    let pinnable = pinned || model::is_app(&open);
-    let elevatable = crate::dock_menu::elevatable(&open);
+    let in_group = with(|m| m.group.clone().filter(|_| !list_mode(m))).flatten();
+    let group = model::group_name(&open).map(str::to_string);
+    let pinnable = pinned || in_group.is_some() || model::is_app(&open);
+    let elevatable = group.is_none() && crate::dock_menu::elevatable(&open);
     let mut entries = Vec::new();
     if pinnable {
-        entries.push((t(if pinned { K::StartUnpin } else { K::StartPin }).to_string(), false));
+        let label = if in_group.is_some() { K::StartLeaveGroup } else if group.is_some() { K::StartUngroup } else if pinned { K::StartUnpin } else { K::StartPin };
+        entries.push((t(label).to_string(), false));
     }
     if elevatable {
         entries.push((t(K::MenuElevate).to_string(), true));
@@ -665,7 +855,16 @@ unsafe fn item_menu(position: usize, at: (i32, i32)) {
             crate::dock_menu::launch_elevated(&open, "");
         }
         Some(false) => {
-            edit_pins(|base| if pinned { model::unpin(base, &open) } else { model::pin(base, &open) });
+            if let Some(name) = &in_group {
+                drop_drag(open.clone(), Drop::Out);
+                if groups().contains_key(name) {
+                    open_group(Some(name.clone()));
+                }
+            } else if let Some(name) = &group {
+                edit_groups(|base, all| model::ungroup(base, all, name));
+            } else {
+                edit_pins(|base| if pinned { model::unpin(base, &open) } else { model::pin(base, &open) });
+            }
             with(|m| m.sel = None);
             paint();
         }
@@ -686,7 +885,13 @@ fn selection_origin() -> Option<(usize, (i32, i32))> {
 }
 
 fn set_all(all: bool) {
+    unsafe {
+        let _ = ReleaseCapture();
+    }
     with(|m| {
+        m.group = None;
+        m.rename = None;
+        m.drag = None;
         m.all = all;
         m.scroll = 0;
         m.sel = None;
@@ -784,8 +989,42 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             }
             return LRESULT(0);
         }
+        WM_LBUTTONDOWN => {
+            let (x, y) = client(lp);
+            if with(|s| s.rename.is_some()) == Some(true) {
+                commit_rename();
+            }
+            if let Some(hit @ Hit::Cell(_)) = hit_at(x, y) {
+                if let Some(open) = position_of(hit).and_then(open_at) {
+                    with(|s| s.drag = Some(Drag { open, from: (x, y), moved: false }));
+                    SetCapture(h);
+                }
+            }
+            return LRESULT(0);
+        }
+        WM_CAPTURECHANGED => {
+            if with(|s| s.drag.take().is_some_and(|d| d.moved)) == Some(true) {
+                paint();
+            }
+            return LRESULT(0);
+        }
         WM_MOUSEMOVE => {
             let (x, y) = client(lp);
+            let slack = GetSystemMetrics(SM_CXDRAG).max(4);
+            let dragging = with(|s| {
+                let d = s.drag.as_mut()?;
+                d.moved |= (x - d.from.0).abs() > slack || (y - d.from.1).abs() > slack;
+                d.moved.then(|| {
+                    s.mouse = (x, y);
+                    s.hover = None;
+                })
+            })
+            .flatten()
+            .is_some();
+            if dragging {
+                paint();
+                return LRESULT(0);
+            }
             // repintar bajo un mouse quieto también manda WM_MOUSEMOVE: eso no devuelve el resaltado
             if with(|s| std::mem::replace(&mut s.mouse, (x, y))) == Some((x, y)) {
                 return LRESULT(0);
@@ -810,7 +1049,32 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         }
         WM_LBUTTONUP => {
             let (x, y) = client(lp);
+            let drag = with(|s| s.drag.take()).flatten();
+            let _ = ReleaseCapture();
+            if let Some(d) = drag.filter(|d| d.moved) {
+                match drop_at(x, y, &d.open) {
+                    Some(target) => drop_drag(d.open, target),
+                    None => paint(),
+                }
+                return LRESULT(0);
+            }
+            let in_group = with(|s| s.group.is_some() && s.search.text.trim().is_empty()) == Some(true);
             match hit_at(x, y) {
+                Some(Hit::All) if in_group => open_group(None),
+                None if in_group => {
+                    let header = with(|s| model::layout(s.scale).header).unwrap_or(R { x: 0, y: 0, w: 0, h: 0 });
+                    if y >= header.y && y < header.y + header.h && x >= header.x {
+                        with(|s| {
+                            let mut text = model::Search::default();
+                            text.apply(model::Edit::Insert(s.group.as_deref().unwrap_or_default()));
+                            text.apply(model::Edit::SelectAll);
+                            s.rename = Some(text);
+                        });
+                        paint();
+                    } else {
+                        open_group(None);
+                    }
+                }
                 Some(Hit::All) => set_all(!with(|s| s.all).unwrap_or(false)),
                 Some(Hit::Power) => power_menu(),
                 Some(hit @ (Hit::Cell(_) | Hit::Row(_) | Hit::Chip(_))) => position_of(hit).map_or((), launch_at),
@@ -832,12 +1096,44 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             }
             return LRESULT(0);
         }
+        WM_KEYDOWN if with(|s| s.rename.is_some()) == Some(true) => {
+            match VIRTUAL_KEY(wp.0 as u16) {
+                VK_RETURN => commit_rename(),
+                VK_ESCAPE => {
+                    with(|s| s.rename = None);
+                    paint();
+                }
+                VK_BACK => {
+                    with(|s| s.rename.as_mut().map(|r| r.apply(model::Edit::Backspace)));
+                    paint();
+                }
+                _ => {}
+            }
+            return LRESULT(0);
+        }
+        WM_CHAR if with(|s| s.rename.is_some()) == Some(true) => {
+            if let Some(c) = char::from_u32(wp.0 as u32).filter(|c| !c.is_control()) {
+                with(|s| s.rename.as_mut().map(|r| r.apply(model::Edit::Insert(c.encode_utf8(&mut [0; 4])))));
+                paint();
+            }
+            return LRESULT(0);
+        }
         WM_KEYDOWN => {
             if matches!(VIRTUAL_KEY(wp.0 as u16), VK_HOME | VK_END | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN) {
                 with(|s| s.search.apply(model::Edit::Deselect));
             }
             match VIRTUAL_KEY(wp.0 as u16) {
                 VK_HOME | VK_END => paint(),
+                VK_F2 if with(|s| s.group.is_some() && s.search.text.is_empty()) == Some(true) => {
+                    with(|s| {
+                        let mut text = model::Search::default();
+                        text.apply(model::Edit::Insert(s.group.as_deref().unwrap_or_default()));
+                        text.apply(model::Edit::SelectAll);
+                        s.rename = Some(text);
+                    });
+                    paint();
+                }
+                VK_ESCAPE if with(|s| s.group.is_some() && s.search.text.is_empty()) == Some(true) => open_group(None),
                 VK_ESCAPE => {
                     if with(|s| s.search.text.is_empty()).unwrap_or(true) {
                         close();
@@ -898,10 +1194,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 }
                 if key == "power" {
                     power_menu();
+                } else if key == "all" && with(|s| s.group.is_some()) == Some(true) {
+                    open_group(None);
                 } else if key == "all" {
                     set_all(!with(|s| s.all).unwrap_or(false));
                 } else if key == "search" {
                     continue;
+                } else if let Some(name) = model::group_name(&key) {
+                    open_group(Some(name.to_string()));
                 } else {
                     close();
                     crate::dock_menu::launch(&key, "");
