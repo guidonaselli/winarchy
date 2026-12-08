@@ -197,12 +197,23 @@ AltTabOpened := false
 if !DllCall('user32\SetWinEventHook', 'uint', 3, 'uint', 3, 'ptr', 0, 'ptr', CallbackCreate((*) => SetTimer(AltTabRemember, -200), , 7), 'uint', 0, 'uint', 0, 'uint', 2, 'ptr')
     WLog('ERROR Alt+Tab: sin aviso de foco, el orden de uso solo aprende al abrirlo')
 
-AltTabStep(dir, cancel := false) {
+OnMessage(0x8000 + 23, (hwnd, *) => SetTimer(AltTabStep.Bind(0, false, hwnd), -1))   ; clic en el conmutador
+
+AltTabStep(dir, cancel := false, pick := 0) {
     global AltTabOpened
     ; Sin Critical, un Tab o la suelta de Alt interrumpen al paso que espera a komorebi y el conmutador queda abierto.
     Critical
     static list := [], idx := -1, shown := false   ; idx -1: no hay conmutador abierto
     if !dir {
+        if pick {
+            found := 0
+            for i, hwnd in list
+                if hwnd = pick
+                    found := i
+            if idx < 0 || !found   ; ya se cerró, o es de una lista vieja
+                return
+            idx := found - 1
+        }
         SetTimer(AltTabRelease, 0)
         if shown
             ShellIsland('switcher.hide')

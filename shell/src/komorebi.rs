@@ -53,6 +53,7 @@ impl Mode {
 // El ciclo, el menú de layouts y su persistencia viven en AHK; la shell solo le avisa con un mensaje a su ventana oculta.
 pub const WM_CYCLE_MODE: u32 = 0x8000 + 21;
 pub const WM_LAYOUT_MENU: u32 = 0x8000 + 22;
+pub const WM_SWITCHER_PICK: u32 = 0x8000 + 23;
 
 fn ahk_window() -> Option<HWND> {
     use windows::core::w;
@@ -318,11 +319,11 @@ pub fn layout_menu(switch_to: Option<(usize, usize)>, root: std::path::PathBuf) 
     });
 }
 
-fn tell_ahk(message: u32, wparam: usize) {
+pub fn tell_ahk(message: u32, wparam: usize) {
     use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, GetWindowThreadProcessId};
     if let Some(h) = ahk_window() {
         unsafe {
-            // el menú necesita el foco y el clic lo recibió la shell
+            // AHK needs the foreground right and the shell is the one that got the click
             let mut pid = 0;
             GetWindowThreadProcessId(h, Some(&mut pid));
             let _ = AllowSetForegroundWindow(pid);

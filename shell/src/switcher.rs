@@ -11,6 +11,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const COLS: usize = 5;
@@ -23,6 +24,7 @@ const PAD_DIP: i32 = 12;
 const MAX_TITLE: usize = 26;
 const CLASS: PCWSTR = w!("WinarchySwitcher");
 const WM_ICONS: u32 = WM_APP + 1;
+const WM_MOUSELEAVE: u32 = 0x02A3;
 
 type Icons = Vec<Option<crate::dock::Icon>>;
 static LOADED: Mutex<Option<(Vec<isize>, Icons)>> = Mutex::new(None);
@@ -39,6 +41,8 @@ struct Switcher {
     mon: (i32, i32, i32, i32),
     scale: f32,
     theme: Option<Theme>,
+    sel: usize,
+    hover: Option<usize>,
 }
 
 thread_local! {
@@ -48,10 +52,10 @@ thread_local! {
 pub fn init() {
     unsafe {
         let Ok(inst) = GetModuleHandleW(PCWSTR::null()) else { return };
-        let class = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst.into(), lpszClassName: CLASS, ..Default::default() };
+        let class = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst.into(), lpszClassName: CLASS, hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() };
         RegisterClassW(&class);
         // Sin layered: DWM no compone miniaturas dentro de una ventana con alfa por píxel.
-        let ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
+        let ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
         let Ok(hwnd) = CreateWindowExW(ex, CLASS, w!("Winarchy Switcher"), WS_POPUP, 0, 0, 1, 1, None, None, inst, None) else { return };
         SW.with(|c| {
             *c.borrow_mut() = Some(Switcher {
@@ -66,6 +70,8 @@ pub fn init() {
                 mon: (0, 0, 0, 0),
                 scale: 1.0,
                 theme: None,
+                sel: 0,
+                hover: None,
             })
         });
     }
@@ -109,6 +115,7 @@ pub fn show(mon: (i32, i32, i32, i32), scale: f32, theme: &Theme) {
             s.icons = ids.iter().map(|_| None).collect();
             load_icons(s.hwnd, ids.clone());
             s.shown = ids;
+            s.hover = None;
         } else if resized {
             unregister(s);
         }
@@ -214,6 +221,30 @@ fn cell_rect(g: &Geo, i: usize) -> R {
 }
 
 
+fn cell_at(g: &Geo, n: usize, x: i32, y: i32) -> Option<usize> {
+    (0..n).find(|&i| {
+        let c = cell_rect(g, i);
+        x >= c.x && x < c.x + c.w && y >= c.y && y < c.y + c.h
+    })
+}
+
+fn cell_under(s: &Switcher, lp: LPARAM) -> Option<usize> {
+    let g = geometry(s.shown.len(), s.scale, (s.mon.2 - s.mon.0, s.mon.3 - s.mon.1));
+    cell_at(&g, s.shown.len(), (lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32)
+}
+
+unsafe fn set_hover(lp: Option<LPARAM>) {
+    SW.with(|c| {
+        let Ok(mut c) = c.try_borrow_mut() else { return };
+        let Some(s) = c.as_mut() else { return };
+        let hover = lp.and_then(|lp| cell_under(s, lp));
+        if s.hover != hover {
+            s.hover = hover;
+            paint(s, s.sel, false);
+        }
+    });
+}
+
 unsafe fn render_base(buf: &mut [u32], size: (i32, i32), g: &Geo, s: &Switcher, theme: &Theme, scale: f32, sel: usize, colors: ((u8, u8, u8), (u8, u8, u8))) {
     let (w, h) = size;
     let (bg, fg) = colors;
@@ -223,6 +254,9 @@ unsafe fn render_base(buf: &mut [u32], size: (i32, i32), g: &Geo, s: &Switcher, 
     let radius = px((10.0 * g.factor).round().max(1.0) as i32, scale);
     fill_round_a(buf, w, h, hl, radius, rgb(&theme.accent), 0.35);
     fill_round_a(buf, w, h, hl, radius, fg, 0.08);
+    if let Some(i) = s.hover.filter(|i| *i != sel && *i < s.shown.len()) {
+        fill_round_a(buf, w, h, cell_rect(g, i), radius, fg, 0.12);
+    }
     for (i, title) in s.titles.iter().enumerate() {
         let c = cell_rect(g, i);
         // DWM no tiene miniatura de una ventana oculta (otro workspace): va su ícono en grande
@@ -246,6 +280,7 @@ unsafe fn render_base(buf: &mut [u32], size: (i32, i32), g: &Geo, s: &Switcher, 
 }
 
 unsafe fn paint(s: &mut Switcher, sel: usize, rebuild: bool) {
+    s.sel = sel;
     let Some(theme) = s.theme.as_ref() else { return };
     let (mon, scale) = (s.mon, s.scale);
     let g = geometry(s.shown.len(), scale, (mon.2 - mon.0, mon.3 - mon.1));
@@ -315,6 +350,23 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
     match m {
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_ERASEBKGND => LRESULT(1),
+        WM_MOUSEMOVE => {
+            let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 });
+            set_hover(Some(lp));
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            set_hover(None);
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            // AHK owns the switcher state: it gets the window, not the position
+            let picked = SW.with(|c| c.try_borrow().ok().and_then(|c| c.as_ref().and_then(|s| cell_under(s, lp).map(|i| s.shown[i]))));
+            if let Some(hwnd) = picked {
+                crate::komorebi::tell_ahk(crate::komorebi::WM_SWITCHER_PICK, hwnd as usize);
+            }
+            LRESULT(0)
+        }
         WM_ICONS => {
             icons_ready();
             LRESULT(0)
@@ -349,6 +401,15 @@ mod tests {
         assert_eq!(g.w, g.cols as i32 * g.cell_w + 2 * g.pad);
         assert_eq!(g.h, 2 * g.cell_h + 2 * g.pad);
         assert_eq!(cell_rect(&g, 5).y, g.pad + g.cell_h);
+    }
+
+    #[test]
+    fn a_point_picks_its_cell_and_margins_pick_nothing() {
+        let g = geometry(7, 1.0, (1920, 1080));
+        let c = cell_rect(&g, 5);
+        assert_eq!(cell_at(&g, 7, c.x, c.y), Some(5));
+        assert_eq!(cell_at(&g, 7, g.pad - 1, g.pad), None);
+        assert_eq!(cell_at(&g, 7, g.w - g.pad - 1, g.pad + g.cell_h), None);
     }
 
     #[test]
