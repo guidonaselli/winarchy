@@ -1810,6 +1810,7 @@ fn main() {
         if session_shell {
             if let Some(marker) = &session_marker { let _ = std::fs::remove_file(marker); }
         }
+        text::release();
         if com_initialized {
             windows::Win32::System::Ole::OleUninitialize();
         }

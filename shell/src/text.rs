@@ -214,8 +214,14 @@ impl Drop for Scratch {
     }
 }
 
+thread_local! { static ENGINE: RefCell<Option<Engine>> = const { RefCell::new(None) }; }
+
+// Direct2D released by the TLS destructor during ExitProcess crashes on software rendering (WARP).
+pub fn release() {
+    ENGINE.with(|engine| engine.borrow_mut().take());
+}
+
 fn with_engine<T>(f: impl FnOnce(&mut Engine) -> Result<T>) -> Option<T> {
-    thread_local! { static ENGINE: RefCell<Option<Engine>> = const { RefCell::new(None) }; }
     ENGINE.with(|engine| {
         let mut engine = engine.borrow_mut();
         if engine.is_none() {
