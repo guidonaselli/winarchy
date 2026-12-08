@@ -81,6 +81,7 @@ messages! {
     StartUnpin => ("Unpin from Start", "Desanclar de Inicio"),
     StartUngroup => ("Ungroup", "Desagrupar"),
     StartLeaveGroup => ("Remove from group", "Sacar del grupo"),
+    StartGroupPrevious => ("Group with the previous one", "Agrupar con el anterior"),
     StartGroupName => ("Group", "Grupo"),
     PowerLock => ("Lock", "Bloquear"),
     PowerSleep => ("Sleep", "Suspender"),

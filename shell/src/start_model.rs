@@ -155,6 +155,13 @@ pub fn pinned(cat: &[App], saved: &[String]) -> (Vec<usize>, Vec<usize>) {
             list.push(i);
         }
     }
+    // con la grilla llena ceden primero los accesos directos, que bajan a la franja: ninguna app desaparece por ellos
+    let mut lowered = Vec::new();
+    while grid.len() > PIN_COLS * PIN_ROWS {
+        let Some(at) = grid.iter().rposition(|i| !in_grid_only(&cat[*i].open)) else { break };
+        lowered.push(grid.remove(at));
+    }
+    places.extend(lowered.into_iter().rev());
     grid.truncate(PIN_COLS * PIN_ROWS);
     places.truncate(PLACE_COLS * PLACE_ROWS);
     (grid, places)
@@ -219,6 +226,10 @@ pub fn is_launcher(open: &str) -> bool {
     is_app(open) || open.to_ascii_lowercase().ends_with(".lnk")
 }
 
+fn in_grid_only(open: &str) -> bool {
+    is_app(open) || group_name(open).is_some()
+}
+
 pub fn in_grid(open: &str) -> bool {
     is_launcher(open) || group_name(open).is_some()
 }
@@ -229,6 +240,13 @@ fn free_name(groups: &Groups, wanted: &str) -> String {
         return wanted.to_string();
     }
     (2..).map(|i| format!("{wanted} {i}")).find(|n| !taken(n)).unwrap()
+}
+
+// Soltar al final de la grilla es quedar detrás del último visible, no al final de lo guardado.
+pub fn after_last<'a>(list: &'a [String], last_visible: Option<&String>) -> Option<&'a str> {
+    let last = last_visible?;
+    let at = list.iter().position(|p| same_place(p, last))?;
+    list.get(at + 1).map(String::as_str)
 }
 
 // Mueve un pin delante de `before`; sin `before` va al final.
@@ -430,6 +448,34 @@ mod group_tests {
         let list = merge(vec![app("a"), r"C:\s\Flow.lnk".to_string()], &mut g, r"C:\s\Flow.lnk", &app("a"), "G");
         assert_eq!(list, ["group:G"]);
         assert!(in_grid(r"C:\s\Flow.lnk") && !in_grid(r"C:\s"));
+    }
+
+    #[test]
+    fn a_shortcut_beyond_a_full_grid_stays_visible_in_the_strip() {
+        let saved: Vec<String> = (0..18).map(|i| app(&i.to_string())).chain([r"C:\s\Flow.lnk".to_string()]).collect();
+        let apps: Vec<App> = saved[..18].iter().map(|o| App { name: o.clone(), open: o.clone() }).collect();
+        let cat = catalog(&apps, &saved);
+        let (grid, places) = pinned(&cat, &saved);
+        assert_eq!((grid.len(), places.len()), (18, 1));
+        assert_eq!(cat[places[0]].name, "Flow");
+    }
+
+    #[test]
+    fn a_shortcut_in_the_middle_never_pushes_an_app_out() {
+        let mut saved: Vec<String> = (0..18).map(|i| app(&i.to_string())).collect();
+        saved.insert(3, r"C:\s\Flow.lnk".to_string());
+        let apps: Vec<App> = saved.iter().filter(|o| is_app(o)).map(|o| App { name: o.clone(), open: o.clone() }).collect();
+        let cat = catalog(&apps, &saved);
+        let (grid, places) = pinned(&cat, &saved);
+        assert_eq!((grid.len(), places.len()), (18, 1));
+        assert!(grid.iter().all(|i| is_app(&cat[*i].open)));
+    }
+
+    #[test]
+    fn dropping_at_the_end_stays_before_what_is_hidden() {
+        let list = vec![app("a"), app("b"), app("hidden")];
+        let before = after_last(&list, Some(&app("b"))).map(str::to_string);
+        assert_eq!(move_pin(list, &app("a"), before.as_deref()), [app("b"), app("a"), app("hidden")]);
     }
 
     #[test]

@@ -36,6 +36,9 @@ pub const CLASS: PCWSTR = w!("WinarchyShellStart");
 static APPS: Mutex<Vec<App>> = Mutex::new(Vec::new());
 static ICONS: Mutex<Option<HashMap<String, crate::dock::Icon>>> = Mutex::new(None);
 static GROUPS_PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+// Lo guardado se lee una vez y se relee al abrir o al cambiar: cada repintado lo consulta varias veces.
+static PINS_CACHE: Mutex<Option<Vec<String>>> = Mutex::new(None);
+static GROUPS_CACHE: Mutex<Option<model::Groups>> = Mutex::new(None);
 static PINS_PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 static LOADING: AtomicBool = AtomicBool::new(false);
 static HWND_ATOMIC: AtomicIsize = AtomicIsize::new(0);
@@ -84,6 +87,13 @@ struct Drag {
     moved: bool,
 }
 
+#[derive(Clone, Copy)]
+enum Pick {
+    Group,
+    Pin,
+    Elevate,
+}
+
 #[derive(Clone, PartialEq, Debug)]
 enum Drop {
     Merge(usize),
@@ -106,10 +116,21 @@ struct View {
 }
 
 fn saved_list(path: &std::path::Path, apps: &[App]) -> Vec<String> {
+    if let Some(v) = PINS_CACHE.lock().unwrap().clone() {
+        return v;
+    }
     match model::read_pins(path) {
-        model::Saved::Ok(v) => v,
+        model::Saved::Ok(v) => {
+            *PINS_CACHE.lock().unwrap() = Some(v.clone());
+            v
+        }
         _ => model::default_pins(apps),
     }
+}
+
+fn forget_saved() {
+    *PINS_CACHE.lock().unwrap() = None;
+    *GROUPS_CACHE.lock().unwrap() = None;
 }
 
 // Lo que muestra hoy el menú: catálogo (apps y lugares anclados) e índices en el orden visible; los primeros `grid_len` van en la grilla y el resto en la franja.
@@ -128,7 +149,10 @@ fn view(m: &Menu) -> View {
     } else if m.all {
         ((0..apps.len()).collect(), apps.len())
     } else {
-        let (mut grid, places) = model::pinned(&cat, &saved);
+        // un grupo cuyas apps se desinstalaron no ocupa celda
+        let all = groups();
+        let alive: Vec<String> = saved.iter().filter(|p| apps.is_empty() || model::group_name(p).is_none_or(|g| all.get(g).is_some_and(|m| m.iter().any(|o| cat.iter().any(|a| a.open.eq_ignore_ascii_case(o)))))).cloned().collect();
+        let (mut grid, places) = model::pinned(&cat, &alive);
         let n = grid.len();
         grid.extend(places);
         (grid, n)
@@ -142,21 +166,30 @@ fn with_members(saved: &[String]) -> Vec<String> {
 }
 
 fn groups() -> model::Groups {
-    GROUPS_PATH.get().and_then(|p| model::read_groups(p)).unwrap_or_default()
+    GROUPS_CACHE.lock().unwrap().get_or_insert_with(|| GROUPS_PATH.get().and_then(|p| model::read_groups(p)).unwrap_or_default()).clone()
 }
 
 // Escribe grupos antes que pines: un pin nunca queda apuntando a un grupo que no existe.
-fn edit_groups(f: impl FnOnce(Vec<String>, &mut model::Groups) -> Vec<String>) {
-    let Some(path) = GROUPS_PATH.get() else { return };
-    let Some(mut all) = model::read_groups(path) else { return };
+fn edit_groups(f: impl FnOnce(Vec<String>, &mut model::Groups) -> Vec<String>) -> bool {
+    let Some(path) = GROUPS_PATH.get() else { return false };
+    let Some(mut all) = model::read_groups(path) else { return false };
     let old = all.clone();
+    let mut applied = false;
     let saved = edit_pins(|base| {
         let next = f(base.clone(), &mut all);
-        if model::fits(&base, &next, &all) && model::save_groups(path, &all).is_ok() { next } else { base }
+        // el pin de una app desinstalada no ocupa celda
+        let apps = APPS.lock().unwrap().clone();
+        let installed = |p: &String| !model::is_app(p) || apps.iter().any(|a| a.open.eq_ignore_ascii_case(p));
+        // con la lista de apps sin cargar se cuenta todo
+        let shown = |l: &[String]| l.iter().filter(|p| apps.is_empty() || model::group_name(p).map_or_else(|| installed(p), |g| all.get(g).is_none_or(|m| m.iter().any(installed)))).cloned().collect::<Vec<_>>();
+        applied = model::fits(&shown(&base), &shown(&next), &all) && model::save_groups(path, &all).is_ok();
+        if applied { next } else { base }
     });
     if !saved {
         let _ = model::save_groups(path, &old);
+        forget_saved();
     }
+    saved && applied
 }
 
 fn open_group(name: Option<String>) {
@@ -223,17 +256,23 @@ fn drop_drag(open: String, target: Drop) {
     };
     match (group, target) {
         (Some(name), Drop::Out) => {
-            edit_groups(|base, all| model::take_out(base, all, &name, &open, None).0);
-            open_group(None);
-        }
-        (Some(name), Drop::Before(n)) => edit_groups(|base, all| {
-            if let Some(members) = all.get_mut(&name) {
-                *members = model::move_pin(std::mem::take(members), &open, shown.get(n).map(String::as_str));
+            if edit_groups(|base, all| model::take_out(base, all, &name, &open, None).0) {
+                open_group(None);
             }
-            base
-        }),
+        }
+        (Some(name), Drop::Before(n)) => {
+            edit_groups(|base, all| {
+                if let Some(members) = all.get_mut(&name) {
+                    *members = model::move_pin(std::mem::take(members), &open, shown.get(n).map(String::as_str));
+                }
+                base
+            });
+        }
         (None, Drop::Before(n)) => {
-            edit_pins(|base| model::move_pin(base, &open, shown.get(n).map(String::as_str)));
+            edit_pins(|base| {
+                let before = shown.get(n).cloned().or_else(|| model::after_last(&base, shown.last()).map(str::to_string));
+                model::move_pin(base, &open, before.as_deref())
+            });
         }
         (None, Drop::Merge(n)) => {
             if let Some(dst) = shown.get(n) {
@@ -350,6 +389,7 @@ fn edit_pins(f: impl FnOnce(Vec<String>) -> Vec<String>) -> bool {
         let _ = std::fs::create_dir_all(dir);
     }
     let ok = model::save_pins(path, &f(base)).is_ok();
+    forget_saved();
     notify();
     fetch_place_icons();
     ok
@@ -432,6 +472,7 @@ pub fn toggle(anchor: R, mon: (i32, i32, i32, i32), bottom: bool, scale: f32, th
     if is_open() {
         return close();
     }
+    forget_saved();
     let stale = LOADED_AT.lock().unwrap().is_none_or(|t| t.elapsed().as_secs() > REFRESH_AFTER_SECS);
     if stale {
         refresh();
@@ -558,6 +599,15 @@ fn user_name() -> String {
     std::env::var("USERNAME").unwrap_or_default()
 }
 
+fn group_icon(buf: &mut [u32], size: (i32, i32), at: (i32, i32), side: i32, scale: f32, name: &str) {
+    let mini = (side - px(2, scale)) / 2;
+    for (k, member) in groups().get(name).into_iter().flatten().take(4).enumerate() {
+        if let Some(p) = icon_pixels(member, mini) {
+            blit(buf, size, at.0 + (k % 2) as i32 * (side - mini), at.1 + (k / 2) as i32 * (side - mini), mini, &p);
+        }
+    }
+}
+
 fn paint() {
     let Some((hwnd, theme, scale, vis, pos, hover, hover_t, query, all, sel, scroll, is_list)) = with(|m| (m.hwnd, m.theme.clone(), m.scale, m.vis, m.pos, m.hover, m.hover_t, m.search.text.clone(), m.all, m.sel, m.scroll, list_mode(m))) else { return };
     unsafe {
@@ -630,12 +680,7 @@ fn paint() {
                     let at = (cell.x + (cell.w - side) / 2, cell.y + px(10, scale));
                     if let Some(name) = model::group_name(&app.open) {
                         shade(buf, R { x: at.0 - px(4, scale), y: at.1 - px(4, scale), w: side + px(8, scale), h: side + px(8, scale) }, 0.12);
-                        let mini = (side - px(2, scale)) / 2;
-                        for (k, member) in groups().get(name).into_iter().flatten().take(4).enumerate() {
-                            if let Some(p) = icon_pixels(member, mini) {
-                                blit(buf, (w, h), at.0 + (k % 2) as i32 * (side - mini), at.1 + (k / 2) as i32 * (side - mini), mini, &p);
-                            }
-                        }
+                        group_icon(buf, (w, h), at, side, scale, name);
                     } else if let Some(p) = icon_pixels(&app.open, side) {
                         blit(buf, (w, h), at.0, at.1, side, &p);
                     }
@@ -660,7 +705,9 @@ fn paint() {
                         _ => {}
                     }
                     let at = (mouse.0 - side / 2, mouse.1 - side / 2);
-                    if let Some(p) = icon_pixels(open, side) {
+                    if let Some(name) = model::group_name(open) {
+                        group_icon(buf, (w, h), at, side, scale, name);
+                    } else if let Some(p) = icon_pixels(open, side) {
                         blit(buf, (w, h), at.0, at.1, side, &p);
                     } else {
                         fill_round_a(buf, w, h, R { x: at.0, y: at.1, w: side, h: side }, px(8, scale), accent, 0.60);
@@ -827,13 +874,23 @@ unsafe fn item_menu(position: usize, at: (i32, i32)) {
     let group = model::group_name(&open).map(str::to_string);
     let pinnable = pinned || in_group.is_some() || model::is_app(&open);
     let elevatable = group.is_none() && crate::dock_menu::elevatable(&open);
+    // el pin anterior en la grilla principal: agrupar sin mouse
+    let previous = with(|m| {
+        let v = view(m);
+        (!list_mode(m) && m.group.is_none() && position > 0 && position < v.grid_len).then(|| v.cat[v.items[position - 1]].open.clone())
+    })
+    .flatten()
+    .filter(|_| model::is_launcher(&open));
     let mut entries = Vec::new();
+    if previous.is_some() {
+        entries.push((t(K::StartGroupPrevious).to_string(), Pick::Group));
+    }
     if pinnable {
         let label = if in_group.is_some() { K::StartLeaveGroup } else if group.is_some() { K::StartUngroup } else if pinned { K::StartUnpin } else { K::StartPin };
-        entries.push((t(label).to_string(), false));
+        entries.push((t(label).to_string(), Pick::Pin));
     }
     if elevatable {
-        entries.push((t(K::MenuElevate).to_string(), true));
+        entries.push((t(K::MenuElevate).to_string(), Pick::Elevate));
     }
     if entries.is_empty() {
         return;
@@ -841,7 +898,7 @@ unsafe fn item_menu(position: usize, at: (i32, i32)) {
     with(|m| m.in_menu = true);
     let (theme, scale) = with(|m| (m.theme.clone(), m.scale)).unwrap_or_default();
     let labels: Vec<String> = entries.iter().map(|(label, _)| label.clone()).collect();
-    let picked = crate::menu::pick(&labels, at, crate::menu::Anchor::TopLeft, &theme, scale).and_then(|i| entries.get(i as usize).map(|(_, elevate)| *elevate));
+    let picked = crate::menu::pick(&labels, at, crate::menu::Anchor::TopLeft, &theme, scale).and_then(|i| entries.get(i as usize).map(|(_, pick)| *pick));
     if let Some(hw) = with(|m| m.hwnd) {
         let _ = SetForegroundWindow(hw);
     }
@@ -850,11 +907,14 @@ unsafe fn item_menu(position: usize, at: (i32, i32)) {
         m.opened_at = std::time::Instant::now();
     });
     match picked {
-        Some(true) => {
+        Some(Pick::Group) => {
+            drop_drag(open.clone(), Drop::Merge(position - 1));
+        }
+        Some(Pick::Elevate) => {
             close();
             crate::dock_menu::launch_elevated(&open, "");
         }
-        Some(false) => {
+        Some(Pick::Pin) => {
             if let Some(name) = &in_group {
                 drop_drag(open.clone(), Drop::Out);
                 if groups().contains_key(name) {
@@ -908,6 +968,22 @@ fn move_selection(dx: i32, dy: i32) {
             m.scroll = if list_mode(m) { model::scroll_to(m.scroll, s) } else { 0 };
         }
     });
+    paint();
+}
+
+// Ctrl+flechas mueve el pin seleccionado, como arrastrarlo.
+fn reorder_selection(step: i32) {
+    let Some((open, to)) = with(|m| {
+        let v = view(m);
+        let from = m.sel.filter(|s| !list_mode(m) && *s < v.grid_len)?;
+        let to = from.checked_add_signed(step as isize).filter(|t| *t < v.grid_len)?;
+        Some((v.cat[v.items[from]].open.clone(), to))
+    })
+    .flatten() else {
+        return;
+    };
+    drop_drag(open, Drop::Before(if step > 0 { to + 1 } else { to }));
+    with(|m| m.sel = Some(to));
     paint();
 }
 
@@ -1151,6 +1227,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 VK_BACK => edit_query(if GetKeyState(VK_CONTROL.0 as i32) < 0 { model::Edit::BackWord } else { model::Edit::Backspace }),
                 VK_UP => move_selection(0, -1),
                 VK_DOWN => move_selection(0, 1),
+                VK_LEFT if GetKeyState(VK_CONTROL.0 as i32) < 0 => reorder_selection(-1),
+                VK_RIGHT if GetKeyState(VK_CONTROL.0 as i32) < 0 => reorder_selection(1),
                 VK_LEFT => move_selection(-1, 0),
                 VK_RIGHT => move_selection(1, 0),
                 VK_TAB => set_all(!with(|s| s.all).unwrap_or(false)),
