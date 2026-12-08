@@ -77,6 +77,8 @@ AutoHotkey v2 (único dueño de hotkeys) + Flow Launcher + theme engine + CLI `w
 ## Verificación
 - AutoHotkey se lanza desde PowerShell: Git Bash convierte `/ErrorStdOut` en una ruta y abre un diálogo "Script file not found".
 - Cambio visible (barra YASB, theme, WezTerm) o de lógica: seguir `.claude/skills/verify-winarchy/SKILL.md` (doctor, chequeos, captura y vuelta al estado anterior) y su mapa de features.
+- Probar en la PC real del usuario, no en sandbox, salvo que lo pida; "listo" es el caso reportado reproducido ahí, con captura o salida citada.
+- No cerrar WezTerm ni otras ventanas o procesos del usuario para probar; si hace falta reiniciar algo, decirlo antes y reabrirlo después.
 
 ## Workflow
 - Planning con lmd (`lmd/`, local y no versionado). Cambios no triviales: proposal primero; el `tasks.md` de cada change es el único registro de avance (`lmd status`).
