@@ -33,6 +33,9 @@ const QUNS_UNKNOWN: i32 = 0;
 const QUNS_ACCEPTS_NOTIFICATIONS: i32 = 5;
 const QUNS_QUIET_TIME: i32 = 6;
 const BALLOON_MS: u32 = 0x2016;
+// Tope propio: la opción de accesibilidad de Windows puede dejar el aviso 30 s o más.
+const MAX_VISIBLE_SECS: u32 = 5;
+const BACKGROUND_ALPHA: f32 = 0.82;
 const CLOSE_GLYPH: &str = "\u{E711}";
 const ICON_FONT: &str = "Segoe MDL2 Assets";
 
@@ -212,7 +215,7 @@ fn tick(hwnd: HWND) {
 fn message_duration() -> Duration {
     let mut seconds = 5u32;
     unsafe { let _ = SystemParametersInfoW(SYSTEM_PARAMETERS_INFO_ACTION(BALLOON_MS), 0, Some(&mut seconds as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)); }
-    Duration::from_secs(seconds.max(1) as u64)
+    Duration::from_secs(seconds.clamp(1, MAX_VISIBLE_SECS) as u64)
 }
 
 fn play_sound(flags: u32) {
@@ -289,7 +292,7 @@ fn render(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, theme: &Theme, scale: f32,
         let Some(mut kept) = crate::surface::frame(hwnd, (w, h)) else { return false };
         let mem = kept.dc;
         let buf = kept.pixels();
-        fill_round_a(buf, w, h, R { x: 0, y: 0, w, h }, px(12, scale), rgb(&theme.background), 0.98);
+        fill_round_a(buf, w, h, R { x: 0, y: 0, w, h }, px(12, scale), rgb(&theme.background), BACKGROUND_ALPHA);
         fill_round_a(buf, w, h, R { x: 0, y: 0, w: px(4, scale), h }, px(2, scale), rgb(&theme.accent), 1.0);
         let icon_rect = R { x: px(18, scale), y: px(18, scale), w: px(36, scale), h: px(36, scale) };
         if !request.title.is_empty() {

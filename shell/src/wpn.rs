@@ -69,7 +69,7 @@ fn live_badges(uri: &str, now: u64) -> Option<HashMap<String, Badge>> {
                 let p = (db.text)(s, i);
                 if p.is_null() { String::new() } else { CStr::from_ptr(p).to_string_lossy().into_owned() }
             };
-            let app = column(0).to_lowercase();
+            let app = canonical_app_id(column(0)).to_lowercase();
             if !app.is_empty() {
                 let expiry = (db.int64)(s, 2);
                 if let Some(badge) = badge_value(&column(1)).filter(|_| expiry == 0 || expiry > now as i64) {
@@ -344,7 +344,7 @@ fn live_toasts(uri: &str, now: u64) -> Option<Vec<Toast>> {
             };
             let payload = column(1);
             let (title, text) = toast_texts(&payload);
-            let app = Some(column(2)).filter(|a| !a.is_empty());
+            let app = Some(canonical_app_id(column(2))).filter(|a| !a.is_empty());
             found.push(Toast { id: (db.int64)(s, 3), arrival: (db.int64)(s, 0), title, text, app, photo: toast_photo(&payload), image: toast_image(&payload) });
         })?;
         Some(found)
@@ -468,6 +468,11 @@ pub fn registered_name(app: &str) -> Option<String> {
         let name: String = String::from_utf16_lossy(&buf[..end]).trim().chars().take(TITLE_CHARS).collect();
         (!name.is_empty()).then_some(name)
     })
+}
+
+// Algunas apps (FanControl) registran su id de carpeta conocida con "/"; se unifica al leerlo para que panel, avisos y badges vean una sola forma.
+fn canonical_app_id(raw: String) -> String {
+    if raw.starts_with('{') { raw.replace('/', "\\") } else { raw }
 }
 
 pub fn open_target(app: &str) -> String {
@@ -698,6 +703,8 @@ mod tests {
         let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
         assert_eq!(open_target(&exe), exe);
         assert!(open_target(r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe").to_lowercase().ends_with(r"v1.0\powershell.exe"));
+        assert_eq!(canonical_app_id("{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}/FanControl/FanControl.exe".into()), r"{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}\FanControl\FanControl.exe");
+        assert_eq!(canonical_app_id("Microsoft.Windows/App!x".into()), "Microsoft.Windows/App!x");
         assert_eq!(open_target(r"{not-a-guid}\x.exe"), r"shell:AppsFolder\{not-a-guid}\x.exe");
         assert_eq!(open_target("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"), r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App");
     }
