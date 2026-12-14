@@ -88,7 +88,6 @@ pub fn nodes(layout: &Layout, bar: &Bar, panel: Option<&Panel>) -> Vec<(String, 
         let key = match name {
             crate::Meter::Vol => "vol",
             crate::Meter::Bri => "bri",
-            _ => continue,
         };
         let mut slider = node(layout, Role::Slider, format!("{} {value}", name.name()), R { w: m.value.x + m.value.w - m.label.x, ..m.label });
         slider.set_numeric_value(f64::from(*pct));

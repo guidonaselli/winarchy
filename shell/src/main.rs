@@ -129,7 +129,6 @@ struct State {
     last_minute: u16,
     hidden: bool,
     expand_until: Option<std::time::Instant>,
-    sampler: metrics::Sampler,
     last_vol: Option<(u32, bool)>,
     osd_until: Option<std::time::Instant>,
     last_ws: Vec<komorebi::Workspaces>,
@@ -157,7 +156,7 @@ struct State {
 
 impl State {
     unsafe fn new(session_shell: bool, state_dir: PathBuf, theme: Theme, theme_path: PathBuf, scale: f32, (pill, strip): (HWND, HWND), pill_mon: RECT) -> State {
-        State { session_shell, state_dir, theme_mtime: Theme::stamp(&theme_path), theme, theme_path, scale, pill, strip, cur_w: 0.0, vel: 0.0, target_w: 0.0, cur_h: 0.0, vel_h: 0.0, target_h: 0.0, anim_last: None, last_minute: 99, hidden: false, expand_until: None, sampler: Default::default(), last_vol: None, osd_until: None, last_ws: Vec::new(), asked: None, flash_title: None, last_label: String::new(), tracking: false, pinned: false, panel: None, panel_shown: None, layout: Layout::default(), pill_mon, layout_sig: layout_sig(), fade: 1.0, was_open: false, osd_p: None, target_p: None, clock_open: false, cal_ym: (1970, 1), cal_sel: 0, countdown: None, countdown_minute: 99 }
+        State { session_shell, state_dir, theme_mtime: Theme::stamp(&theme_path), theme, theme_path, scale, pill, strip, cur_w: 0.0, vel: 0.0, target_w: 0.0, cur_h: 0.0, vel_h: 0.0, target_h: 0.0, anim_last: None, last_minute: 99, hidden: false, expand_until: None, last_vol: None, osd_until: None, last_ws: Vec::new(), asked: None, flash_title: None, last_label: String::new(), tracking: false, pinned: false, panel: None, panel_shown: None, layout: Layout::default(), pill_mon, layout_sig: layout_sig(), fade: 1.0, was_open: false, osd_p: None, target_p: None, clock_open: false, cal_ym: (1970, 1), cal_sel: 0, countdown: None, countdown_minute: 99 }
     }
 }
 
@@ -348,8 +347,6 @@ fn countdown() -> Option<String> {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Meter {
-    Cpu,
-    Ram,
     Vol,
     Bri,
 }
@@ -357,8 +354,6 @@ enum Meter {
 impl Meter {
     fn name(self) -> &'static str {
         tr(match self {
-            Meter::Cpu => K::Cpu,
-            Meter::Ram => K::Ram,
             Meter::Vol => K::Vol,
             Meter::Bri => K::Bri,
         })
@@ -915,13 +910,8 @@ fn expand_step() -> bool {
                 with(|s| s.panel = Some(Panel { media: None, weather: None, meters: Vec::new(), notes: String::new(), cal: Some(cal) }));
                 return true;
             }
-            let (mut sampler, theme_path) = with(|s| (std::mem::take(&mut s.sampler), s.theme_path.clone()));
-            let cpu = sampler.cpu().map(|c| c.round() as u32);
-            let ram = metrics::ram_percent();
+            let theme_path = with(|s| s.theme_path.clone());
             let mut meters = Vec::new();
-            let mut meter = |kind: Meter, v: Option<u32>| meters.extend(v.map(|v| (kind, v, format!("{v}%"))));
-            meter(Meter::Cpu, cpu);
-            meter(Meter::Ram, ram);
             let snap = system::snapshot();
             meters.extend(snap.volume.map(volume_meter));
             brightness::refresh_if_stale();
@@ -930,9 +920,6 @@ fn expand_step() -> bool {
             }
             // solo lo que cambia algo; el clima va al final.
             let mut notes = Vec::new();
-            if let Some(g) = sampler.gpu().filter(|g| *g > 50.0) {
-                notes.push(format!("{} {g:.0}%", tr(K::Gpu)));
-            }
             if let Some((b, ac)) = snap.battery.filter(|(b, ac)| !ac || *b < 20) {
                 notes.push(format!("{} {b}%{}", tr(K::Battery), if ac { "+" } else { "" }));
             }
@@ -946,7 +933,6 @@ fn expand_step() -> bool {
             // el nivel pudo cambiar durante las lecturas lentas
             replace_volume_meter(&mut meters, system::snapshot().volume);
             with(|s| {
-                s.sampler = sampler;
                 s.panel = Some(Panel { media, weather, meters, notes: notes.join("  ·  "), cal: None });
             });
             true
@@ -1411,7 +1397,6 @@ unsafe extern "system" fn pill_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
                         }
                         (Some(Meter::Vol | Meter::Bri), None) => {}
                         (Some(Meter::Bri), Some(f)) => brightness::set((f * 100.0).round() as u32),
-                        (Some(Meter::Cpu | Meter::Ram), _) => shell_open("taskmgr.exe"),
                         (None, _) => {}
                     }
                 }
@@ -1853,7 +1838,7 @@ mod tests {
     #[test]
     fn a_volume_change_replaces_only_its_meter() {
         use super::{replace_volume_meter, Meter};
-        let mut meters = vec![(Meter::Cpu, 5, "5%".into()), (Meter::Vol, 10, "10%".into()), (Meter::Bri, 7, "7%".into())];
+        let mut meters = vec![(Meter::Bri, 5, "5%".into()), (Meter::Vol, 10, "10%".into()), (Meter::Bri, 7, "7%".into())];
         assert!(replace_volume_meter(&mut meters, Some((30, false))));
         assert_eq!(meters.iter().map(|m| m.1).collect::<Vec<_>>(), [5, 30, 7]);
         assert!(!replace_volume_meter(&mut meters, None));
@@ -1993,7 +1978,7 @@ mod draw_tests {
             let state = State::new(false, std::env::temp_dir(), theme, PathBuf::new(), 1.0, (pill, strip), RECT { right: 1920, bottom: 1080, ..Default::default() });
             STATE.with(|s| *s.borrow_mut() = Some(state));
             let _turn = pipe::TEST_GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
-            let meters = Panel { media: None, weather: None, meters: vec![(Meter::Cpu, 40, "40%".into()), (Meter::Vol, 80, "80%".into())], notes: "notes".into(), cal: None };
+            let meters = Panel { media: None, weather: None, meters: vec![(Meter::Bri, 40, "40%".into()), (Meter::Vol, 80, "80%".into())], notes: "notes".into(), cal: None };
             let calendar = Panel { meters: Vec::new(), cal: Some(calendar_view((2026, 5), calendar::days_from_civil(2026, 5, 12), false, "UTC 10:00".into())), ..meters.clone() };
             let progress = pipe::Island { title: "copy".into(), progress: Some(0.5), ..Default::default() };
             use komorebi::Mode::*;

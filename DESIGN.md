@@ -20,7 +20,7 @@ Winarchy tiene que sentirse **otra cosa** que Windows de fábrica: una sola supe
 ## Superficies
 | Superficie | Qué es | Archivo |
 |---|---|---|
-| Isla | Píldora superior con hora, workspaces, medios y OSD; se expande en panel (calendario, agenda, medidores) | `main.rs`, `layout.rs` |
+| Isla | Píldora superior con hora, workspaces, medios y OSD; se expande en panel (calendario, agenda, medios, clima, volumen y brillo; sin CPU/RAM/GPU, eso vive en el administrador de tareas) | `main.rs`, `layout.rs` |
 | Dock | Barra 48 con celdas de 40, hover escala 1.14, miniatura DWM, lugares anclables | `dock.rs`, `dock_menu.rs` |
 | Cluster | Píldora derecha del dock: red/volumen/batería, reloj, escritorio, bandeja | `cluster.rs` |
 | Panel de estado | Clic izquierdo en red/volumen/batería: estado o deslizador sobre los ajustes | `cluster.rs`, `menu.rs` |
