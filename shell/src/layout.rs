@@ -11,7 +11,7 @@ const SEP_DIP: i32 = 12;
 const CORNER_DIP: i32 = 14;
 pub const PANEL_W_DIP: i32 = 300;
 const MEDIA_DIP: i32 = 34;
-const WEATHER_DIP: i32 = 46;
+const WEATHER_DIP: i32 = 24;
 const BTN_DIP: i32 = 28;
 const METER_DIP: i32 = 14;
 const METER_GAP_DIP: i32 = 8;
@@ -94,8 +94,6 @@ pub struct PanelRects {
     pub weather: R,
     pub weather_title: R,
     pub weather_range: R,
-    pub weather_detail: R,
-    pub weather_detail2: R,
     pub prev: R,
     pub toggle: R,
     pub next: R,
@@ -303,22 +301,15 @@ impl Layout {
             y += mh + gap;
         }
         if shape.weather {
-            let (wh, line) = (px(WEATHER_DIP, s), px(14, s));
-            let title_h = wh - 2 * line;
+            let wh = px(WEATHER_DIP, s);
             p.weather = R::new(pad, y, right - pad, wh);
-            p.weather_title = R::new(pad, y, right - pad - px(90, s), title_h);
-            p.weather_range = R::new(right - px(90, s), y, px(90, s), title_h);
-            p.weather_detail = R::new(pad, y + title_h, right - pad, line);
-            p.weather_detail2 = R::new(pad, y + title_h + line, right - pad, line);
-            if i.flip {
-                std::mem::swap(&mut p.weather_title.y, &mut p.weather_detail2.y);
-                p.weather_range.y = p.weather_title.y;
-            }
+            p.weather_title = R::new(pad, y, right - pad - px(90, s), wh);
+            p.weather_range = R::new(right - px(90, s), y, px(90, s), wh);
             y += wh + gap;
         }
         let (mh, label_w, g) = (px(METER_DIP, s), px(34, s), px(crate::tune::space(METER_GAP_DIP), s));
         for _ in 0..shape.meters {
-            let track_h = px(4, s);
+            let track_h = px(6, s);
             p.meters.push(Meter {
                 label: R::new(pad, y, label_w, mh),
                 track: R::new(pad + label_w + g, y + (mh - track_h) / 2, right - label_w - (pad + label_w + g) - g, track_h),
@@ -562,7 +553,7 @@ mod tests {
             let height = bar_h(scale) + panel_height(scale, shape.unwrap());
             let l = Layout::new(&Inputs { scale, width, height, flip: false, clock_w: px(40, scale), orb: true, temp_w: 0, dots: &dots, panel: shape });
             let p = l.panel.as_ref().unwrap();
-            let rects = [p.title, p.artist, p.weather, p.weather_title, p.weather_range, p.weather_detail, p.weather_detail2, p.prev, p.toggle, p.next, p.mode, p.notes, l.clock].into_iter().chain(p.chips.iter().map(|c| c.r)).chain(p.meters.iter().flat_map(|m| [m.label, m.track, m.value]));
+            let rects = [p.title, p.artist, p.weather, p.weather_title, p.weather_range, p.prev, p.toggle, p.next, p.mode, p.notes, l.clock].into_iter().chain(p.chips.iter().map(|c| c.r)).chain(p.meters.iter().flat_map(|m| [m.label, m.track, m.value]));
             for r in rects {
                 assert!(r.x >= 0 && r.w >= 0 && r.x + r.w <= width && r.y >= 0 && r.y + r.h <= height, "{r:?} fuera de {width}x{height} a {scale}");
             }

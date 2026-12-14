@@ -20,7 +20,7 @@ Winarchy tiene que sentirse **otra cosa** que Windows de fábrica: una sola supe
 ## Superficies
 | Superficie | Qué es | Archivo |
 |---|---|---|
-| Isla | Píldora superior con hora, workspaces, medios y OSD; se expande en panel (calendario, agenda, medios, clima, volumen y brillo; sin CPU/RAM/GPU, eso vive en el administrador de tareas) | `main.rs`, `layout.rs` |
+| Isla | Píldora superior con hora, workspaces, medios y OSD; se expande en panel (calendario, agenda, medios, clima en una fila, volumen y brillo; sin CPU/RAM/GPU, eso vive en el administrador de tareas) | `main.rs`, `layout.rs` |
 | Dock | Barra 48 con celdas de 40, hover escala 1.14, miniatura DWM, lugares anclables | `dock.rs`, `dock_menu.rs` |
 | Cluster | Píldora derecha del dock: red/volumen/batería, reloj, escritorio, bandeja | `cluster.rs` |
 | Panel de estado | Clic izquierdo en red/volumen/batería: estado o deslizador sobre los ajustes | `cluster.rs`, `menu.rs` |
@@ -33,6 +33,7 @@ Winarchy tiene que sentirse **otra cosa** que Windows de fábrica: una sola supe
 
 ## Movimiento
 - Resorte críticamente amortiguado para la isla (`OMEGA` 30, dt ≤ 50 ms); easing cúbico para dock (160 ms), Inicio (160), flyout (180), menú (140); entrada con desplazamiento corto (8–16 px) más fundido.
+- Panel de la isla: el contenido aparece en cascada de la barra hacia el borde (fundido 260 ms con un desfase de 0,7 entre la primera y la última fila).
 - Hover 120 ms, resaltado de fila por fundido.
 - Los temporizadores se apagan al asentarse: nada de repintar en reposo.
 - Switcher instantáneo para que Alt+Tab siga al teclado; el OSD suaviza progreso. La isla, el OSD, Inicio, la bandeja y el panel de notificaciones respetan «efectos de animación» de Windows (`dock::motion_enabled`).

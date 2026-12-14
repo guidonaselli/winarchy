@@ -107,7 +107,8 @@ const FLASH_MS: u32 = 800;
 const NOTICE_MS: u32 = 6000;
 const HOVER_MS: u32 = 120;
 const PILL_MAX_W: i32 = 1400;
-const FADE_SECS: f32 = 0.18;
+const FADE_SECS: f32 = 0.26;
+const FADE_CASCADE: f32 = 0.7;
 static RETURN_TO_EXPLORER_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 struct State {
@@ -634,16 +635,13 @@ unsafe fn render_pill(pill: HWND) {
         if let Some(m) = &p.media {
             draw_text(pixels, canvas, font, &m.title, lay.place(pr.title), fg, DT_BOTTOM);
             draw_text(pixels, canvas, small, &m.artist, lay.place(pr.artist), muted, DT_TOP);
-            for (r, g) in [(pr.prev, "\u{E892}"), (pr.toggle, if m.playing { "\u{E769}" } else { "\u{E768}" }), (pr.next, "\u{E893}")] {
-                draw_text(pixels, canvas, glyphs, g, lay.place(r), fg, DT_CENTER | DT_VCENTER);
+            for (r, g, c) in [(pr.prev, "\u{E892}", fg), (pr.toggle, if m.playing { "\u{E769}" } else { "\u{E768}" }, accent), (pr.next, "\u{E893}", fg)] {
+                draw_text(pixels, canvas, glyphs, g, lay.place(r), c, DT_CENTER | DT_VCENTER);
             }
         }
         if let Some(w) = &p.weather {
-            draw_text(pixels, canvas, font, &w.title(lang()), lay.place(pr.weather_title), fg, DT_BOTTOM);
-            draw_text(pixels, canvas, font, &w.range(), lay.place(pr.weather_range), fg, DT_BOTTOM | DT_RIGHT);
-            let [d1, d2] = w.detail(lang());
-            draw_text(pixels, canvas, small, &d1, lay.place(pr.weather_detail), muted, DT_TOP);
-            draw_text(pixels, canvas, small, &d2, lay.place(pr.weather_detail2), muted, DT_TOP);
+            draw_text(pixels, canvas, font, &w.title(lang()), lay.place(pr.weather_title), fg, DT_VCENTER);
+            draw_text(pixels, canvas, small, &w.range(), lay.place(pr.weather_range), muted, DT_VCENTER | DT_RIGHT);
         }
         let track = tint(bg, fg, 0.12);
         for (m, (name, pct, value)) in pr.meters.iter().zip(&p.meters) {
@@ -695,14 +693,18 @@ unsafe fn render_pill(pill: HWND) {
         draw_text(pixels, canvas, small, mode_label(mode), mode_r, fg, DT_CENTER | DT_VCENTER);
         draw_text(pixels, canvas, small, &p.notes, lay.place(pr.notes), muted, DT_VCENTER | DT_RIGHT);
     }
-    let fade = layout::ease(with(|s| s.fade));
+    let fade = with(|s| s.fade);
     if fade < 1.0 && panel.is_some() {
         let (y0, y1) = if flip { (0, height - bar_h) } else { (bar_h, height) };
+        let span = (y1 - y0).max(1) as f32;
         for y in y0.max(0)..y1.max(0) {
+            // las filas aparecen en cascada desde la barra hacia el borde del panel
+            let depth = if flip { (y1 - 1 - y) as f32 } else { (y - y0) as f32 } / span;
+            let f = layout::ease(fade * (1.0 + FADE_CASCADE) - depth * FADE_CASCADE);
             for x in 0..width {
                 let i = (y * stride + x) as usize;
                 if mask[(y * width + x) as usize] >= 1.0 {
-                    pixels[i] = layout::blend_toward(pixels[i], bg, fade);
+                    pixels[i] = layout::blend_toward(pixels[i], bg, f);
                 }
             }
         }
