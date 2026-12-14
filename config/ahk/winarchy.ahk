@@ -1723,7 +1723,7 @@ WinarchyText(text) {
         'browser', 'Navegador', 'file explorer', 'Explorador de archivos', 'music (Spotify / YT Music)', 'Música (Spotify / YT Music)',
         'Obsidian', 'Obsidian', 'calculator', 'Calculadora', 'coding agent', 'Agente de código', 'Winarchy menu', 'Menú de Winarchy',
         'system / power menu', 'Menú del sistema y energía', 'this keybindings list', 'Esta lista de atajos de teclado',
-        'native shell: show CPU / RAM in the island', 'Mostrar CPU / RAM en la isla nativa',
+        'native shell: expand the island', 'Expandir la isla nativa',
         'focus the dock', 'Enfocar el dock',
         'hold to talk to the voice assistant (needs `winarchy assistant on`)', 'Mantener para hablar con el asistente (requiere `winarchy assistant on`)',
         'ChatGPT', 'ChatGPT', 'Claude', 'Claude', 'YouTube', 'YouTube', 'X', 'X', 'Google Calendar', 'Google Calendar', 'WhatsApp', 'WhatsApp',
@@ -1966,7 +1966,7 @@ WinarchyToolItems() {
     return [
         {text:'Device manager',                              action:(*)=>RunTool('devmgmt.msc')},
         {text:'Disk management',                             action:(*)=>RunTool('diskmgmt.msc')},
-        {text:'Task manager',                                action:(*)=>RunTool('taskmgr.exe')},
+        {text:'Task manager',        hint:'Ctrl+Shift+Esc', action:(*)=>TaskManager()},
         {text:'Network connections',                         action:(*)=>RunTool('control.exe ncpa.cpl')},
         {text:'Power options',                               action:(*)=>RunTool('control.exe powercfg.cpl')},
         {text:'Event viewer',                                action:(*)=>RunTool('eventvwr.msc')},
@@ -1997,6 +1997,12 @@ SettingsLinksOpen() {
     ; el helper toma la ventana de shell antes de poder presentar apps: vale recién cuando informa que está listo
     try return WinGetClass(shell) = 'Progman' || (WinGetProcessName(shell) = 'winarchy-uwphost.exe' && InStr(FileRead(StateDir '\uwphost.status'), '|ready|'))
     return false
+}
+
+; Argus reemplaza al administrador de tareas si está instalado (winget Ray-lea.Argus); si no, el de Windows
+TaskManager() {
+    argus := A_ProgramFiles '\Argus\argus.exe'
+    RunTool(FileExist(argus) ? '"' argus '"' : 'taskmgr.exe')
 }
 
 ; cancelar el UAC lanza un error: queda en el log, no en un cartel
@@ -3154,8 +3160,9 @@ AccentWatch() {
 ; --- Menus ----------------------------------------------------------------------
 #!Space::ShowMainMenu()                          ; Winarchy menu
 #Esc::ShowSystemMenu()                           ; system / power menu
+^+Esc::TaskManager()                             ; task manager (Argus when installed)
 #k::ToggleKeyOverlay()                           ; this keybindings list
-#i::ShellIsland('island.expand')                 ; native shell: show CPU / RAM in the island
+#i::ShellIsland('island.expand')                 ; native shell: expand the island
 #!t::FocusDock()                                 ; focus the dock
 #HotIf AssistantReady()
 #CapsLock::AssistantPtt()                        ; hold to talk to the voice assistant (needs `winarchy assistant on`)

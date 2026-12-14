@@ -986,7 +986,7 @@ Describe 'Theme and wallpaper pickers' {
     It 'offers the Win+X tools and the accessibility apps with Spanish labels' {
         $ahk = Get-Content (Join-Path $script:Root 'config\ahk\winarchy.ahk') -Raw
         $tools = [regex]::Match($ahk, '(?ms)^WinarchyToolItems\(\) \{.*?^\}').Value
-        foreach ($target in 'devmgmt.msc', 'diskmgmt.msc', 'taskmgr.exe', 'ncpa.cpl', 'powercfg.cpl', 'eventvwr.msc', 'AdminTerminal()', 'magnify.exe', 'osk.exe') {
+        foreach ($target in 'devmgmt.msc', 'diskmgmt.msc', 'TaskManager()', 'ncpa.cpl', 'powercfg.cpl', 'eventvwr.msc', 'AdminTerminal()', 'magnify.exe', 'osk.exe') {
             $tools | Should -Match ([regex]::Escape($target))
         }
         foreach ($label in [regex]::Matches($tools, "text:'([^']+)'") | ForEach-Object { $_.Groups[1].Value }) {
@@ -3507,6 +3507,40 @@ Describe 'Set-WinarchyShareXIdentity' {
 
             Set-WinarchyShareXIdentity
             Should -Invoke New-WinarchySnapshot -Times 1
+        }
+    }
+}
+
+Describe 'Set-WinarchyArgusIdentity' {
+    It 'turns updates off, seeds kernel sensors and AI access only when absent, keeps the rest, and is idempotent' {
+        InModuleScope Winarchy {
+            $oldAppData = $env:APPDATA
+            $oldProgramFiles = $env:ProgramFiles
+            $env:APPDATA = Join-Path $TestDrive 'appdata'
+            $env:ProgramFiles = Join-Path $TestDrive 'programfiles'
+            try {
+                New-Item -ItemType File -Path (Join-Path $env:ProgramFiles 'Argus\argus.exe') -Force | Out-Null
+                $configPath = Join-Path $env:APPDATA 'dev.argus.taskmanager\settings.json'
+                New-Item -ItemType Directory -Path (Split-Path $configPath) -Force | Out-Null
+                @{ theme = 'light'; updateCheck = $true; aiAccess = $false } | ConvertTo-Json | Set-Content -Path $configPath -Encoding UTF8
+                Mock New-WinarchySnapshot { }
+                Mock Get-Process { }
+
+                Set-WinarchyArgusIdentity
+
+                $result = Get-Content $configPath -Raw | ConvertFrom-Json -AsHashtable
+                $result['updateCheck'] | Should -BeFalse
+                $result['kernelSensors'] | Should -BeTrue
+                $result['aiAccess'] | Should -BeFalse
+                $result['theme'] | Should -Be 'light'
+
+                Set-WinarchyArgusIdentity
+                Should -Invoke New-WinarchySnapshot -Times 1
+            }
+            finally {
+                $env:APPDATA = $oldAppData
+                $env:ProgramFiles = $oldProgramFiles
+            }
         }
     }
 }

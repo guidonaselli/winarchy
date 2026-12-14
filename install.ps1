@@ -188,7 +188,7 @@ if (Get-Process komorebi -ErrorAction SilentlyContinue) {
 # Idempotente: se reaplica en cada install/repair, así un update de Flow/ShareX/Everything
 # no reintroduce su tray/auto-update. YASB ya queda configurado por su config.yaml
 # (show_systray/update_check off); AHK hostea el tray del stack; komorebi no tiene tray.
-foreach ($step in 'Set-WinarchyFlowIdentity', 'Set-WinarchyShareXIdentity', 'Set-WinarchyEverythingIdentity', 'Set-WinarchyFlowKeywords', 'Set-WinarchyDefenderExclusions') {
+foreach ($step in 'Set-WinarchyFlowIdentity', 'Set-WinarchyShareXIdentity', 'Set-WinarchyArgusIdentity', 'Set-WinarchyEverythingIdentity', 'Set-WinarchyFlowKeywords', 'Set-WinarchyDefenderExclusions') {
     try { & $step }
     catch { Write-WinarchyWarn "$step skipped: $($_.Exception.Message)" }
 }

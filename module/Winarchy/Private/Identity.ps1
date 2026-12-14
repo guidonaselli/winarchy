@@ -150,6 +150,33 @@ function Set-WinarchyShareXIdentity {
     Write-WinarchyOk "ShareX identity applied (starts hidden, auto-update off): $configPath"
 }
 
+function Set-WinarchyArgusIdentity {
+    <# Argus (reemplazo del administrador de tareas): updateCheck apagado siempre (Winarchy es el único canal de
+       updates); sensores del kernel y acceso de IA se siembran encendidos solo si faltan, así lo que el usuario
+       cambie después se respeta. El servicio con privilegios y el driver piden aprobación de administrador:
+       eso lo hace Argus en su guía de bienvenida, no Winarchy. Idempotente y con snapshot previo. #>
+    if (-not (Test-Path "$env:ProgramFiles\Argus\argus.exe")) {
+        Write-WinarchyWarn 'Argus not installed; settings not applied.'
+        return
+    }
+    $configPath = Join-Path $env:APPDATA 'dev.argus.taskmanager\settings.json'
+    $config = if (Test-Path $configPath) { Get-Content $configPath -Raw -Encoding UTF8 | ConvertFrom-Json -AsHashtable } else { $null }
+    if (-not $config) { $config = [ordered]@{} }
+    $before = $config | ConvertTo-Json -Depth 50
+    $config['updateCheck'] = $false
+    foreach ($seeded in 'kernelSensors', 'aiAccess') { if (-not $config.Contains($seeded)) { $config[$seeded] = $true } }
+    if (($config | ConvertTo-Json -Depth 50) -eq $before) {
+        Write-WinarchyOk "Argus settings already applied: $configPath"
+        return
+    }
+    New-WinarchySnapshot -Label 'argus-settings' -Path @($configPath) | Out-Null
+    New-Item -ItemType Directory -Path (Split-Path $configPath) -Force | Out-Null
+    Set-WinarchyFileAtomic -Path $configPath -Value ($config | ConvertTo-Json -Depth 50)
+    Write-WinarchyOk "Argus settings applied (updates off, kernel sensors and AI access on unless you changed them): $configPath"
+    if (Get-Process -Name 'argus' -ErrorAction SilentlyContinue) { Write-WinarchyInfo 'Argus is running: restart it so it reads the new settings.' }
+    Write-WinarchyInfo 'For per-process network, services and sensors, approve the privileged service and driver once in Argus (its welcome guide, or Settings > Permissions): they need administrator rights.'
+}
+
 function Set-WinarchyEverythingIdentity {
     <# Merge en Everything.ini (%APPDATA%, el default del instalador): sin tray icon
        propio ni chequeo de updates. Idempotente y con snapshot previo. #>

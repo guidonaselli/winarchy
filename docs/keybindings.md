@@ -25,6 +25,7 @@
 |---|---|
 | `SUPER+Alt+R` | Run dialog (Win+R is retile; works without Explorer) |
 | `SUPER+Alt+Space` | Winarchy menu (This window/System tray/Appearance/Reload/Doctor/Update/System/Quit) — same content as right-clicking the tray icon, or the rightmost button on the YASB bar |
+| `Ctrl+Shift+Esc` | Task manager: Argus (`winget install Ray-lea.Argus`) if installed, else the Windows one |
 | `SUPER+Esc` | System / power submenu directly (Lock/Screensaver/Sleep/Hibernate/Switch user/Sign out/Restart/Shut down/Project; Screensaver and Hibernate only when the machine has them). Restart and Shut down let Windows sign you in locked on the next boot, so startup apps load before you unlock (Settings > Accounts > Sign-in options > "Use my sign-in info"); other apps reopen only if "Automatically save my restartable apps" is on, as in the Windows menu |
 
 In the Winarchy menu, the system menu, the keybindings viewer and the theme and wallpaper pickers, `Home` and
