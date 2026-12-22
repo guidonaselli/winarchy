@@ -3188,6 +3188,10 @@ mod scratch_tests {
 }
 
 #[cfg(test)]
+#[path = "dock_geometry_tests.rs"]
+mod geometry_tests;
+
+#[cfg(test)]
 #[path = "dock_overflow_tests.rs"]
 mod overflow_regression_tests;
 
