@@ -629,7 +629,7 @@ unsafe fn edge_tick(h: HWND) {
         let at_edge = at_edge || crate::cluster::at_edge(d.mon, p);
         let on_bar = on_bar || crate::cluster::contains(p);
         let before = d.peek;
-        if at_edge || (d.peek && (on_bar || crate::dock_menu::is_open())) {
+        if at_edge || (d.peek && (on_bar || crate::dock_menu::is_open() || crate::start::is_open())) {
             d.peek = true;
             d.leave = None;
         } else if d.peek {
@@ -882,6 +882,29 @@ pub fn open_start() {
     if dock_count() == 0 || !crate::start::available() { return request_start(); }
     let Some((anchor, mon, bottom, scale, theme)) = dock_at_cursor() else { return request_start() };
     crate::start::toggle(anchor, mon, bottom, scale, &theme);
+    if crate::start::is_open() {
+        for_each_dock(|| {
+            let mut anim = None;
+            let revealed = with(|d| {
+                if d.mon != mon || !d.hides() {
+                    return false;
+                }
+                let changed = !d.peek;
+                d.peek = true;
+                d.leave = None;
+                if changed && d.motion {
+                    anim = Some(d.hwnd);
+                }
+                changed
+            });
+            if revealed {
+                render();
+                if let Some(h) = anim {
+                    unsafe { start_anim(h); }
+                }
+            }
+        });
+    }
 }
 
 // Dock del monitor del cursor (el primero si ninguno coincide): ancla del logo, monitor, posición, escala y tema.

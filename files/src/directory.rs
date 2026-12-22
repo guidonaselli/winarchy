@@ -605,7 +605,7 @@ pub fn is_image(entry: &Entry) -> bool {
     !entry.is_directory
         && !is_cloud_only(entry)
         && entry.path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
-            ["png", "jpg", "jpeg", "gif", "bmp", "webp", "ico"].contains(&ext.to_lowercase().as_str())
+            ["png", "jpg", "jpeg", "gif", "bmp", "webp", "ico", "svg"].contains(&ext.to_lowercase().as_str())
         })
 }
 

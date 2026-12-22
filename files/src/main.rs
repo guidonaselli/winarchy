@@ -3744,7 +3744,7 @@ impl Explorer {
                     self.details.push_str(&format!("
 {}: {}", tr("Tags"), tags.join(", ")));
                 }
-                self.preview = if directory::is_pdf(entry) { String::new() } else { directory::preview(entry).unwrap_or_default() };
+                self.preview = if directory::is_pdf(entry) || directory::is_image(entry) { String::new() } else { directory::preview(entry).unwrap_or_default() };
                 self.preview_image = if directory::is_image(entry) {
                     Some(entry.path.clone())
                 } else {

@@ -8,7 +8,7 @@ use std::{
 pub const EDGE: u32 = 96;
 
 const EXTENSIONS: &[&str] = &[
-    "jpg", "jpeg", "png", "gif", "bmp", "webp", "tif", "tiff", "heic", "avif", "ico", "mp4", "mkv", "avi", "mov", "wmv", "webm", "pdf", "doc", "docx", "xls", "xlsx",
+    "jpg", "jpeg", "png", "gif", "bmp", "webp", "tif", "tiff", "heic", "avif", "ico", "svg", "mp4", "mkv", "avi", "mov", "wmv", "webm", "pdf", "doc", "docx", "xls", "xlsx",
     "ppt", "pptx", "exe", "lnk",
 ];
 
