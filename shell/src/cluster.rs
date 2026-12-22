@@ -555,7 +555,7 @@ unsafe fn menu_with(h: HWND, entries: &[(K, MenuEntry)], header: crate::menu::He
     let _ = GetCursorPos(&mut p);
     let previous = GetForegroundWindow();
     let Some((theme, scale)) = with(|c| (c.theme.clone(), c.scale)) else { return };
-    let chosen = crate::menu::pick_with(header, on_slide, &labels, (p.x, p.y), crate::menu::Anchor::BottomLeft, &theme, scale).map(|i| i as usize);
+    let chosen = crate::menu::pick_with(header, on_slide, &labels, (p.x, p.y), crate::menu::Anchor::BottomLeft, &theme, scale);
     // sin esto la app del usuario queda desactivada y el teclado no llega a ningún lado hasta el próximo clic
     if previous != h && IsWindow(previous).as_bool() {
         let _ = SetForegroundWindow(previous);

@@ -64,14 +64,16 @@ fn render(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
         let mut info = BITMAP::default();
         GetObjectW(HGDIOBJ(bitmap.0), std::mem::size_of::<BITMAP>() as i32, Some(&mut info as *mut _ as *mut _));
         let (width, height) = (info.bmWidth as u32, info.bmHeight as u32);
-        let mut header = BITMAPINFO::default();
-        header.bmiHeader = BITMAPINFOHEADER {
-            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: width as i32,
-            biHeight: -(height as i32),
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
+        let mut header = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width as i32,
+                biHeight: -(height as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let mut pixels = vec![0u8; (width * height * 4) as usize];
@@ -83,7 +85,7 @@ fn render(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
             return None;
         }
         // BGRA with premultiplied alpha in, straight RGBA out
-        for pixel in pixels.chunks_exact_mut(4) {
+        for pixel in pixels.as_chunks_mut::<4>().0 {
             let alpha = u32::from(pixel[3]);
             let (blue, green, red) = (u32::from(pixel[0]), u32::from(pixel[1]), u32::from(pixel[2]));
             let straight = |channel: u32| if alpha == 0 { 0 } else { (channel * 255 / alpha).min(255) as u8 };

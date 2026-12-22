@@ -164,7 +164,7 @@ pub fn spawn(on_change: impl Fn() + Send + Copy + 'static) {
                 Err(RecvTimeoutError::Disconnected) => break,
             }
             // por reloj y no por vueltas: una ráfaga de avisos no puede postergar la revisión
-            if checked.map_or(true, |t| t.elapsed() >= Duration::from_secs(1)) {
+            if checked.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
                 checked = Some(std::time::Instant::now());
                 let output = metrics::default_output();
                 endpoint = output.as_ref().map(|(_, device)| device.clone());
@@ -190,7 +190,7 @@ pub fn spawn(on_change: impl Fn() + Send + Copy + 'static) {
         loop {
             let mut next = snapshot();
             next.input = metrics::input_language();
-            if n % SLOW_EVERY == 0 {
+            if n.is_multiple_of(SLOW_EVERY) {
                 next.online = metrics::online();
                 next.battery = metrics::battery();
                 // con Explorer el aviso ya lo da Windows
@@ -201,7 +201,7 @@ pub fn spawn(on_change: impl Fn() + Send + Copy + 'static) {
                 }
                 // contar cuesta ~23 ms de CPU (COM): solo cuando la base de notificaciones cambió
                 let stamp = Some((crate::wpn::stamp(), crate::wpn::revision()));
-                if n % EXPIRY_EVERY == 0 || stamp != toasts_stamp {
+                if n.is_multiple_of(EXPIRY_EVERY) || stamp != toasts_stamp {
                     toasts_stamp = stamp;
                     next.notifications = metrics::notification_count();
                 }

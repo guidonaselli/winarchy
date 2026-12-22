@@ -51,7 +51,7 @@ mod registry {
                 && RegQueryValueExW(handle, PCWSTR(name.as_ptr()), None, None, Some(buffer.as_mut_ptr()), Some(&mut size)) == ERROR_SUCCESS;
             let _ = RegCloseKey(handle);
             found.then(|| {
-                let units: Vec<u16> = buffer[..size as usize].chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+                let units: Vec<u16> = buffer[..size as usize].as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
                 String::from_utf16_lossy(&units).trim_end_matches('\0').to_owned()
             })
         }

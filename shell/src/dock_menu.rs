@@ -252,7 +252,7 @@ fn report_unlaunched(target: &str, hresult: Option<i32>) {
     // con Explorer un error ya tuvo su fallback; un plazo vencido no, y no puede quedar en silencio
     if host.session_shell || hresult.is_none() {
         // sin Explorer, UWP se cuelga o responde "Class not registered"
-        let uwp = uwp_unhosted() && hresult.map_or(true, |h| h == 0x80040900u32 as i32);
+        let uwp = uwp_unhosted() && hresult.is_none_or(|h| h == 0x80040900u32 as i32);
         crate::notify(t(if uwp { K::UwpUnavailable } else { K::LaunchFailed }));
     }
 }
