@@ -13,15 +13,31 @@ $AE = [Windows.Automation.AutomationElement]
 $Exe = Join-Path $PSScriptRoot '..\target\release\winarchy-files.exe'
 $Work = Join-Path $env:TEMP "winarchy-uitest-$PID"
 $script:Results = @()
+$script:Mine = @()
 
 function Check($name, [bool]$ok, $detail = '') {
     $script:Results += [pscustomobject]@{ Check = $name; Result = $(if ($ok) { 'PASS' } else { 'FAIL' }); Detail = $detail }
+    if (-not $ok -and $script:App -and -not $script:App.HasExited) { Shot "uitest-fail-$($script:Results.Count).png" }
+}
+function Section($name, [scriptblock]$body) {
+    if ($name -notin $Only) { return }
+    try { & $body } catch { Check "$name runs to the end" $false "$_" } finally { Stop-App }
+}
+function Need($name) {
+    $found = Find $name 10
+    if ($found) { return $found }
+    Shot 'uitest-missing.png'
+    $names = $script:Root.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name } | Where-Object { $_ } | Select-Object -Unique -First 80
+    throw "'$name' is not on screen (uitest-missing.png). On screen: $($names -join ' | ')"
 }
 function Find($name, $timeout = 4) {
     $end = (Get-Date).AddSeconds($timeout)
     do {
-        $found = $script:Root.FindFirst('Descendants', (New-Object Windows.Automation.PropertyCondition($AE::NameProperty, $name)))
-        if ($found) { return $found }
+        $found = @($script:Root.FindAll('Descendants', (New-Object Windows.Automation.PropertyCondition($AE::NameProperty, $name))))
+        # a tooltip or a title can carry the same name as its button
+        $button = $found | Where-Object { $_.Current.ControlType -eq [Windows.Automation.ControlType]::Button } | Select-Object -First 1
+        if ($button) { return $button }
+        if ($found) { return $found[0] }
         Start-Sleep -Milliseconds 200
     } while ((Get-Date) -lt $end)
 }
@@ -39,17 +55,35 @@ function Click($element) {
     [Win]::mouse_event(2, 0, 0, 0, 0); Start-Sleep -Milliseconds 80; [Win]::mouse_event(4, 0, 0, 0, 0)
     Start-Sleep -Milliseconds 700
 }
-function Menu($label) { Press (Find 'Más'); Press (Find $label) }
+function Palette($label) {
+    [void][Win]::SetForegroundWindow($script:App.MainWindowHandle); Start-Sleep -Milliseconds 500
+    [Windows.Forms.SendKeys]::SendWait('^+p'); Start-Sleep 1
+    [Windows.Forms.SendKeys]::SendWait("$label{ENTER}"); Start-Sleep 1
+}
+function Menu($label) { if (-not (Find $label 1)) { Press (Need 'Más') }; Press (Need $label) }
+function Open-Window($folder) {
+    $process = Start-Process (Resolve-Path $Exe) -ArgumentList $folder -PassThru
+    $script:Mine += $process.Id
+    $end = (Get-Date).AddSeconds(40)
+    while (-not $process.HasExited -and $process.MainWindowHandle -eq [IntPtr]::Zero -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 200; $process.Refresh() }
+    if ($process.MainWindowHandle -eq [IntPtr]::Zero) { throw "no window for $folder (exited: $($process.HasExited))" }
+    Start-Sleep 2
+    $process
+}
+# Windows opened through `start` have no PID to keep, but they name this run's folder.
+function Get-Mine {
+    @(Get-CimInstance Win32_Process -Filter "Name='winarchy-files.exe'" |
+        Where-Object { $_.ProcessId -in $script:Mine -or "$($_.CommandLine)".Contains($Work) })
+}
 function Start-App($folder, $settings) {
     $env:WINARCHY_FILES_THEME = (Resolve-Path (Join-Path $PSScriptRoot '..\..\config\files\theme.json')).Path
     $env:WINARCHY_FILES_LANG = 'es'
     $env:WINARCHY_FILES_SETTINGS = $settings
-    $script:App = Start-Process (Resolve-Path $Exe) -ArgumentList $folder -PassThru
-    Start-Sleep 5
+    $script:App = Open-Window $folder
     $script:Root = $AE::FromHandle($script:App.MainWindowHandle)
     [void][Win]::SetForegroundWindow($script:App.MainWindowHandle)
 }
-function Stop-App { Get-Process winarchy-files -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 500 }
+function Stop-App { Get-Mine | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }; Start-Sleep -Milliseconds 500 }
 function Shot($name) {
     $r = New-Object Win+R; [void][Win]::GetWindowRect($script:App.MainWindowHandle, [ref]$r)
     $bitmap = New-Object Drawing.Bitmap ($r.Rt - $r.L), ($r.B - $r.T)
@@ -58,7 +92,7 @@ function Shot($name) {
 }
 function Status {
     $texts = $script:Root.FindAll('Descendants', (New-Object Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [Windows.Automation.ControlType]::Text)))
-    ($texts | ForEach-Object { $_.Current.Name } | Where-Object { $_ -match 'elementos|archivos|SHA-256' } | Select-Object -Last 1)
+    ($texts | ForEach-Object { $_.Current.Name } | Where-Object { $_ -match 'elementos?\b|archivos?\b|SHA-256' } | Select-Object -Last 1)
 }
 function New-Settings($layout = 'details') {
     $file = Join-Path $Work "settings-$layout.json"
@@ -72,35 +106,34 @@ try {
     if ($komorebi) { & komorebic border disable 2>$null }
     Stop-App
 
-    if ('views' -in $Only) {
+    Section 'views' {
         Start-App 'C:\Windows' (New-Settings)
-        Press (Find 'Este equipo')
+        Press (Need 'Este equipo')
         Check 'This PC lists the drives' ($null -ne (Find 'Disco local (C:)')) 'row "Disco local (C:)"'
         $target = Join-Path $Work "recent-$PID.txt"; Set-Content $target 'x'
         $link = Join-Path "$env:APPDATA\Microsoft\Windows\Recent" "recent-$PID.lnk"
         $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link); $shortcut.TargetPath = $target; $shortcut.Save()
         try {
-            Press (Find 'Este equipo')
-            Press (Find 'Recientes')
+            Press (Need 'Este equipo')
+            Press (Need 'Recientes')
             Check 'Recent lists the target of a recent shortcut' ($null -ne (Find "recent-$PID.txt" 4)) "recent-$PID.txt"
         } finally { Remove-Item $link -ErrorAction SilentlyContinue }
-        Press (Find 'Favoritos')
-        Check 'Favorites view still opens' ((Status) -match 'elementos') (Status)
+        Press (Need 'Favoritos')
+        Check 'Favorites view still opens' ((Status) -match 'elementos?\b') (Status)
         Stop-App
     }
 
-    if ('instance' -in $Only) {
+    Section 'instance' {
         $a = Join-Path $Work 'alpha'; $b = Join-Path $Work 'beta'
         New-Item -ItemType Directory -Force $a, $b | Out-Null
         Start-App $a (New-Settings)
-        $second = Start-Process (Resolve-Path $Exe) -ArgumentList $b -PassThru
-        Start-Sleep 3
+        $second = Open-Window $b
         Check 'second launch stays as its own window' (-not $second.HasExited) ''
-        Check 'two window processes' (@(Get-Process winarchy-files).Count -eq 2) ''
+        Check 'two window processes' (@(Get-Mine).Count -eq 2) ''
         Stop-App
     }
 
-    if ('bin' -in $Only) {
+    Section 'bin' {
         $name = "winarchy-bin-$PID.txt"
         $file = Join-Path $Work $name
         Set-Content $file 'bin test'
@@ -108,7 +141,7 @@ try {
         [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($file, 'OnlyErrorDialogs', 'SendToRecycleBin')
         Check 'file went to the bin' (-not (Test-Path $file)) ''
         Start-App $Work (New-Settings)
-        Press (Find 'Papelera de reciclaje')
+        Press (Need 'Papelera de reciclaje')
         $row = Find $name 4
         Check 'bin lists the deleted file under its original name' ($null -ne $row) $name
         if ($row) {
@@ -121,24 +154,24 @@ try {
         Stop-App
     }
 
-    if ('commands' -in $Only) {
+    Section 'commands' {
         $data = Join-Path $Work 'data'; New-Item -ItemType Directory -Force $data | Out-Null
         $sample = Join-Path $data 'sample.txt'; Set-Content $sample 'hello' -NoNewline
         Start-App $data (New-Settings)
         $row = Find 'sample.txt'
         Click $row
-        Menu 'Copiar SHA-256'
+        Palette 'Copiar SHA-256'
         Start-Sleep 2
         $expected = (Get-FileHash $sample -Algorithm SHA256).Hash.ToLower()
         Check 'SHA-256 reaches the clipboard' ((Get-Clipboard) -eq $expected) $expected
         [Windows.Forms.SendKeys]::SendWait('{ESC}')
-        Menu 'Tamaño de la carpeta'
+        Palette 'Tamaño de la carpeta'
         Start-Sleep 2
-        Check 'folder size reports files' ((Status) -match 'archivos') (Status)
+        Check 'folder size reports files' ((Status) -match '\d archivos?\b') (Status)
         Stop-App
     }
 
-    if ('thumbs' -in $Only) {
+    Section 'thumbs' {
         Start-App 'C:\Windows\Web\Wallpaper\Windows' (New-Settings 'grid')
         Start-Sleep 5
         Shot 'uitest-grid.png'
@@ -146,15 +179,15 @@ try {
         Stop-App
     }
 
-    if ('keys' -in $Only) {
-        $a = Join-Path $Work 'ka'; $b = Join-Path $Work 'kb'
-        New-Item -ItemType Directory -Force $a, $b | Out-Null
+    Section 'keys' {
+        $a = Join-Path $Work 'ka'
+        New-Item -ItemType Directory -Force (Join-Path $a 'kb') | Out-Null
         Set-Content (Join-Path $a 'only-in-a.txt') 'x'
         Start-App $a (New-Settings)
-        $second = Start-Process (Resolve-Path $Exe) -ArgumentList $b -PassThru
-        Start-Sleep 3
-        [void][Win]::SetForegroundWindow($script:App.MainWindowHandle)
-        Click (Find 'kb')
+        [Windows.Forms.SendKeys]::SendWait('^t'); Start-Sleep 2
+        Click (Need 'only-in-a.txt')
+        [Windows.Forms.SendKeys]::SendWait('{UP}'); Start-Sleep 1
+        [Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep 2
         [void][Win]::SetForegroundWindow($script:App.MainWindowHandle); Start-Sleep 1
         [Windows.Forms.SendKeys]::SendWait('^+{PGUP}'); Start-Sleep 1
         $tabKb = Find 'kb' 2; $tabKa = Find 'ka' 2
@@ -165,27 +198,29 @@ try {
         [Windows.Forms.SendKeys]::SendWait('Crear carpeta{ENTER}'); Start-Sleep 1
         Check 'palette runs a command' ($null -ne (Find 'Nombre de la carpeta nueva' 2)) 'prompt for the new folder'
         [Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep 1
-        Check 'WSL entry shows when WSL is installed' ((Test-Path "$env:SystemRoot\System32\wsl.exe") -eq ($null -ne (Find 'WSL' 2))) ''
+        $distribution = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss\*' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty DistributionName
+        if ($distribution) { Check 'WSL distribution is listed' ($null -ne (Find $distribution 2)) $distribution }
         [void][Win]::SetForegroundWindow($script:App.MainWindowHandle); Start-Sleep 1
         [Windows.Forms.SendKeys]::SendWait('^+f'); Start-Sleep 1
         [Windows.Forms.SendKeys]::SendWait('sample{ENTER}'); Start-Sleep 4
-        Check 'index search shows a results view or a clear error' ((Status) -match 'elementos' -and (Status) -notmatch '^1 elementos') (Status)
+        $answered = (Find 'Resultados de búsqueda' 1) -or (Find 'El índice de Windows no respondió; usá el filtro con subcarpetas' 1)
+        Check 'index search shows a results view or a clear error' $answered (Status)
         Stop-App
     }
 
-    if ('handler' -in $Only) {
-        $keys = 'Folder', 'Directory', 'Drive' | ForEach-Object { "HKCU:\Software\Classes\$_\shell" }
-        $before = $keys | ForEach-Object { Test-Path $_ }
+    $keys = 'Folder', 'Directory', 'Drive' | ForEach-Object { "HKCU:\Software\Classes\$_\shell\open" }
+    $before = $keys | ForEach-Object { Test-Path $_ }
+    if ('handler' -in $Only -and $before -contains $true) {
+        Write-Warning 'handler skipped: folders already open with another app here and the test would drop that'
+    } elseif ('handler' -in $Only) {
         try {
-            & $Exe --register-handler
-            Start-Sleep 1
-            & $Exe --handler-status
+            Start-Process $Exe -ArgumentList '--register-handler' -Wait
             $started = Start-Process 'cmd.exe' -ArgumentList '/c', 'start', '', $Work -PassThru -WindowStyle Hidden
             Start-Sleep 5
-            Check 'start <folder> opens Files' (@(Get-Process winarchy-files -ErrorAction SilentlyContinue).Count -ge 1) ''
+            Check 'start <folder> opens Files' (@(Get-Mine).Count -ge 1) ''
         } finally {
             Stop-App
-            & $Exe --unregister-handler
+            Start-Process $Exe -ArgumentList '--unregister-handler' -Wait
         }
         $after = $keys | ForEach-Object { Test-Path $_ }
         Check 'unregister restores the registry' (($before -join ',') -eq ($after -join ',')) "$($before -join ',') -> $($after -join ',')"
@@ -195,5 +230,5 @@ try {
     if ($komorebi) { & komorebic border enable 2>$null }
     Remove-Item (Join-Path $Work '*') -Recurse -ErrorAction SilentlyContinue
 }
-$script:Results | Format-Table -AutoSize
+$script:Results | Format-Table -AutoSize -Wrap
 if ($script:Results.Result -contains 'FAIL') { exit 1 }

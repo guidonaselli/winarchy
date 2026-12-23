@@ -168,6 +168,8 @@ const ES: &[(&str, &str)] = &[
     ("Folder size", "Tamaño de la carpeta"),
     ("Calculating SHA-256…", "Calculando SHA-256…"),
     ("Calculating folder size…", "Calculando el tamaño de la carpeta…"),
+    ("file", "archivo"),
+    ("The Windows index did not answer; use the filter with subfolders instead", "El índice de Windows no respondió; usá el filtro con subcarpetas"),
     ("files", "archivos"),
     ("Delete permanently?", "¿Eliminar definitivamente?"),
     ("Layout: details", "Diseño: detalles"),

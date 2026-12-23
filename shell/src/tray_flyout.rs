@@ -121,6 +121,7 @@ struct Flyout {
 }
 
 static HWND_ATOMIC: AtomicIsize = AtomicIsize::new(0);
+static HELD: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 // Ventana en primer plano al abrir: si cambia (clic en otra app, Alt+Tab, tecla Win) el flyout se cierra.
 static FG_AT_OPEN: AtomicIsize = AtomicIsize::new(0);
 // Hasta este GetTickCount64 el foco lo puede tomar el menú contextual del ícono sin cerrar el flyout.
@@ -159,6 +160,7 @@ pub fn toggle(anchor: R, mon: (i32, i32, i32, i32), bottom: bool, scale: f32, th
     let Some(h) = started else { return false };
     unsafe {
         FG_AT_OPEN.store(GetForegroundWindow().0 as isize, Ordering::Relaxed);
+        HELD.store(buttons_down(), Ordering::Relaxed);
         SetTimer(h, T_WATCH, WATCH_MS, None);
         start_anim(h);
     }
@@ -408,6 +410,15 @@ fn send(index: usize, gesture: Gesture) {
     }
 }
 
+fn buttons_down() -> u8 {
+    [VK_LBUTTON, VK_RBUTTON].iter().enumerate().fold(0, |held, (i, vk)| held | (u8::from(unsafe { GetAsyncKeyState(vk.0 as i32) } < 0) << i))
+}
+
+// Windows puede dejar un botón apretado sin que lo esté: solo cuenta el que pasa de suelto a apretado.
+fn newly_pressed(before: u8, now: u8) -> bool {
+    now & !before != 0
+}
+
 // Un clic fuera del flyout (lo que haya debajo del cursor, menús contextuales incluidos) lo cierra; sin hooks de mouse.
 unsafe fn watch(h: HWND) {
     let fg = GetForegroundWindow();
@@ -419,9 +430,10 @@ unsafe fn watch(h: HWND) {
         close();
         return;
     }
-    let down = GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 || GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0;
+    let down = buttons_down();
+    let pressed = newly_pressed(HELD.swap(down, Ordering::Relaxed), down);
     let mut p = POINT::default();
-    if !down || GetCursorPos(&mut p).is_err() {
+    if !pressed || GetCursorPos(&mut p).is_err() {
         return;
     }
     let a = with(|f| f.anchor).unwrap_or_default();

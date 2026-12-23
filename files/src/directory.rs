@@ -450,7 +450,7 @@ pub fn search_index(scope: &std::path::Path, term: &str) -> Result<Vec<PathBuf>,
         .output()
         .map_err(|error| error.to_string())?;
     if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).lines().next().unwrap_or("search failed").to_owned());
+        return Err(tr("The Windows index did not answer; use the filter with subfolders instead").to_owned());
     }
     Ok(String::from_utf8_lossy(&output.stdout).lines().map(str::trim).filter(|line| !line.is_empty()).map(PathBuf::from).collect())
 }
