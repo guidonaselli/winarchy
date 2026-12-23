@@ -530,15 +530,25 @@ pub fn empty_recycle_bin() -> Result<(), String> {
 
 // Uses the tar.exe that ships with Windows 10 and later, so no archive library is needed.
 pub fn compress(items: &[PathBuf], parent: &Path, archive: &Path) -> Result<(), String> {
-    let mut names = Vec::new();
-    for item in items {
-        names.extend_from_slice(item.file_name().and_then(|name| name.to_str()).ok_or("item has no usable name")?.as_bytes());
-        names.push(0);
-    }
-    // names go through stdin: as arguments, tar takes a leading "-" as an option and "@" as an archive to merge
     let mut command = std::process::Command::new("tar.exe");
     command.args(["-a", "-c", "-f"]).arg(archive).arg("-C").arg(parent).args(["--null", "-T", "-"]);
-    run_tar(&mut command, names)
+    let mut odd_names = Vec::new();
+    for item in items {
+        let name = item.file_name().and_then(|name| name.to_str()).ok_or("item has no usable name")?;
+        // as arguments, tar takes a leading "-" as an option and "@" as an archive to merge
+        if !name.starts_with(['-', '@']) {
+            command.arg(name);
+            continue;
+        }
+        // shortcut: tar reads stdin in the system code page, so these need UTF-8 there; goes away with a zip library
+        if !name.is_ascii() && unsafe { windows::Win32::Globalization::GetACP() } != 65001 {
+            return Err(format!("tar.exe cannot read this name: {name}"));
+        }
+        odd_names.extend_from_slice(name.as_bytes());
+        odd_names.push(0);
+    }
+    // half an archive would look complete and block the next try
+    run_tar(&mut command, odd_names).inspect_err(|_| drop(std::fs::remove_file(archive)))
 }
 
 // Always into a folder of its own: tar replaces what it finds without asking.
@@ -596,9 +606,9 @@ fn run_tar(command: &mut std::process::Command, input: Vec<u8>) -> Result<(), St
     // on its own thread: tar can fill its error pipe before it has read every name
     let writer = std::thread::spawn(move || stdin.write_all(&input));
     let output = child.wait_with_output().map_err(|error| error.to_string())?;
-    let _ = writer.join();
+    let written = writer.join();
     if output.status.success() {
-        Ok(())
+        written.map_err(|_| "tar input failed".to_owned())?.map_err(|error| error.to_string())
     } else {
         Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
     }
@@ -1452,6 +1462,10 @@ mod archive_tests {
         for name in names {
             assert_eq!(std::fs::read_to_string(root.join("v1.2 (2)").join(name)).unwrap(), "del zip");
         }
+
+        let partial = root.join("parcial.zip");
+        assert!(compress(&[root.join("nota.txt"), root.join("no existe.txt")], &root, &partial).is_err());
+        assert!(!partial.exists());
 
         std::fs::write(root.join("roto.zip"), "no es un zip").unwrap();
         assert!(extract(&root.join("roto.zip")).is_err());
