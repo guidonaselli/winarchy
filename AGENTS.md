@@ -10,6 +10,7 @@ AutoHotkey v2 (único dueño de hotkeys) + Flow Launcher + theme engine + CLI `w
 - Los archivos generados llevan header "managed by winarchy" y NO se editan a mano:
   se regeneran desde `templates/*.tpl` con `winarchy theme set`.
 - Personalización del usuario va en archivos override, no en los generados.
+- `winarchy theme set`, `theme next` y los cambios de barra, dock y taskbar no reinician la shell ni AHK si ya corren: los toman solos de `config/shell/theme.json` y `theme.ini`. `winarchy reload`, `bar use` y el instalador sí los reinician.
 - `install.ps1` es tambien la migracion de `winarchy update --self`: SIEMPRE re-renderiza
   los configs desde `templates/`, si no un cambio de template nunca llega a quien ya
   tenia un theme aplicado.
@@ -27,7 +28,8 @@ AutoHotkey v2 (único dueño de hotkeys) + Flow Launcher + theme engine + CLI `w
   paddings y tiling de cada workspace, y el modo apilar/mosaico de ventanas nuevas, con lo que diga el archivo.
   Todo render escribe adentro la vista viva (`Set-WinarchyConfigLiveView`); `layout apply` omite la de los
   workspaces. Si komorebi corre y no da su estado, no se escribe komorebi.json. La vista viva queda en el archivo, así que
-  también sobrevive a un reinicio de komorebi. Nunca `komorebic replace-configuration`: reconstruye
+  también sobrevive a un reinicio de komorebi. La relectura llega ~2 s después de escribirlo y deshace lo elegido en el medio: `mode save`
+  no lo toca (deja `komorebi.next.json`, que se publica antes de lanzar komorebi) y AHK repite el layout o mosaico elegido si hubo una escritura cerca. Nunca `komorebic replace-configuration`: reconstruye
   el WM y pierde las flotantes de workspaces ocultos. Con komorebi en pausa la recarga se descarta.
 - `config/windows.toml` (ubicación de ventanas) es dato de la máquina, no del producto:
   gitignored y nunca con apps hardcodeadas en el repo. Sus reglas se inyectan DENTRO del

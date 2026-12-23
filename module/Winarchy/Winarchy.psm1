@@ -123,7 +123,7 @@ function Invoke-Winarchy {
             switch ($sub) {
                 'set' {
                     if ($rest.Count -lt 2) { throw 'Usage: winarchy theme set <name> [-StageOnly]' }
-                    Set-WinarchyTheme -Name $rest[1] -StageOnly:($rest -contains '-StageOnly' -or $rest -contains '--stage-only')
+                    Set-WinarchyTheme -Name $rest[1] -KeepRunning -StageOnly:($rest -contains '-StageOnly' -or $rest -contains '--stage-only')
                 }
                 'next' { Set-WinarchyNextTheme }
                 'list' {

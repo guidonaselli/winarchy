@@ -1355,7 +1355,7 @@ Describe 'Window placement' {
         }
     }
 
-    It 'saving the modes refreshes komorebi.json on disk without reloading komorebi' {
+    It 'saving the modes leaves them for the next start of komorebi, without writing the file it watches' {
         InModuleScope Winarchy {
             Mock Get-WinarchyRoot { $TestDrive }
             New-Item -ItemType Directory -Path (Join-Path $TestDrive 'config') -Force | Out-Null
@@ -1364,7 +1364,7 @@ Describe 'Window placement' {
                     [pscustomobject]@{ name = '1'; layout = [pscustomobject]@{ Default = 'BSP' }; tile = $false }) } }) } } }
             Mock Update-WinarchyKomorebiRules { }
             Save-WinarchyWorkspaceModes
-            Should -Invoke Update-WinarchyKomorebiRules -Times 1 -ParameterFilter { $NoReload }
+            Should -Invoke Update-WinarchyKomorebiRules -Times 1 -ParameterFilter { $NextStart }
             (@(Import-WinarchyWorkspaceLayouts))[0].Mode | Should -Be 'floating'
         }
     }
@@ -2421,7 +2421,7 @@ Describe 'Menu actions on the window in front' {
             $source = Join-Path $TestDrive 'case.ahk'
             Set-Content $source ("#Requires AutoHotkey v2.0`n#NoTrayIcon`n#Warn All, StdOut`nout := '$out'`nOnError((e, *) => (FileAppend('error: ' e.Message ' ' e.Extra ' line ' e.Line '``n', out), ExitApp(1)))`nSay(line) {`n    global out`n    FileAppend(line '``n', out)`n}`n$Body`nExitApp()`n" + (($Functions | ForEach-Object { Get-AhkFunction $_ }) -join "`n"))
             $process = Start-Process $script:AhkExe -ArgumentList '/ErrorStdOut', "`"$source`"" -PassThru -RedirectStandardOutput (Join-Path $TestDrive 'ahk.log')
-            if (-not $process.WaitForExit(10000)) { $process.Kill(); throw 'AutoHotkey did not finish' }
+            if (-not $process.WaitForExit(20000)) { $process.Kill(); throw 'AutoHotkey did not finish' }
             Get-Content $out
         }
     }
@@ -2471,8 +2471,10 @@ OpenMainMenu(window, true)
 
     It 'applies a layout picked from the island to the main monitor, wherever the cursor is' {
         if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
-        Invoke-Ahk -Functions 'WinarchyLayoutItems', 'SetWorkspaceMode', 'CycleWorkspaceMode', 'FocusedWorkspace', 'WorkspaceModeOf' -Body @'
+        Invoke-Ahk -Functions 'WinarchyLayoutItems', 'SetWorkspaceMode', 'ApplyMode', 'CycleWorkspaceMode', 'FocusedWorkspace', 'WorkspaceModeOf' -Body @'
 KomorebicExe := 'k'
+RepeatMode(*) => 0
+WLog(*) => 0
 WinarchyText(text) => text
 PersistWorkspaceModes() => 0
 RunBounded(line, seconds) {
@@ -2498,6 +2500,28 @@ for monitor in [0, '']
             '[focus-monitor-at-cursor]', '"k" workspace-layout 1 4 grid', '"k" workspace-tiling 1 4 enable', '"k" retile'
             '[focus-monitor-at-cursor]', '"k" workspace-tiling 1 4 disable'
             '[focus-monitor-at-cursor]', '"k" workspace-layout 1 4 scrolling', '"k" workspace-tiling 1 4 enable', '"k" retile')
+    }
+
+    It 'repeats a layout only when komorebi.json was written around the choice, and only the last one' {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        New-Item -ItemType Directory (Join-Path $TestDrive 'config\komorebi') -Force | Out-Null
+        Set-Content (Join-Path $TestDrive 'config\komorebi\komorebi.json') '{}'
+        Invoke-Ahk -Functions 'ApplyMode', 'RepeatMode' -Body @"
+KomorebicExe := 'k', RepoRoot := '$TestDrive'
+WLog(*) => 0
+PersistWorkspaceModes() => Say('save')
+RunBounded(line, seconds) {
+    Say(line)
+    return true
+}
+json := RepoRoot '\config\komorebi\komorebi.json'
+FileSetTime(DateAdd(A_Now, -60, 'Seconds'), json)
+ApplyMode(0, 1, ['old'])
+Sleep(4300)
+Say('--')
+ApplyMode(0, 1, ['first']), ApplyMode(0, 1, ['last']), FileSetTime(A_Now, json)
+Sleep(4900)
+"@ | Should -Be @('"k" old', 'save', '--', '"k" first', '"k" last', 'save', '"k" last', 'save')
     }
 
     It 'opens the Winarchy menu from the tray icon, never the native one' {
@@ -3359,6 +3383,28 @@ Describe 'Autostart' {
                 { [xml](New-WinarchyTaskXml -Component $c -User 'DOMAIN\user') } | Should -Not -Throw
             }
         }
+    }
+
+    It 'starts komorebi with the saved modes unless komorebi.json is newer' {
+        $dir = Join-Path $TestDrive 'next'; New-Item -ItemType Directory $dir -Force | Out-Null
+        $live = Join-Path $dir 'komorebi.json'; $next = Join-Path $dir 'komorebi.next.json'
+        $launcher = [regex]::Match((Get-Content (Join-Path $script:Root 'scripts\Start-Komorebi.ps1') -Raw), '(?ms)^\$next = .*?^\}').Value
+        $launcher | Should -Not -BeNullOrEmpty
+        $old = $env:KOMOREBI_CONFIG_HOME
+        try {
+            $env:KOMOREBI_CONFIG_HOME = $dir
+            foreach ($start in { InModuleScope Winarchy -Parameters @{ dir = $dir } { Use-WinarchyNextKomorebiConfig -Directory $dir } }, [scriptblock]::Create($launcher)) {
+                foreach ($case in @(5, 'next'), @(-5, 'live')) {
+                    Set-Content $live 'live' -NoNewline; Set-Content $next 'next' -NoNewline
+                    (Get-Item $next).LastWriteTimeUtc = (Get-Item $live).LastWriteTimeUtc.AddSeconds($case[0])
+                    & $start
+                    Get-Content $live | Should -Be $case[1]
+                    Test-Path $next | Should -BeFalse
+                }
+                { & $start } | Should -Not -Throw
+            }
+        }
+        finally { $env:KOMOREBI_CONFIG_HOME = $old }
     }
 
     It 'derives the komorebi config path inside its launcher' {
@@ -4607,7 +4653,7 @@ Describe 'Bar dock' {
             (Get-Content (Get-WinarchyBarDockPath) -Raw) | Should -Be 'float'
             Set-WinarchyBarDock -Mode off
             Test-Path (Get-WinarchyBarDockPath) | Should -BeFalse
-            Should -Invoke Set-WinarchyTheme -Times 3
+            Should -Invoke Set-WinarchyTheme -Times 3 -Exactly -ParameterFilter { $KeepRunning }
         }
     }
 
@@ -5538,6 +5584,28 @@ Describe 'Monitor health' {
                 Invoke-WinarchyReload
                 Should -Invoke Invoke-WinarchyKomorebiStaticReload -Times 1 -ParameterFilter { $ConfigPath -eq (Join-Path $TestDrive 'config\komorebi\komorebi.json') }
                 Should -Invoke Start-WinarchyFlow -Times 1 -Exactly
+            }
+        }
+
+        It 'leaves a running shell and hotkeys alone when only the look changes' {
+            InModuleScope Winarchy {
+                Mock Repair-WinarchyKomorebiMonitors { $false }
+                Mock Get-WinarchyAhkExe { 'ahk.exe' }
+                Mock Get-WinarchyShellProcess { [pscustomobject]@{ Id = 1 } }
+                Mock Test-WinarchyAhk { $true }
+                Invoke-WinarchyReload -KeepRunning
+                Should -Invoke Stop-WinarchyShell -Times 0 -Exactly
+                Should -Invoke Start-Process -Times 0 -Exactly
+                Mock Get-WinarchyShellProcess { }
+                Mock Test-WinarchyAhk { $false }
+                Invoke-WinarchyReload -KeepRunning
+                Should -Invoke Stop-WinarchyShell -Times 1 -Exactly
+                Should -Invoke Start-Process -Times 1 -Exactly -ParameterFilter { $FilePath -eq 'ahk.exe' }
+                Mock Get-WinarchyShellProcess { [pscustomobject]@{ Id = 1 } }
+                Mock Test-WinarchyAhk { $true }
+                Invoke-WinarchyReload
+                Should -Invoke Stop-WinarchyShell -Times 2 -Exactly
+                Should -Invoke Start-Process -Times 2 -Exactly -ParameterFilter { $FilePath -eq 'ahk.exe' }
             }
         }
 

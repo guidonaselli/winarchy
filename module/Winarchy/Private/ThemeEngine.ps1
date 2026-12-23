@@ -871,8 +871,9 @@ function Restore-WinarchyLockSpotlight {
 
 function Invoke-WinarchyReload {
     <# Recarga komorebi, YASB, AHK y Flow para reflejar configs nuevas.
-       -Light: solo komorebi y YASB (sync de accent: no matar AHK/Flow por un color). #>
-    param([switch]$Light)
+       -Light: solo komorebi y la barra (sync de accent: no matar AHK/Flow por un color).
+       -KeepRunning: la shell y AHK que ya corren toman el tema, la barra y el dock solos; reiniciarlos deja unos segundos sin barra ni atajos. #>
+    param([switch]$Light, [switch]$KeepRunning)
     $root = Get-WinarchyRoot
     $env:KOMOREBI_CONFIG_HOME = Join-Path $root 'config\komorebi'
     $env:YASB_CONFIG_HOME = Join-Path $root 'config\yasb'
@@ -904,12 +905,14 @@ function Invoke-WinarchyReload {
     }
     if ((Get-WinarchyActiveBar) -eq 'native') {
         Stop-Process -Name 'yasb' -Force -ErrorAction SilentlyContinue
-        $shellRelaunchAllowed = if ($Light) { -not (Test-WinarchyShellRelaunchInhibited) } else { Clear-WinarchyShellRelaunchInhibit }
-        if (-not (Stop-WinarchyShell -Restart)) { throw 'The shell could not reload; Winarchy reload stopped.' }
-        $sessionShell = Test-WinarchySessionShellMarker
-        $shellArgs = Get-WinarchyShellArguments
-        $shellExe = Get-WinarchyShellExe
-        if (-not $sessionShell -and $shellExe -and $shellRelaunchAllowed) { Start-Process $shellExe -ArgumentList $shellArgs -WindowStyle Hidden }
+        if (-not $KeepRunning -or -not (Get-WinarchyShellProcess)) {
+            $shellRelaunchAllowed = if ($Light) { -not (Test-WinarchyShellRelaunchInhibited) } else { Clear-WinarchyShellRelaunchInhibit }
+            if (-not (Stop-WinarchyShell -Restart)) { throw 'The shell could not reload; Winarchy reload stopped.' }
+            $sessionShell = Test-WinarchySessionShellMarker
+            $shellArgs = Get-WinarchyShellArguments
+            $shellExe = Get-WinarchyShellExe
+            if (-not $sessionShell -and $shellExe -and $shellRelaunchAllowed) { Start-Process $shellExe -ArgumentList $shellArgs -WindowStyle Hidden }
+        }
     }
     else {
         if (-not (Stop-WinarchyShell -Restart)) { throw 'The shell could not reload; Winarchy reload stopped.' }
@@ -919,7 +922,7 @@ function Invoke-WinarchyReload {
     Start-WinarchyWindowSlots
     $ahk = Join-Path (Get-WinarchyRoot) 'config\ahk\winarchy.ahk'
     $ahkExe = Get-WinarchyAhkExe
-    if ($ahkExe) {
+    if ($ahkExe -and -not ($KeepRunning -and (Test-WinarchyAhk))) {
         Remove-Item Env:CLAUDE_CODE_CHILD_SESSION, Env:CLAUDECODE -ErrorAction SilentlyContinue
         Start-Process $ahkExe -ArgumentList "/restart `"$ahk`""
     }
@@ -939,7 +942,9 @@ function Set-WinarchyTheme {
         [switch]$StageOnly,
         # sync de accent dinámico: sin snapshot timestampeado, sin registry/wallpaper,
         # recarga solo komorebi+YASB (ver Update-WinarchyAccent)
-        [switch]$LightRefresh
+        [switch]$LightRefresh,
+        # la shell y AHK que ya corren no se reinician (ver Invoke-WinarchyReload)
+        [switch]$KeepRunning
     )
     $root = Get-WinarchyRoot
     $themeDir = Join-Path (Get-WinarchyThemesDir) $Name
@@ -1070,7 +1075,7 @@ function Set-WinarchyTheme {
             Set-Content -Path $marker -Value $applied -Encoding UTF8 -NoNewline
         }
         elseif (-not $dynamicAccent -and (Test-Path $marker)) { Remove-Item $marker -Force }
-        Invoke-WinarchyReload -Light:$LightRefresh
+        Invoke-WinarchyReload -Light:$LightRefresh -KeepRunning:($KeepRunning -or $LightRefresh)
 
         # Lo lento (Windows, editores, pantalla de bloqueo) va después: la barra y los bordes no lo esperan.
         if (-not $LightRefresh) {
@@ -1110,7 +1115,7 @@ function Set-WinarchyTheme {
         if ($null -ne $prevCurrent) { Set-Content -Path $currentFile -Value $prevCurrent -Encoding UTF8 -NoNewline }
         if ($null -ne $prevMarker) { Set-Content -Path $marker -Value $prevMarker -Encoding UTF8 -NoNewline }
         elseif (Test-Path $marker) { Remove-Item $marker -Force }
-        try { Invoke-WinarchyReload -Light:$LightRefresh }
+        try { Invoke-WinarchyReload -Light:$LightRefresh -KeepRunning:($KeepRunning -or $LightRefresh) }
         catch { Write-WinarchyErr "Reload after rollback also failed: $($_.Exception.Message)" }
         throw "Theme '$Name' NOT applied; previous state restored (snapshot: $snapshot)."
     }
@@ -1123,7 +1128,7 @@ function Set-WinarchyNextTheme {
     $current = Get-WinarchyCurrentTheme
     $idx = [array]::IndexOf($themes, $current)
     $next = $themes[(($idx + 1) % $themes.Count)]
-    Set-WinarchyTheme -Name $next
+    Set-WinarchyTheme -Name $next -KeepRunning
 }
 
 function Test-WinarchyDynamicTheme {

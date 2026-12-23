@@ -42,6 +42,6 @@ function Set-WinarchyTaskbarHidden {
     $null = Set-WinarchyTaskbarAutoHide -Enabled ($Mode -ne 'show')
     if (Test-WinarchyBarDock) {
         $theme = Get-WinarchyCurrentTheme
-        if ($theme) { Set-WinarchyTheme -Name $theme }
+        if ($theme) { Set-WinarchyTheme -Name $theme -KeepRunning }
     }
 }

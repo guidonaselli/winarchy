@@ -558,29 +558,39 @@ HorizontalNav(verb, dir) {
 
 ; layout vacío = BSP. Sin w actúa sobre el workspace enfocado de m, o del monitor bajo el cursor.
 SetWorkspaceMode(mode, layout := '', m := '', w := '') {
-    global KomorebicExe
     if (w = '')
         FocusedWorkspace(&m, &w, true, m)
-    k := '"' KomorebicExe '" '
-    if (mode = 'floating') {
-        RunBounded(k 'workspace-tiling ' m ' ' w ' disable', 2)
-    } else {
-        for cmd in ['workspace-layout ' m ' ' w ' ' (layout ? layout : mode = 'scrolling' ? 'scrolling' : 'bsp'), 'workspace-tiling ' m ' ' w ' enable', 'retile']
-            if !RunBounded(k cmd, 2)
-                return
-    }
+    ApplyMode(m, w, mode = 'floating' ? ['workspace-tiling ' m ' ' w ' disable']
+        : ['workspace-layout ' m ' ' w ' ' (layout ? layout : mode = 'scrolling' ? 'scrolling' : 'bsp'), 'workspace-tiling ' m ' ' w ' enable', 'retile'])
+}
+
+ApplyMode(m, w, commands, again := true) {
+    global KomorebicExe
+    static repeats := Map()
+    at := A_Now
+    for cmd in commands
+        if !RunBounded('"' KomorebicExe '" ' cmd, 2)
+            return WLog('komorebi did not answer: ' cmd)
     SetTimer(PersistWorkspaceModes, -600)   ; una ráfaga de ciclos guarda una sola vez
+    if !again
+        return
+    if repeats.Has(m ' ' w)
+        SetTimer(repeats[m ' ' w], 0)
+    SetTimer(repeats[m ' ' w] := RepeatMode.Bind(m, w, commands, at), -4000)
+}
+
+; komorebi relee komorebi.json ~2 s después de escrito y pisa el modo elegido en el medio: si se escribió alrededor de esa elección, se repite.
+RepeatMode(m, w, commands, at) {
+    try if DateDiff(FileGetTime(RepoRoot '\config\komorebi\komorebi.json'), at, 'Seconds') >= -3
+        ApplyMode(m, w, commands, false)
 }
 
 ; al reactivar no se pasa layout: el workspace conserva el que tenía
 ToggleWorkspaceTiling() {
-    global KomorebicExe
     try {
         if FocusedWorkspace(&m, &w, false).tile
             return SetWorkspaceMode('floating', , m, w)
-        k := '"' KomorebicExe '" '
-        if RunBounded(k 'workspace-tiling ' m ' ' w ' enable', 2) && RunBounded(k 'retile', 2)
-            SetTimer(PersistWorkspaceModes, -600)
+        ApplyMode(m, w, ['workspace-tiling ' m ' ' w ' enable', 'retile'])
     }
 }
 
@@ -1721,8 +1731,8 @@ WinarchyText(text) {
         'Choose theme', 'Elegir tema', 'Choose wallpaper', 'Elegir fondo', 'Active', 'Activo', 'Choose a theme first', 'Primero elegí un tema', 'Set the wallpaper in your own app', 'El fondo se elige en tu app', 'This theme has no wallpapers', 'Este tema no incluye fondos', 'Preparing preview', 'Preparando la vista previa', 'No preview', 'Sin vista previa',
         'Language', 'Idioma', 'Automatic', 'Automático', 'Español', 'Español', 'English', 'English',
         'Layout', 'Distribución', 'Stop tiling this workspace', 'Desactivar mosaico en este escritorio',
-        'New windows: stack / tile', 'Nuevas ventanas: apilar / mosaico', 'Title bars', 'Barras de título',
-        'Mouse follows focus', 'El mouse sigue el foco', 'Restore hidden windows', 'Restaurar ventanas ocultas',
+        'New windows: stack / tile', 'Nuevas ventanas: apilar / mosaico',
+        'Mouse follows focus', 'El mouse sigue el foco',
         'BSP', 'BSP', 'split in halves', 'dividir en mitades', 'Grid', 'Cuadrícula', 'even 2×2 grid', 'cuadrícula 2 × 2',
         'Columns', 'Columnas', 'side by side', 'lado a lado', 'Rows', 'Filas', 'stacked rows', 'filas apiladas',
         'Vertical stack', 'Pila vertical', 'main left', 'principal a la izquierda',
@@ -1946,9 +1956,7 @@ WinarchyTilingItems() {
         {text:'Layout',                              hint:'SUPER+Shift+L',  sub: WinarchyLayoutItems()},
         {text:'Stop tiling this workspace', hint:'SUPER+Shift+Z',  action:(*)=>ToggleWorkspaceTiling()},
         {text:'New windows: stack / tile',                         action:(*)=>Komorebic('toggle-window-container-behaviour')},
-        {text:'Title bars',                                        action:(*)=>Komorebic('toggle-title-bars')},
-        {text:'Mouse follows focus',                               action:(*)=>Komorebic('toggle-mouse-follows-focus')},
-        {text:'Restore hidden windows',                            action:(*)=>Komorebic('restore-windows')} ]
+        {text:'Mouse follows focus',                               action:(*)=>Komorebic('toggle-mouse-follows-focus')} ]
 }
 
 WinarchyLayoutItems(monitor := '') {

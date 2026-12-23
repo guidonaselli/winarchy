@@ -95,15 +95,7 @@ function Invoke-WinarchyDoctor {
         Add-Check 'komorebi sees every monitor' (Test-WinarchyMonitorHealth) `
             'one komorebi monitor per connected display' 'winarchy reload'
     }
-    # Primero por PID file (winarchy.ahk lo escribe al arrancar; CommandLine depende
-    # de WMI/CIM, que no está disponible en todos los entornos)
-    $ahkAlive = $false
-    $ahkPidFile = Join-Path $root 'state\ahk.pid'
-    if (Test-Path $ahkPidFile) {
-        $ahkPid = (Get-Content $ahkPidFile -Raw).Trim() -as [int]
-        $ahkProc = if ($ahkPid) { Get-Process -Id $ahkPid -ErrorAction SilentlyContinue } else { $null }
-        $ahkAlive = $ahkProc -and $ahkProc.ProcessName -like 'AutoHotkey*'
-    }
+    $ahkAlive = Test-WinarchyAhk
     if (-not $ahkAlive) {
         $ahkAlive = $null -ne (Get-Process -Name 'AutoHotkey*' -ErrorAction SilentlyContinue |
             Where-Object { $_.CommandLine -like '*winarchy.ahk*' })

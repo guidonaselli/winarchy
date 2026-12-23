@@ -348,11 +348,11 @@ function Save-WinarchyWorkspaceLayouts {
 }
 
 function Save-WinarchyWorkspaceModes {
-    <# Guarda el modo vivo de cada workspace sin tocar las preferencias de ventanas, y deja
-       komorebi.json al día para que un reinicio de komorebi (sin reload) lo restaure. #>
+    <# Guarda el modo vivo de cada workspace sin tocar las preferencias de ventanas, y lo deja listo para el próximo
+       arranque de komorebi. No toca komorebi.json: komorebi lo relee ~2 s después y desharía un cambio hecho en el medio. #>
     $state = Get-WinarchyKomorebiState
     Export-WinarchyWindowPrefs -Pref @(Import-WinarchyWindowPrefs) -Layout @(Save-WinarchyWorkspaceLayouts -State $state)
-    Update-WinarchyKomorebiRules -NoReload
+    Update-WinarchyKomorebiRules -NextStart
 }
 
 function Set-WinarchyDefaultMode {
