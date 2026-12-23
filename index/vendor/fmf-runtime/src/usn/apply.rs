@@ -184,16 +184,6 @@ impl BatchStats {
         self.ignored += u32::from(removed == 0);
     }
 
-    /// Whether the folder has its place; one still ahead in the journal is not a fault.
-    fn placed(&mut self, placed: Result<bool, IndexMutationError>) -> bool {
-        match placed {
-            Ok(true) => return true,
-            Ok(false) => self.ignored += 1,
-            Err(error) => self.reject(error),
-        }
-        false
-    }
-
     fn reject(&mut self, error: IndexMutationError) {
         tracing::warn!(%error, "journal record refused");
         self.index_rejections += 1;
@@ -347,7 +337,7 @@ pub(crate) fn plan_batch(
     }
 }
 
-/// The places a folder may take, best first: where the volume says it is now, then where its last record left it.
+/// The places a folder may take, best first: where its last record left it, since the records of a batch agree with each other, then where the volume has it now.
 fn folder_places<'a>(
     last: &'a UsnRecord,
     snapshot: Option<&'a LinkSnapshot>,
@@ -356,10 +346,8 @@ fn folder_places<'a>(
         Some(LinkSnapshot::Present(links)) => links.first(),
         _ => None,
     };
-    on_disk
-        .map(|link| (Frn(link.parent_frn), link.name.as_slice()))
-        .into_iter()
-        .chain([(Frn(last.parent_frn), last.name.as_slice())])
+    std::iter::once((Frn(last.parent_frn), last.name.as_slice()))
+        .chain(on_disk.map(|link| (Frn(link.parent_frn), link.name.as_slice())))
 }
 
 fn apply_order(
@@ -422,7 +410,17 @@ pub(crate) fn apply_planned(
     }
 
     let first_new = idx.len() as u32;
-    for key in order {
+    let folders = order.partition_point(|key| folder_snapshots.contains_key(key));
+    place_folders(
+        idx,
+        records,
+        &agg,
+        &order[..folders],
+        &folder_snapshots,
+        &stat_snapshots,
+        &mut stats,
+    );
+    for &key in &order[folders..] {
         let a = &agg[&key];
         let last = &records[a.last];
 
@@ -456,7 +454,10 @@ pub(crate) fn apply_planned(
                         removed,
                         retained,
                         metadata_changed,
-                    } = match reconcile_known_links(idx, key, &mut entries) {
+                    } = match reconcile_known_links(idx, key, &mut entries, |parent| {
+                        parent.0 != last.parent_frn
+                            || matches!(folder_snapshots.get(&parent), Some(LinkSnapshot::Gone))
+                    }) {
                         Ok(Some(reconciled)) => reconciled,
                         Ok(None) => {
                             stats.remove(idx, key);
@@ -488,29 +489,6 @@ pub(crate) fn apply_planned(
             ChangeKind::Delete => stats.remove(idx, key),
             ChangeKind::Upsert => {
                 let existing = idx.entry_by_frn(key);
-                if let Some(old) = existing
-                    && idx.is_dir(old)
-                    && last.is_dir()
-                {
-                    let snapshot = folder_snapshots.get(&key);
-                    let placed = place_folder(last, snapshot, |parent, name| {
-                        if idx.entry_by_link(key, parent, name).is_none() {
-                            idx.rename_dir_frn_in_place(key, name, parent)?;
-                        }
-                        Ok(())
-                    });
-                    if !stats.placed(placed) {
-                        continue;
-                    }
-                    idx.update_object_attrs_frn(
-                        key,
-                        last.is_reparse(),
-                        last.is_hidden(),
-                        last.is_system(),
-                    );
-                    stats.created_or_renamed += 1;
-                    continue;
-                }
                 if existing.is_none()
                     && !a.reasons.creates()
                     && idx.entry_by_record(key.record()).is_some()
@@ -553,19 +531,6 @@ pub(crate) fn apply_planned(
                     } else {
                         idx.upsert_link_usn(&entry)
                     }
-                } else if last.is_dir() {
-                    let placed = place_folder(last, folder_snapshots.get(&key), |parent, name| {
-                        let entry = RawEntry {
-                            parent_frn: parent,
-                            name_utf16: name,
-                            ..entry
-                        };
-                        idx.upsert_usn(&entry).map(drop)
-                    });
-                    if stats.placed(placed) {
-                        stats.created_or_renamed += 1;
-                    }
-                    continue;
                 } else {
                     idx.upsert_link_usn(&entry)
                 };
@@ -601,15 +566,16 @@ pub(crate) fn apply_planned(
 /// Reconcile the links whose folder is indexed; `None` when there is none.
 ///
 /// The links were read from the volume as it is now, so they may name a folder created further on in the journal.
-/// The record that put the file there is further on too, and brings the link back.
+/// The record that put the file there is further on too, and brings the link back: `may_wait` tells that from a hole in the index.
 fn reconcile_known_links(
     idx: &mut VolumeIndex,
     key: Frn,
     links: &mut Vec<RawEntry<'_>>,
+    may_wait: impl Fn(Frn) -> bool,
 ) -> Result<Option<LinkReconcileStats>, IndexMutationError> {
     while !links.is_empty() {
         match idx.reconcile_file_links_usn(key, links) {
-            Err(IndexMutationError::UnresolvedParent { parent, .. }) => {
+            Err(IndexMutationError::UnresolvedParent { parent, .. }) if may_wait(parent) => {
                 links.retain(|link| link.parent_frn != parent);
             }
             outcome => return outcome.map(Some),
@@ -618,23 +584,128 @@ fn reconcile_known_links(
     Ok(None)
 }
 
-/// Put a folder in the first place that can take it; `false` when it moved on, or is gone, and a later record says so.
-fn place_folder(
-    last: &UsnRecord,
-    snapshot: Option<&LinkSnapshot>,
-    mut put: impl FnMut(Frn, &[u16]) -> Result<(), IndexMutationError>,
-) -> Result<bool, IndexMutationError> {
-    for (parent, name) in folder_places(last, snapshot) {
-        match put(parent, name) {
-            Ok(()) => return Ok(true),
-            Err(
-                IndexMutationError::UnresolvedParent { .. }
-                | IndexMutationError::ParentCycle { .. },
-            ) if matches!(snapshot, Some(LinkSnapshot::Present(_) | LinkSnapshot::Gone)) => {}
-            Err(error) => return Err(error),
+/// Put every created or renamed folder in its place.
+///
+/// The volume may be ahead of the journal, so a place can be missing, or inside the folder itself, until another folder moves: those are tried again while any of them advances.
+/// A folder that still has a move ahead waits under the root, so what it holds is not lost; one that has none is a fault.
+fn place_folders(
+    idx: &mut VolumeIndex,
+    records: &[UsnRecord],
+    agg: &FxHashMap<Frn, Agg>,
+    folders: &[Frn],
+    snapshots: &FxHashMap<Frn, LinkSnapshot>,
+    stat_snapshots: &FxHashMap<Frn, (u64, i64)>,
+    stats: &mut BatchStats,
+) {
+    let mut pending = folders.to_vec();
+    pending.retain(|key| {
+        let known = idx.entry_by_frn(*key).is_some();
+        let stale = !known
+            && !agg[key].reasons.creates()
+            && idx.entry_by_record(key.record()).is_some();
+        stats.ignored += u32::from(stale);
+        stats.stat_failures += u32::from(!known && !stale && !stat_snapshots.contains_key(key));
+        !stale
+    });
+    let mut refused = Vec::new();
+    while !pending.is_empty() {
+        let before = pending.len();
+        refused.clear();
+        pending.retain(|key| {
+            let last = &records[agg[key].last];
+            let stat = stat_snapshots.get(key).copied();
+            let mut outcome = Ok(());
+            for (parent, name) in folder_places(last, snapshots.get(key)) {
+                outcome = put_folder(idx, last, parent, name, stat);
+                if outcome.is_ok() {
+                    break;
+                }
+            }
+            match outcome {
+                Ok(()) => stats.created_or_renamed += 1,
+                Err(
+                    error @ (IndexMutationError::UnresolvedParent { .. }
+                    | IndexMutationError::ParentCycle { .. }),
+                ) => {
+                    refused.push(error);
+                    return true;
+                }
+                Err(error) => stats.reject(error),
+            }
+            false
+        });
+        if pending.len() < before {
+            continue;
+        }
+        pending.retain(|key| {
+            let last = &records[agg[key].last];
+            match snapshots.get(key) {
+                Some(LinkSnapshot::Gone) => stats.ignored += 1,
+                Some(LinkSnapshot::Present(links))
+                    if links.first().is_some_and(|now| {
+                        now.parent_frn != last.parent_frn
+                            || now.name != last.name
+                            || matches!(
+                                snapshots.get(&Frn(now.parent_frn)),
+                                Some(LinkSnapshot::Gone)
+                            )
+                    }) =>
+                {
+                    let root = idx.frn(VolumeIndex::ROOT);
+                    let stat = stat_snapshots.get(key).copied();
+                    match put_folder(idx, last, root, &links[0].name, stat) {
+                        Ok(()) => stats.created_or_renamed += 1,
+                        Err(error) => stats.reject(error),
+                    }
+                }
+                _ => return true,
+            }
+            false
+        });
+        if pending.len() == before {
+            for error in refused {
+                stats.reject(error);
+            }
+            return;
         }
     }
-    Ok(false)
+}
+
+fn put_folder(
+    idx: &mut VolumeIndex,
+    last: &UsnRecord,
+    parent: Frn,
+    name: &[u16],
+    stat: Option<(u64, i64)>,
+) -> Result<(), IndexMutationError> {
+    let key = Frn(last.frn);
+    let existing = idx.entry_by_frn(key);
+    if existing.is_some_and(|old| idx.is_dir(old)) {
+        if idx.entry_by_link(key, parent, name).is_none() {
+            idx.rename_dir_frn_in_place(key, name, parent)?;
+        }
+        idx.update_object_attrs_frn(
+            key,
+            last.is_reparse(),
+            last.is_hidden(),
+            last.is_system(),
+        );
+        return Ok(());
+    }
+    let carried = existing.map(|id| (idx.size(id), idx.mtime(id)));
+    let (size, mtime) = stat.or(carried).unwrap_or((0, 0));
+    idx.upsert_usn(&RawEntry {
+        parent_frn: parent,
+        frn: key,
+        name_utf16: name,
+        is_dir: true,
+        is_reparse: last.is_reparse(),
+        is_hidden: last.is_hidden(),
+        is_system: last.is_system(),
+        size,
+        mtime,
+    })
+    .map(drop)
 }
 
 fn apply_metadata_change(
@@ -808,6 +879,227 @@ mod tests {
         assert!(!stats.rescan_required, "{stats:?}");
         assert_eq!(path_of(&idx, 11), "C:\\outer\\inner\\note.txt");
         assert!(idx.entry_by_frn(Frn(frn(1, 10))).is_none());
+    }
+
+    /// A folder moves under one that was inside it: the way is free only once the folder in between has left.
+    #[test]
+    fn a_folder_moved_under_its_former_grandchild_waits_for_the_one_in_between() {
+        let (root, a, q, p) = (frn(1, 5), frn(1, 20), frn(1, 21), frn(1, 22));
+        let mut idx = strict_base_index();
+        let dir = |f, parent, name| rec_full(f, parent, reason::FILE_CREATE, 0x10, name);
+        let before = MetadataSource::map_with_links(
+            HashMap::new(),
+            HashMap::from([(a, link(root, "A")), (q, link(a, "Q")), (p, link(q, "P"))]),
+        );
+        apply_batch(
+            &mut idx,
+            &[dir(a, root, "A"), dir(q, a, "Q"), dir(p, q, "P")],
+            &before,
+        );
+        let after = MetadataSource::map_with_links(
+            HashMap::new(),
+            HashMap::from([(a, link(p, "A2")), (q, link(root, "Q"))]),
+        );
+        let mv = |f, parent, name| rec_full(f, parent, reason::RENAME_NEW_NAME, 0x10, name);
+        let records = [mv(a, root, "A2"), mv(q, root, "Q"), mv(a, p, "A2")];
+        let stats = apply_batch(&mut idx, &records, &after);
+        assert!(!stats.rescan_required, "{stats:?}");
+        assert_eq!(path_of(&idx, 20), "C:\\Q\\P\\A2");
+    }
+
+    /// Two new folders swap nesting, inside a third the journal has not reached: their file has no later record.
+    #[test]
+    fn folders_ahead_of_the_journal_do_not_lose_their_files() {
+        let root = frn(1, 5);
+        let (x, y, z, f) = (frn(1, 20), frn(1, 21), frn(1, 22), frn(1, 23));
+        let disk = MetadataSource::map_with_links(
+            HashMap::new(),
+            HashMap::from([
+                (x, link(y, "X")),
+                (y, link(z, "Y")),
+                (z, link(root, "Z")),
+                (f, link(y, "f.txt")),
+            ]),
+        );
+        let new = |f, parent, attrs, name| rec_full(f, parent, reason::FILE_CREATE, attrs, name);
+        let mv = |f, parent, name| rec_full(f, parent, reason::RENAME_NEW_NAME, 0x10, name);
+        // the second start has no record of X: Y must still be kept, under the root
+        for first in [
+            vec![
+                new(x, root, 0x10, "X"),
+                new(y, x, 0x10, "Y"),
+                new(f, y, 0x20, "f.txt"),
+            ],
+            vec![new(y, x, 0x10, "Y"), new(f, y, 0x20, "f.txt")],
+        ] {
+            let mut idx = strict_base_index();
+            let stats = apply_batch(&mut idx, &first, &disk);
+            assert!(!stats.rescan_required, "{stats:?}");
+            assert!(idx.entry_by_frn(Frn(f)).is_some());
+            let second = [
+                new(z, root, 0x10, "Z"),
+                mv(y, z, "Y"),
+                rec_full(x, y, reason::FILE_CREATE, 0x10, "X"),
+            ];
+            let stats = apply_batch(&mut idx, &second, &disk);
+            assert!(!stats.rescan_required, "{stats:?}");
+            assert_eq!(path_of(&idx, 23), "C:\\Z\\Y\\f.txt");
+            assert_eq!(path_of(&idx, 20), "C:\\Z\\Y\\X");
+        }
+    }
+
+    /// Random trees, random batches, and a volume that is read any number of steps ahead of the journal, differently for each object.
+    #[test]
+    fn any_history_read_ahead_ends_equal_to_the_volume() {
+        type Tree = std::collections::BTreeMap<u64, (u64, String, bool)>;
+        fn event(key: u64, parent: u64, why: u32, attrs: u32, name: &str) -> UsnRecord {
+            rec_full(frn(1, key), frn(1, parent), why, attrs, name)
+        }
+        fn inside(tree: &Tree, mut at: u64, of: u64) -> bool {
+            while at != 5 {
+                if at == of {
+                    return true;
+                }
+                at = tree[&at].0;
+            }
+            false
+        }
+        fn full(tree: &Tree, at: u64) -> String {
+            let (parent, name, _) = &tree[&at];
+            if *parent == 5 {
+                format!("C:\\{name}")
+            } else {
+                format!("{}\\{name}", full(tree, *parent))
+            }
+        }
+        let mut rescans = 0;
+        'history: for seed in 1..=20_000u64 {
+            let mut random = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut below = |n: usize| {
+                random ^= random << 13;
+                random ^= random >> 7;
+                random ^= random << 17;
+                (random % n as u64) as usize
+            };
+            let mut tree = Tree::new();
+            let mut history = vec![tree.clone()];
+            let mut records = Vec::new();
+            for step in 0..60u64 {
+                let folders: Vec<u64> = std::iter::once(5)
+                    .chain(tree.iter().filter(|(_, v)| v.2).map(|(k, _)| *k))
+                    .collect();
+                let parent = folders[below(folders.len())];
+                let all: Vec<u64> = tree.keys().copied().collect();
+                let name = format!("n{step}");
+                let (key, why) = match below(5) {
+                    0 | 1 => {
+                        let is_dir = below(3) > 0;
+                        tree.insert(100 + step, (parent, name, is_dir));
+                        (100 + step, reason::FILE_CREATE)
+                    }
+                    2 | 3 if !all.is_empty() => {
+                        let key = all[below(all.len())];
+                        if inside(&tree, parent, key) {
+                            continue;
+                        }
+                        let old = tree[&key].clone();
+                        let attrs = if old.2 { 0x10 } else { 0x20 };
+                        records.push(event(key, old.0, reason::RENAME_OLD_NAME, attrs, &old.1));
+                        history.push(tree.clone());
+                        tree.insert(key, (parent, name, old.2));
+                        (key, reason::RENAME_NEW_NAME)
+                    }
+                    4 if !all.is_empty() => {
+                        let key = all[below(all.len())];
+                        if tree.values().any(|v| v.0 == key) {
+                            continue;
+                        }
+                        let old = tree.remove(&key).unwrap();
+                        let attrs = if old.2 { 0x10 } else { 0x20 };
+                        records.push(event(key, old.0, reason::FILE_DELETE, attrs, &old.1));
+                        history.push(tree.clone());
+                        continue;
+                    }
+                    _ => continue,
+                };
+                let (parent, name, is_dir) = &tree[&key];
+                let attrs = if *is_dir { 0x10 } else { 0x20 };
+                records.push(event(key, *parent, why, attrs, name));
+                history.push(tree.clone());
+            }
+
+            let root = Frn(frn(1, 5));
+            let mut builder = VolumeIndexBuilder::new_strict("C:", root).unwrap();
+            // half the runs start from a scan that saw more than where the journal is read from
+            let scanned = below(2) * below(history.len());
+            for (key, (parent, name, is_dir)) in &history[scanned] {
+                builder.push(RawEntry {
+                    parent_frn: Frn(frn(1, *parent)),
+                    frn: Frn(frn(1, *key)),
+                    name_utf16: &u16s(name),
+                    is_dir: *is_dir,
+                    is_reparse: false,
+                    is_hidden: false,
+                    is_system: false,
+                    size: 0,
+                    mtime: 0,
+                });
+            }
+            let mut idx = builder.finish_strict().unwrap();
+            let mut done = below(scanned + 1);
+            while done < records.len() {
+                let end = (done + 1 + below(12)).min(records.len());
+                let mut disk = MetadataSource::map_with_links(HashMap::new(), HashMap::new());
+                let MetadataSourceKind::Map { links, .. } = &mut disk.kind else {
+                    unreachable!()
+                };
+                let mut now = end.max(scanned);
+                for record in &records[done..end] {
+                    now = (now + below(3)).min(records.len());
+                    links.entry(record.frn).or_insert_with(|| {
+                        history[now].get(&(record.frn & 0xFFFF_FFFF_FFFF)).map_or(
+                            LinkSnapshot::Gone,
+                            |(parent, name, _)| {
+                                LinkSnapshot::Present(link(frn(1, *parent), name))
+                            },
+                        )
+                    });
+                }
+                let stats = apply_batch(&mut idx, &records[done..end], &disk);
+                if stats.rescan_required {
+                    rescans += 1;
+                    continue 'history;
+                }
+                done = end;
+            }
+            assert_eq!(idx.live_len(), tree.len() + 1, "seed {seed}");
+            for key in tree.keys() {
+                assert_eq!(path_of(&idx, *key), full(&tree, *key), "seed {seed}");
+            }
+        }
+        // only a scan and a record that contradict each other may ask for one
+        assert!(rescans < 10, "{rescans}");
+    }
+
+    /// Nothing later in the journal would repair these, so the volume is read again.
+    #[test]
+    fn a_last_record_that_names_an_unknown_folder_asks_for_a_rescan() {
+        let lost = frn(1, 99);
+        for (record, attrs) in [(40, 0x10), (41, 0x20)] {
+            let mut idx = strict_base_index();
+            let disk = MetadataSource::map_with_links(
+                HashMap::new(),
+                HashMap::from([(frn(1, record), link(lost, "new"))]),
+            );
+            let records = [rec_full(
+                frn(1, record),
+                lost,
+                reason::FILE_CREATE,
+                attrs,
+                "new",
+            )];
+            assert!(apply_batch(&mut idx, &records, &disk).rescan_required);
+        }
     }
 
     /// After a scan the journal is replayed from before it: records name parents that died meanwhile.

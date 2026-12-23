@@ -37,6 +37,11 @@ fn churn(root: &Path, worker: usize, stop: &AtomicBool, rounds: &AtomicU64) {
             fs::hard_link(deep.join("f7"), done.join(format!("link{dir}"))).unwrap();
             fs::rename(temp.join(format!("p{dir}")).join("a"), done.join(format!("moved{dir}"))).unwrap();
         }
+        let (up, down) = (temp.join("up"), temp.join("up").join("mid").join("down"));
+        fs::create_dir_all(&down).unwrap();
+        fs::write(down.join("kept"), [0u8; 64]).unwrap();
+        fs::rename(up.join("mid"), done.join("mid")).unwrap();
+        fs::rename(&up, done.join("mid").join("down").join("up")).unwrap();
         fs::remove_dir_all(&temp).unwrap();
         rounds.fetch_add(1, Ordering::Relaxed);
     }
