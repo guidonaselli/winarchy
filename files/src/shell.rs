@@ -533,14 +533,29 @@ pub fn compress(items: &[PathBuf], parent: &Path, archive: &Path) -> Result<(), 
     let mut command = std::process::Command::new("tar.exe");
     command.args(["-a", "-c", "-f"]).arg(archive).arg("-C").arg(parent);
     for item in items {
-        command.arg(item.file_name().ok_or("item has no name")?);
+        let name = item.file_name().ok_or("item has no name")?;
+        // tar takes a leading "-" as an option and "@" as an archive to merge
+        if name.to_string_lossy().starts_with(['-', '@']) { command.arg(Path::new(".").join(name)) } else { command.arg(name) };
     }
     run_tar(&mut command)
 }
 
-pub fn extract(archive: &Path, destination: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(destination).map_err(|error| error.to_string())?;
-    run_tar(std::process::Command::new("tar.exe").arg("-x").arg("-f").arg(archive).arg("-C").arg(destination))
+// Always into a folder of its own: tar replaces what it finds without asking.
+pub fn extract(archive: &Path) -> Result<PathBuf, String> {
+    let wanted = archive.with_extension("");
+    let mut folder = wanted.clone();
+    let mut counter = 2;
+    while let Err(error) = std::fs::create_dir(&folder) {
+        if error.kind() != std::io::ErrorKind::AlreadyExists {
+            return Err(error.to_string());
+        }
+        let mut name = wanted.file_name().ok_or("archive has no name")?.to_owned();
+        name.push(format!(" ({counter})"));
+        folder = wanted.with_file_name(name);
+        counter += 1;
+    }
+    run_tar(std::process::Command::new("tar.exe").arg("-x").arg("-f").arg(archive).arg("-C").arg(&folder))?;
+    Ok(folder)
 }
 
 pub fn git(args: &[&str], dir: &Path) -> Result<String, String> {
@@ -1388,6 +1403,34 @@ mod folder_link_tests {
         assert_eq!(folder_link(&to_file), Ok(None));
         std::fs::remove_dir_all(&folder).unwrap();
         assert!(folder_link(&to_folder).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(all(test, windows))]
+mod archive_tests {
+    use super::{compress, extract};
+
+    #[test]
+    fn extracting_never_touches_an_existing_folder_and_odd_names_survive() {
+        let root = std::env::temp_dir().join(format!("winarchy-archive-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let names = ["nota.txt", "-v.txt", "@lista.txt", "ñandú 日本.txt"];
+        for name in names {
+            std::fs::write(root.join(name), "del zip").unwrap();
+        }
+        let archive = root.join("v1.2.zip");
+        compress(&names.map(|name| root.join(name)), &root, &archive).unwrap();
+        std::fs::create_dir(root.join("v1.2")).unwrap();
+        std::fs::write(root.join("v1.2").join("nota.txt"), "mío").unwrap();
+
+        assert_eq!(extract(&archive).unwrap(), root.join("v1.2 (2)"));
+        assert_eq!(extract(&archive).unwrap(), root.join("v1.2 (3)"));
+
+        assert_eq!(std::fs::read_to_string(root.join("v1.2").join("nota.txt")).unwrap(), "mío");
+        for name in names {
+            assert_eq!(std::fs::read_to_string(root.join("v1.2 (2)").join(name)).unwrap(), "del zip");
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

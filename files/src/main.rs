@@ -1487,12 +1487,11 @@ impl Component for Explorer {
                 if self.transferring {
                     return;
                 }
-                let destination = archive.with_extension("");
                 self.transferring = true;
                 self.has_error = false;
                 self.status = tr("Extract here").to_owned() + "…";
                 let _task = context.spawn_background(move |_| {
-                    Message::ArchiveDone(shell::extract(&archive, &destination), None)
+                    Message::ArchiveDone(shell::extract(&archive).map(drop), None)
                 });
             }
             Message::ArchiveDone(result, created) => {
