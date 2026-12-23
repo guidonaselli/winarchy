@@ -254,7 +254,7 @@ impl crate::Output for Output<'_, '_> {
             let held = self.folder.as_ref().map(|folder| folder.lock().unwrap());
             let parent = held.as_ref().map_or(&*self.sink.root, |folder| &folder.handle);
             // FAT and some shares have no streams
-            if let Ok(mut stream) = open_at(parent, &format!("{}:Zone.Identifier", self.name), GENERIC_WRITE | SYNCHRONIZE, 0, FILE_OVERWRITE_IF, FILE_NON_DIRECTORY_FILE) {
+            if let Ok(mut stream) = open_at(parent, &format!("{}:Zone.Identifier", self.name), GENERIC_WRITE | SYNCHRONIZE, 7, FILE_OVERWRITE_IF, FILE_NON_DIRECTORY_FILE) {
                 stream.write_all(mark)?;
             }
         }

@@ -52,6 +52,8 @@ pub struct Staging {
     destination: PathBuf,
     record: PathBuf,
     journal: Option<File>,
+    /// What a merge added; taken back if the rest of it fails.
+    added: Vec<PathBuf>,
 }
 
 fn wide(path: &Path) -> Vec<u16> {
@@ -110,7 +112,7 @@ impl Staging {
         fs::create_dir_all(records)?;
         let id = format!("{}-{:x}", std::process::id(), std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos()));
         let record = records.join(&id);
-        let mut journal = OpenOptions::new().append(true).create_new(true).open(&record)?;
+        let mut journal = OpenOptions::new().read(true).append(true).create_new(true).open(&record)?;
         journal.lock()?;
         let folder = destination.join(format!("{PREFIX}{id}"));
         write_line(&mut journal, &Line::Staging(folder.clone()))?;
@@ -120,7 +122,7 @@ impl Staging {
             return Err(error.into());
         }
         set_attributes(&folder, FILE_ATTRIBUTE_HIDDEN);
-        Ok(Self { folder, destination: destination.to_path_buf(), record, journal: Some(journal) })
+        Ok(Self { folder, destination: destination.to_path_buf(), record, journal: Some(journal), added: Vec::new() })
     }
 
     pub fn publish(mut self, layout: Layout) -> Result<Published> {
@@ -159,6 +161,7 @@ impl Staging {
             let dir = item.file_type()?.is_dir();
             if !taken(&target) {
                 move_new(&source, &target)?;
+                self.added.push(target.clone());
                 published.created.push(target);
             } else if dir && is_plain_folder(&target) {
                 self.merge(&source, &target, conflict, apart, published)?;
@@ -174,7 +177,11 @@ impl Staging {
                         move_new(&source, &target)?;
                         published.replaced += 1;
                     }
-                    _ => published.created.push(move_beside(&source, to, &name, dir)?),
+                    _ => {
+                        let target = move_beside(&source, to, &name, dir)?;
+                        self.added.push(target.clone());
+                        published.created.push(target);
+                    }
                 }
             }
         }
@@ -195,6 +202,10 @@ impl Drop for Staging {
     // canceled or failed: put back what was set aside and remove only what was extracted
     fn drop(&mut self) {
         if self.journal.take().is_some() {
+            // only in this process: after a crash they stay, since someone may have changed them since
+            for (index, path) in self.added.iter().enumerate() {
+                let _ = move_new(path, &self.folder.join(format!(".added-{index}")));
+            }
             roll_back(&self.record);
         }
     }
@@ -238,6 +249,14 @@ fn roll_back(record: &Path) {
             continue;
         }
         // what the job put there goes back to staging before the original returns
+        let destination = staging.parent().unwrap_or(&staging);
+        let moved = target.strip_prefix(destination).is_ok_and(|inside| !taken(&staging.join(inside)));
+        if taken(target) && !moved {
+            // not ours: someone else took the name, so the original comes back beside it
+            let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            clean &= target.parent().is_some_and(|folder| move_beside(old, folder, &name, false).is_ok());
+            continue;
+        }
         if taken(target) && move_new(target, &staging.join(format!(".returned-{index}"))).is_err() {
             clean = false;
             continue;

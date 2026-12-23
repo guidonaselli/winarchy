@@ -148,18 +148,18 @@ impl Archive {
         cost
     }
 
-    fn pour(&self, wanted: &[bool], passwords: &[String], target: &dyn Target) -> Result<Vec<Damage>> {
+    fn pour(&self, wanted: &[bool], passwords: &[String], limit: u64, target: &dyn Target) -> Result<Vec<Damage>> {
         let pick = |i: usize| wanted[i];
         match &self.reader {
             Reader::Zip(zip) => zip.extract(&pick, passwords, target),
             Reader::SevenZ(seven) => seven.extract(&pick, passwords, target),
-            Reader::Tar(tar) => tar.extract(&pick, target),
+            Reader::Tar(tar) => tar.extract(&pick, limit, target),
         }
     }
 
     /// Reads everything and checks every sum without writing anything.
     pub fn test(&self, passwords: &[String], control: &Control) -> Result<Vec<Damage>> {
-        self.pour(&wanted(None, self.entries().len()), passwords, &Nowhere(control))
+        self.pour(&wanted(None, self.entries().len()), passwords, u64::MAX, &Nowhere(control))
     }
 
     /// Everything goes to a hidden folder first: a canceled, failed or damaged extraction leaves nothing,
@@ -176,7 +176,8 @@ impl Archive {
         let omitted = self.entries().iter().enumerate().filter(|&(i, _)| wanted[i]).filter_map(|(_, e)| Some((e.shown.clone(), e.skip?))).collect();
         let staging = Staging::new(request.destination, request.records)?;
         let sink = Sink::new(&staging.folder, mark_of(&self.path), control)?;
-        let damaged = self.pour(&wanted, request.passwords, &sink)?;
+        let limit = if request.trusted { u64::MAX } else { cost.packed.saturating_mul(200).max(10 << 30) };
+        let damaged = self.pour(&wanted, request.passwords, limit, &sink)?;
         let renamed = sink.renamed();
         sink.close();
         let layout = match (damaged.first(), request.salvage) {

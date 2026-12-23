@@ -117,6 +117,19 @@ impl SevenZ {
         Ok(Self { archive, source, password, entries, encrypted_names })
     }
 
+    /// Which of several passwords opens a protected block: its first file has to decode and match its sum.
+    fn password_of(&self, block: usize, passwords: &[String]) -> Result<Password> {
+        for password in passwords {
+            let password = Password::from(password.as_str());
+            let mut source = self.source.clone();
+            let decoder = BlockDecoder::new_with_memory_limit(1, (memory_budget() >> 10) as usize, block, &self.archive, &password, &mut source);
+            if decoder.for_each_entries(&mut |_, reader| Ok(io::copy(reader, &mut io::sink()).map(|_| false)?)).is_ok() {
+                return Ok(password);
+            }
+        }
+        Err(Error::WrongPassword)
+    }
+
     fn block(&self, block: usize, threads: u32, password: &Password, wanted: &(dyn Fn(usize) -> bool + Sync), target: &dyn Target, damaged: &Mutex<Vec<Damage>>) -> Result<()> {
         let first = self.archive.stream_map.block_first_file_index[block];
         let mut source = self.source.clone();
@@ -211,7 +224,11 @@ impl SevenZ {
                         if block >= blocks {
                             break;
                         }
-                        if let Err(error) = self.block(block, threads, &password, wanted, target, &damaged) {
+                        let used = |i: usize| self.archive.stream_map.file_block_index[i] == Some(block) && wanted(i);
+                        let one_of_several = passwords.len() > 1 && protected(&self.archive, block) && (0..self.entries.len()).any(used);
+                        let own = one_of_several.then(|| self.password_of(block, passwords)).transpose();
+                        let result = own.and_then(|own| self.block(block, threads, own.as_ref().unwrap_or(&password), wanted, target, &damaged));
+                        if let Err(error) = result {
                             stopped.lock().unwrap().get_or_insert(error);
                         }
                     }

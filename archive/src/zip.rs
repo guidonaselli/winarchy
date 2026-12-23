@@ -12,7 +12,7 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{FILETIME, SYSTEMTIME},
-    Globalization::{CP_OEMCP, MultiByteToWideChar},
+    Globalization::{GetLocaleInfoEx, LOCALE_IDEFAULTCODEPAGE, LOCALE_RETURN_NUMBER, MultiByteToWideChar},
     System::Time::{SystemTimeToFileTime, TzSpecificLocalTimeToSystemTime},
 };
 use zip::{DateTime, HasZipMetadata, ZipArchive, result::ZipError};
@@ -25,13 +25,21 @@ pub struct Zip {
     pub repeated: bool,
 }
 
+/// The old code page of this PC's language, even when Windows itself is set to UTF-8.
+fn oem_page() -> u32 {
+    let mut page = 0u32;
+    let size = (size_of::<u32>() / size_of::<u16>()) as i32;
+    let read = unsafe { GetLocaleInfoEx(windows_sys::w!("!x-sys-default-locale"), LOCALE_IDEFAULTCODEPAGE | LOCALE_RETURN_NUMBER, (&raw mut page).cast(), size) };
+    if read == 0 || page <= 1 || page == 65001 { 437 } else { page }
+}
+
 /// Names without the UTF-8 flag are UTF-8 anyway, or else in the code page of the PC that packed them.
 fn decode(raw: &[u8]) -> String {
     if let Ok(text) = std::str::from_utf8(raw) {
         return text.to_string();
     }
     let mut wide = vec![0u16; raw.len()];
-    let count = unsafe { MultiByteToWideChar(CP_OEMCP, 0, raw.as_ptr(), raw.len() as i32, wide.as_mut_ptr(), wide.len() as i32) };
+    let count = unsafe { MultiByteToWideChar(oem_page(), 0, raw.as_ptr(), raw.len() as i32, wide.as_mut_ptr(), wide.len() as i32) };
     String::from_utf16_lossy(&wide[..count.max(0) as usize])
 }
 
@@ -123,9 +131,13 @@ impl Zip {
 
     fn one(&self, archive: &mut ZipArchive<Source>, index: usize, passwords: &[String], target: &dyn Target) -> Result<()> {
         let entry = &self.entries[index];
+        // ZipCrypto lets 1 in 256 wrong passwords in, and only the sum at the end tells
+        let mut weak = false;
         let mut file = if entry.encrypted {
             let password = if passwords.len() == 1 { &passwords[0] } else { self.password(archive, index, passwords)? };
-            archive.by_index_decrypt(index, password.as_bytes()).map_err(failure)?
+            let file = archive.by_index_decrypt(index, password.as_bytes()).map_err(failure)?;
+            weak = file.get_metadata().aes_settings().is_none();
+            file
         } else {
             archive.by_index(index).map_err(failure)?
         };
@@ -137,7 +149,7 @@ impl Zip {
                 Ok(count) => count,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) if matches!(error.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidInput | io::ErrorKind::Other) => {
-                    return Err(Error::Damaged(error.to_string()));
+                    return Err(if weak { Error::WrongPassword } else { Error::Damaged(error.to_string()) });
                 }
                 Err(error) => return Err(error.into()),
             };

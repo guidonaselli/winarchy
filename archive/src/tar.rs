@@ -119,14 +119,19 @@ impl Tar {
         Self { codec, path: path.to_path_buf(), single: true, entries: vec![entry], cut: None }
     }
 
-    pub fn extract(&self, wanted: &dyn Fn(usize) -> bool, target: &dyn Target) -> Result<Vec<Damage>> {
+    /// `limit` stops a lone file, whose size is not declared, from growing without end.
+    pub fn extract(&self, wanted: &dyn Fn(usize) -> bool, limit: u64, target: &dyn Target) -> Result<Vec<Damage>> {
         let mut damaged = Vec::new();
         let mut reader = self.codec.open(&self.path)?;
         if self.single {
             if wanted(0) {
                 let entry = &self.entries[0];
                 let mut output = target.file(entry)?;
-                match pour(&mut reader, &mut output) {
+                let mut limited = (&mut reader).take(limit);
+                match pour(&mut limited, &mut output).and_then(|()| match limited.limit() {
+                    0 => Err(Error::Unsupported("it expands far more than usual".into())),
+                    _ => Ok(()),
+                }) {
                     Ok(()) => output.finish()?,
                     Err(error @ Error::Damaged(_)) => damaged.push(Damage { name: entry.shown.clone(), why: error.to_string() }),
                     Err(error) => return Err(error),

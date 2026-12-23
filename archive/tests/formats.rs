@@ -1,0 +1,164 @@
+mod common;
+
+use common::*;
+use std::io::{Cursor, Write};
+use winarchy_archive::{Archive, Codec, Control, Error, Format};
+use zip::{AesMode, ZipWriter};
+
+fn noise(length: usize, seed: u32) -> Vec<u8> {
+    let mut state = seed | 1;
+    (0..length)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state >> 24) as u8
+        })
+        .collect()
+}
+
+fn contents() -> Vec<(&'static str, Vec<u8>)> {
+    vec![("noise.bin", noise(200_000, 7)), ("dir/text.txt", b"line of text\n".repeat(5000)), ("dir/deep/empty", Vec::new())]
+}
+
+fn refs<'a>(files: &'a [(&'static str, Vec<u8>)]) -> Vec<(&'static str, &'a [u8])> {
+    files.iter().map(|(n, b)| (*n, b.as_slice())).collect()
+}
+
+fn assert_roundtrip(bytes: &[u8], name: &str, format: Format, passwords: &[&str]) {
+    let temp = Temp::new();
+    let owned: Vec<String> = passwords.iter().map(|p| p.to_string()).collect();
+    let archive = Archive::open(&temp.file(name, bytes), &owned, false, &Control::default()).unwrap();
+    assert_eq!(archive.format, format);
+    assert!(archive.test(&owned, &Control::default()).unwrap().is_empty());
+
+    extract(&temp, &archive, passwords).unwrap();
+
+    let files = contents();
+    let mut expected = tree(&[("dir", None), ("dir/deep", None)]);
+    expected.extend(files.iter().map(|(n, b)| (n.to_string(), Some(b.clone()))));
+    assert!(snapshot(&temp.dest) == expected, "the extracted tree differs");
+}
+
+#[test]
+fn zip_stored_roundtrips() {
+    assert_roundtrip(&zip_of(&refs(&contents()), stored()), "a.zip", Format::Zip, &[]);
+}
+
+#[test]
+fn zip_deflate_roundtrips() {
+    assert_roundtrip(&zip_of(&refs(&contents()), deflated()), "a.zip", Format::Zip, &[]);
+}
+
+#[test]
+fn zip_aes_roundtrips() {
+    let zip = zip_of(&refs(&contents()), deflated().with_aes_encryption(AesMode::Aes256, "pw"));
+    assert_roundtrip(&zip, "a.zip", Format::Zip, &["pw"]);
+}
+
+#[test]
+fn solid_7z_roundtrips() {
+    assert_roundtrip(&seven(&[&refs(&contents())], None, false), "a.7z", Format::SevenZ, &[]);
+}
+
+#[test]
+fn several_block_7z_roundtrips() {
+    let files = contents();
+    let files = refs(&files);
+    assert_roundtrip(&seven(&[&files[..1], &files[1..2], &files[2..]], None, false), "a.7z", Format::SevenZ, &[]);
+}
+
+#[test]
+fn encrypted_7z_roundtrips() {
+    assert_roundtrip(&seven(&[&refs(&contents())], Some("pw"), false), "a.7z", Format::SevenZ, &["pw"]);
+}
+
+#[test]
+fn encrypted_7z_tries_every_password() {
+    assert_roundtrip(&seven(&[&refs(&contents())], Some("pw"), false), "a.7z", Format::SevenZ, &["nope", "pw"]);
+}
+
+#[test]
+fn encrypted_names_7z_roundtrips() {
+    assert_roundtrip(&seven(&[&refs(&contents())], Some("pw"), true), "a.7z", Format::SevenZ, &["nope", "pw"]);
+}
+
+#[test]
+fn encrypted_names_7z_asks_for_the_right_password() {
+    let temp = Temp::new();
+    let path = temp.file("a.7z", &seven(&[&[("a", b"a")]], Some("pw"), true));
+    let control = Control::default();
+
+    assert!(matches!(Archive::open(&path, &[], false, &control).map(drop), Err(Error::NeedPassword)));
+    assert!(matches!(Archive::open(&path, &["no".into()], false, &control).map(drop), Err(Error::WrongPassword)));
+}
+
+#[test]
+fn tar_gz_roundtrips() {
+    let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    out.write_all(&raw_tar(&refs(&contents()))).unwrap();
+    assert_roundtrip(&out.finish().unwrap(), "a.tar.gz", Format::Tar(Codec::Gz), &[]);
+}
+
+#[test]
+fn tar_xz_roundtrips() {
+    let mut out = lzma_rust2::XzWriter::new(Vec::new(), lzma_rust2::XzOptions::default()).unwrap();
+    out.write_all(&raw_tar(&refs(&contents()))).unwrap();
+    assert_roundtrip(&out.finish().unwrap(), "a.tar.xz", Format::Tar(Codec::Xz), &[]);
+}
+
+#[test]
+fn tar_zst_roundtrips() {
+    let out = zstd::stream::encode_all(&raw_tar(&refs(&contents()))[..], 3).unwrap();
+    assert_roundtrip(&out, "a.tar.zst", Format::Tar(Codec::Zst), &[]);
+}
+
+#[test]
+fn tar_bz2_roundtrips() {
+    let mut out = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::default());
+    out.write_all(&raw_tar(&refs(&contents()))).unwrap();
+    assert_roundtrip(&out.finish().unwrap(), "a.tar.bz2", Format::Tar(Codec::Bz2), &[]);
+}
+
+#[test]
+fn single_gz_roundtrips_and_takes_the_name_of_the_archive() {
+    let temp = Temp::new();
+    let data = noise(300_000, 3);
+    let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    out.write_all(&data).unwrap();
+    let archive = open(&temp.file("data.bin.gz", &out.finish().unwrap()));
+    assert_eq!(archive.format, Format::Single(Codec::Gz));
+
+    extract(&temp, &archive, &[]).unwrap();
+
+    assert!(snapshot(&temp.dest) == tree(&[("data.bin", Some(&data))]));
+}
+
+#[test]
+fn oem_names_without_the_utf8_flag_decode() {
+    let temp = Temp::new();
+    let mut zip = zip_of(&[("caf_.txt", b"x")], stored());
+    while let Some(at) = zip.windows(8).position(|w| w == b"caf_.txt") {
+        zip[at + 3] = 0x82; // é in the western OEM code pages
+    }
+    let archive = open(&temp.file("a.zip", &zip));
+    assert_eq!(archive.entries()[0].shown, "café.txt");
+
+    extract(&temp, &archive, &[]).unwrap();
+
+    assert_eq!(snapshot(&temp.dest), tree(&[("café.txt", Some(b"x"))]));
+}
+
+#[test]
+fn a_zip64_with_more_than_65535_entries_lists_all_of_them() {
+    let temp = Temp::new();
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    for number in 0..65_600 {
+        zip.start_file(format!("{number}"), stored()).unwrap();
+    }
+    let archive = open(&temp.file("a.zip", &zip.finish().unwrap().into_inner()));
+
+    assert_eq!(archive.entries().len(), 65_600);
+    assert_eq!(archive.entries()[65_599].path, ["65599"]);
+    assert_eq!(archive.cost(None).files, 65_600);
+}
