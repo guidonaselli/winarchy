@@ -39,7 +39,7 @@ function Invoke-WinarchyDoctor {
 
     # --- Procesos core vivos -------------------------------------------------
     Add-Check 'komorebi running' (Test-WinarchyProcess 'komorebi') `
-        'tiling window manager' 'komorebic start'
+        'tiling window manager' 'winarchy reload'
     # Un solo proceso yasb: con >1 vivo, cada uno mantiene su suscripción al named pipe
     # de komorebi y las barras pelean el foco mandando FocusWorkspaceNumber(0) — el
     # sintoma es "salto al workspace 1" al minimizar o abrir un juego.

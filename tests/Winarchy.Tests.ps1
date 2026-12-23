@@ -1369,6 +1369,25 @@ Describe 'Window placement' {
         }
     }
 
+    It 'renders for the next start beside the file komorebi watches, which stays as it was' {
+        InModuleScope Winarchy {
+            Mock Get-WinarchyRoot { $TestDrive }
+            Mock Get-WinarchyCurrentTheme { 'nord' }
+            Mock Import-WinarchyToml { @{} }
+            Mock Expand-WinarchyThemePalette { @{} }
+            Mock Build-WinarchyThemeContext { @{} }
+            Mock Invoke-WinarchyTemplate { '{"new":true}' }
+            Mock Add-WinarchyAppRulesToKomorebiJson { $Json }
+            Mock Add-WinarchyWindowRulesToKomorebiJson { $Json }
+            Mock Write-WinarchyPlacementIndex { }
+            $dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'config\komorebi') -Force).FullName
+            Set-Content "$dir\komorebi.json" '{"old":true}' -NoNewline
+            Update-WinarchyKomorebiRules -NextStart
+            Get-Content "$dir\komorebi.json" -Raw | Should -Be '{"old":true}'
+            Get-Content "$dir\komorebi.next.json" -Raw | Should -Match '"new":true'
+        }
+    }
+
     It 'writes floating as tile=false and scrolling as the Scrolling layout into komorebi.json' {
         InModuleScope Winarchy {
             Mock Set-WinarchyConfigLiveView { }

@@ -1052,6 +1052,8 @@ function Set-WinarchyTheme {
             $destDir = Split-Path $t.Output -Parent
             if (-not (Test-Path $destDir)) { New-Item -ItemType Directory -Path $destDir -Force | Out-Null }
             Move-Item -Path $t.Staged -Destination $t.Output -Force
+            # Move-Item conserva la hora del staging: un `mode save` del medio parecería más nuevo y traería el tema anterior
+            if ($t.Output -like '*\komorebi.json') { Remove-Item (Join-Path $destDir 'komorebi.next.json') -Force -ErrorAction SilentlyContinue }
         }
         Write-WinarchyPlacementIndex
 

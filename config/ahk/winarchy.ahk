@@ -568,21 +568,28 @@ ApplyMode(m, w, commands, again := true) {
     global KomorebicExe
     static repeats := Map()
     at := A_Now
+    if (again && repeats.Has(m ' ' w))
+        SetTimer(repeats[m ' ' w], 0)
     for cmd in commands
         if !RunBounded('"' KomorebicExe '" ' cmd, 2)
             return WLog('komorebi did not answer: ' cmd)
     SetTimer(PersistWorkspaceModes, -600)   ; una ráfaga de ciclos guarda una sola vez
     if !again
         return
-    if repeats.Has(m ' ' w)
-        SetTimer(repeats[m ' ' w], 0)
     SetTimer(repeats[m ' ' w] := RepeatMode.Bind(m, w, commands, at), -4000)
 }
 
 ; komorebi relee komorebi.json ~2 s después de escrito y pisa el modo elegido en el medio: si se escribió alrededor de esa elección, se repite.
 RepeatMode(m, w, commands, at) {
-    try if DateDiff(FileGetTime(RepoRoot '\config\komorebi\komorebi.json'), at, 'Seconds') >= -3
-        ApplyMode(m, w, commands, false)
+    try {
+        written := FileGetTime(RepoRoot '\config\komorebi\komorebi.json')
+        if (DateDiff(A_Now, written, 'Seconds') < 3)
+            SetTimer(, -3000)   ; recién escrito: komorebi todavía no lo releyó
+        else if (DateDiff(written, at, 'Seconds') >= -3)
+            ApplyMode(m, w, commands, false)
+        else if (DateDiff(A_Now, at, 'Seconds') < 10)
+            SetTimer(, -3000)   ; un comando lento puede haber leído el modo anterior y escribir después
+    }
 }
 
 ; al reactivar no se pasa layout: el workspace conserva el que tenía
@@ -1664,8 +1671,15 @@ ShellResponsive(pid) {
 ; komorebi can lose a monitor when a display powers off and on, and only a restart brings it
 ; back. No polling: WM_DISPLAYCHANGE, checked once komorebi had time to reconcile the burst.
 OnMessage(0x7E, (*) => (PalClosed('layout'), SetTimer(HealMonitors, -20000)))   ; el menú de layouts guarda un índice de monitor que puede cambiar
+; Explorer reiniciado (ocultar o mostrar la taskbar) cambia el área útil sin avisarle a komorebi: WM_SETTINGCHANGE con SPI_SETWORKAREA hace que la relea.
+OnMessage(DllCall('RegisterWindowMessage', 'str', 'TaskbarCreated', 'uint'), (*) => SetTimer(RefreshWorkArea, -3000))
 OnMessage(0x8000 + 21, (wParam, *) => CycleWorkspaceMode(1, wParam ? wParam - 1 : ''))   ; clic en el modo o en el workspace enfocado de la Isla
 OnMessage(0x8000 + 22, (wParam, *) => SetTimer(ShowLayoutMenu.Bind(wParam ? wParam - 1 : ''), -1))   ; clic derecho en la Isla
+
+RefreshWorkArea() {
+    if hidden := DllCall('FindWindow', 'str', 'komorebi-hidden', 'ptr', 0, 'ptr')
+        DllCall('SendMessageTimeout', 'ptr', hidden, 'uint', 0x1A, 'ptr', 0x2F, 'ptr', 0, 'uint', 2, 'uint', 1000, 'ptr*', 0)   ; Windows no deja encolar este mensaje
+}
 
 HealMonitors() {
     global GameModeActive, GameFlag, WinarchyPs1

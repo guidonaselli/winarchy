@@ -24,6 +24,7 @@ AutoHotkey v2 (único dueño de hotkeys) + Flow Launcher + theme engine + CLI `w
   y falta el real); solo un reinicio lo recupera. `winarchy heal-monitors` lo detecta y reinicia:
   AHK lo corre ante `WM_DISPLAYCHANGE` (nunca por polling, y lo pospone con un juego en primer
   plano) y `winarchy reload` lo incluye. Nunca matar komorebi a la fuerza: deja ventanas ocultas.
+- Al reiniciarse Explorer (`TaskbarCreated`) AHK le manda a la ventana `komorebi-hidden` un `WM_SETTINGCHANGE` con `SPI_SETWORKAREA`: es lo único que le hace releer el área útil. Va con `SendMessageTimeout`; Windows no deja encolarlo.
 - komorebi.json se recarga solo: komorebi vigila el archivo y aplica una recarga estática, que pisa layout, flip,
   paddings y tiling de cada workspace, y el modo apilar/mosaico de ventanas nuevas, con lo que diga el archivo.
   Todo render escribe adentro la vista viva (`Set-WinarchyConfigLiveView`); `layout apply` omite la de los

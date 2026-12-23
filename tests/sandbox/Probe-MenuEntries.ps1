@@ -129,7 +129,7 @@ try {
 
     $sharex = Window-Like '^ShareX\|'
     foreach ($entry in 'Region', 'Window', 'Full screen', 'Repeat last region', 'Scrolling capture', 'Text from screen (OCR)', 'Scan QR code', 'Color picker', 'Pin to screen', 'Ruler', 'Record screen', 'Stop recording', 'Record as GIF') {
-        Test-Entry 'Capture', $entry { Get-Process ShareX -ErrorAction SilentlyContinue } { Start-Sleep 3; Save-Screen ("e$($script:shot)-later"); Write-Line "       later: $((New-Windows) -join ' ; ')"; Send-Key $esc; Start-Sleep 1; Send-Key $esc } -Seconds 25
+        Test-Entry 'Capture', $entry { Get-Process ShareX -ErrorAction SilentlyContinue } { Start-Sleep 3; Save-Screen ("e$($script:shot)-later"); Write-Line "       later: $((New-Windows) -join ' ; ')"; if ($entry -ne 'Stop recording') { Assert-That "$entry opens its ShareX tool" (& $sharex) }; Send-Key $esc; Start-Sleep 1; Send-Key $esc } -Seconds 25
     }
     Write-Line "       captures: $((Get-ChildItem ([Environment]::GetFolderPath('MyDocuments')) -Recurse -File -Include *.png, *.mp4, *.gif -ErrorAction SilentlyContinue).Name -join ', ')"
 
@@ -139,14 +139,15 @@ try {
     }
     Test-Entry 'Tiling', 'Layout', 'Floating' { -not (Get-Workspace).tile }
     $script:was = Get-Layout
-    foreach ($writer in 'mode save', 'rules add floating exe') {
+    foreach ($late in @('mode save', 1500), @('rules add floating exe', 1500), @('rules add floating exe', 4500)) {
+        $writer = $late[0]
         # komorebi relee su archivo ~2 s después de escrito: un cambio hecho en ese lapso tiene que quedar
         foreach ($entry in @('BSP', $true), @('Floating', $false)) {
             $target = if ($writer -like 'rules*') { "$writer x$(Get-Random).exe" } else { $writer }
-            Start-Process C:\pwsh\pwsh.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', "Start-Sleep -Milliseconds 1500; & '$repo\bin\winarchy.ps1' $target"
+            Start-Process C:\pwsh\pwsh.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', "Start-Sleep -Milliseconds $($late[1]); & '$repo\bin\winarchy.ps1' $target"
             Test-Entry 'Tiling', 'Layout', $entry[0] { (Get-Workspace).tile -eq $entry[1] }
-            Start-Sleep 6
-            if (-not $Only -or "Tiling > Layout > $($entry[0])" -match $Only) { Assert-That "$($entry[0]) stays after '$writer'" ((Get-Workspace).tile -eq $entry[1]) }
+            Start-Sleep 14
+            if (-not $Only -or "Tiling > Layout > $($entry[0])" -match $Only) { Assert-That "$($entry[0]) stays after '$writer' at $($late[1]) ms" ((Get-Workspace).tile -eq $entry[1]) }
         }
     }
     Test-Entry 'Tiling', 'Layout', 'Next mode' { (Get-Workspace).tile }
@@ -166,6 +167,20 @@ try {
     Test-Entry 'Bar', 'Move to top' { (Read-State bar-position) -eq 'top' -and (Wait-That $pill 20) } -Seconds 60
     Test-Entry 'Bar', 'Toggle transparency' { Test-Path "$state\bar-transparent" } { Start-Sleep 8; Save-Screen "e$($script:shot)-later" } -Seconds 60
     Test-Entry 'Bar', 'Toggle transparency' { -not (Test-Path "$state\bar-transparent") } { Start-Sleep 8 } -Seconds 60
+    if (-not $Only -or 'Bar > dock' -match $Only) {
+        $dock = { [K]::Find('WinarchyShellDock', $null) -ne 0 }; $native = { [W]::All().Values -match '\|Shell_TrayWnd\|' }
+        Add-Type -AssemblyName System.Windows.Forms
+        foreach ($step in @('bar dock off', { -not (& $dock) }), @('bar dock on', $dock), @('taskbar hide', { -not (& $native) }), @('bar dock hide', { -not (& $native) }), @('bar dock auto', { -not (& $native) }), @('bar dock float', $dock), @('bar cluster off', { [K]::Find('WinarchyShellCluster', $null) -eq 0 }), @('bar cluster primary', { [K]::Find('WinarchyShellCluster', $null) -ne 0 }), @('taskbar show', $native)) {
+            $said = Invoke-Cli $step[0]
+            $ok = Wait-That $step[1] 10; Start-Sleep 2
+            Save-Screen ($step[0] -replace ' ', '-')
+            Assert-That "'$($step[0])' applies without a restart" $ok ($said -join ' / ')
+            if ($step[0] -in 'bar dock float', 'taskbar show') {
+                $sameArea = { $area = (Get-Tiling).monitors.elements[0].work_area_size; "$($area.bottom)" -eq [Windows.Forms.SystemInformation]::WorkingArea.Height }
+                Assert-That "komorebi uses the space Windows leaves after '$($step[0])'" (Wait-That $sameArea 10)
+            }
+        }
+    }
     Assert-That 'the bar changes leave the shell and AutoHotkey running' ((& $stack) -eq $was) "$was -> $(& $stack)"
 
     Test-Entry 'Winarchy', 'System tray' (Window-Like '\|WinarchyShellTray\|')
