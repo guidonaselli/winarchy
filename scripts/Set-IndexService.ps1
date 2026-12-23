@@ -60,7 +60,7 @@ try {
     try {
         if ($before) { Stop-IndexService; Invoke-Sc config $name 'binPath=' $command }
         else { Invoke-Sc create $name 'binPath=' $command 'type=' own 'start=' auto 'DisplayName=' 'Winarchy file index' }
-        Invoke-Sc description $name 'Finds files by name for the Winarchy menu and Files. It only reads the file table of the internal disks.'
+        Invoke-Sc description $name 'Finds files by name for the Winarchy menu and Files. It reads the file table of the internal disks and turns on the Windows change journal where it is off.'
         Invoke-Sc failure $name 'reset=' 3600 'actions=' 'restart/5000/restart/30000/restart/300000'
         Invoke-Sc failureflag $name 1
         Invoke-Sc privs $name SeChangeNotifyPrivilege

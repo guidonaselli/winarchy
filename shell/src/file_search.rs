@@ -29,6 +29,8 @@ pub struct Answer {
     pub found: Option<Vec<Found>>,
     // falso: algún disco todavía se está leyendo y puede faltar algo
     pub done: bool,
+    // algún disco no se pudo leer: lo suyo no va a aparecer
+    pub unread: bool,
 }
 
 struct Asked {
@@ -104,13 +106,13 @@ fn run(inbox: &Asked, search: &dyn Fn(&str) -> Option<Reply>, deliver: &dyn Fn(A
 fn answer(text: &str, reply: Option<Reply>) -> Answer {
     // un nombre inválido en Unicode no se podría abrir por texto: se muestra igual, abrirlo avisa
     let string = |units: &[u16]| String::from_utf16_lossy(units);
-    let (found, done) = match reply {
-        Some(Reply::Rows { rows, complete }) => {
-            (Some(rows.iter().map(|r| Found { name: string(&r.name), folder: string(&r.folder), is_folder: r.is_folder }).collect()), complete)
+    let (found, done, unread) = match reply {
+        Some(Reply::Rows { rows, complete, unread }) => {
+            (Some(rows.iter().map(|r| Found { name: string(&r.name), folder: string(&r.folder), is_folder: r.is_folder }).collect()), complete, unread)
         }
-        _ => (None, true),
+        _ => (None, true, false),
     };
-    Answer { text: text.to_owned(), found, done }
+    Answer { text: text.to_owned(), found, done, unread }
 }
 
 #[cfg(test)]
@@ -122,7 +124,7 @@ mod tests {
 
     fn rows(names: &[&str], complete: bool) -> Option<Reply> {
         let wide = |s: &str| s.encode_utf16().collect::<Vec<_>>();
-        Some(Reply::Rows { rows: names.iter().map(|n| Row { folder: wide(r"D:\Mis cosas"), name: wide(n), is_folder: false }).collect(), complete })
+        Some(Reply::Rows { rows: names.iter().map(|n| Row { folder: wide(r"D:\Mis cosas"), name: wide(n), is_folder: false }).collect(), complete, unread: names == ["broken"] })
     }
 
     #[test]
@@ -170,6 +172,9 @@ mod tests {
             INBOX.set(text);
             assert!(next().found.is_none());
         }
+        INBOX.set("broken");
+        let broken = next();
+        assert!(broken.done && broken.unread, "a disk that failed is not one being read");
         INBOX.set("endless");
         assert!(!next().done);
         INBOX.set("");

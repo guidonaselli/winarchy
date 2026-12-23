@@ -45,7 +45,8 @@ pub struct Volume {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Reply {
     // complete es falso mientras algún disco de la búsqueda se está leyendo
-    Rows { rows: Vec<Row>, complete: bool },
+    // y unread es verdadero si alguno no se pudo leer
+    Rows { rows: Vec<Row>, complete: bool, unread: bool },
     Status(Vec<Volume>),
     // la carpeta está en un disco sin índice
     NotCovered,
@@ -92,12 +93,12 @@ impl Reply {
     pub fn encode(&self) -> Vec<u8> {
         let mut out = vec![VERSION];
         match self {
-            Self::Rows { rows, complete } => {
-                out.extend([0, *complete as u8]);
+            Self::Rows { rows, complete, unread } => {
+                out.extend([0, *complete as u8 | (*unread as u8) << 1]);
                 for row in rows {
                     let size = 5 + 2 * (row.folder.len() + row.name.len());
                     if out.len() + size > MAX_REPLY {
-                        out[2] = 0;
+                        out[2] &= 2;
                         break;
                     }
                     out.push(row.is_folder as u8);
@@ -129,13 +130,13 @@ impl Reply {
         }
         Some(match r.byte()? {
             0 => {
-                let complete = r.byte()? == 1;
+                let flags = r.byte()?;
                 let mut rows = Vec::new();
                 while !r.0.is_empty() {
                     let is_folder = r.byte()? & 1 != 0;
                     rows.push(Row { is_folder, folder: r.wide()?, name: r.wide()? });
                 }
-                Self::Rows { rows, complete }
+                Self::Rows { rows, complete: flags & 1 != 0, unread: flags & 2 != 0 }
             }
             1 => {
                 let mut volumes = Vec::new();
@@ -201,8 +202,8 @@ mod tests {
         }
         let replies = [
             // un nombre con medio par sustituto existe en NTFS y tiene que llegar igual
-            Reply::Rows { rows: vec![Row { folder: wide(r"C:\"), name: vec![0xD800, 0x61], is_folder: true }], complete: true },
-            Reply::Rows { rows: vec![], complete: false },
+            Reply::Rows { rows: vec![Row { folder: wide(r"C:\"), name: vec![0xD800, 0x61], is_folder: true }], complete: true, unread: true },
+            Reply::Rows { rows: vec![], complete: false, unread: false },
             Reply::Status(vec![Volume { label: "C:".into(), health: Health::Failed, entries: u64::MAX }]),
             Reply::NotCovered,
             Reply::Refused,
@@ -237,9 +238,9 @@ mod tests {
     #[test]
     fn a_reply_that_does_not_fit_is_cut_and_says_so() {
         let row = Row { folder: vec![0x61; 30_000], name: vec![0x62; 255], is_folder: false };
-        let data = Reply::Rows { rows: vec![row; 40], complete: true }.encode();
+        let data = Reply::Rows { rows: vec![row; 40], complete: true, unread: true }.encode();
         assert!(data.len() <= MAX_REPLY);
-        let Some(Reply::Rows { rows, complete }) = Reply::decode(&data) else { panic!() };
+        let Some(Reply::Rows { rows, complete, unread: true }) = Reply::decode(&data) else { panic!() };
         assert_eq!((rows.len(), complete), (17, false));
     }
 }

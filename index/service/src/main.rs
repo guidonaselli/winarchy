@@ -18,6 +18,8 @@ use windows_service::{define_windows_service, service_dispatcher};
 
 const SERVICE: &str = "WinarchyIndex";
 const VOLUMES_EVERY: Duration = Duration::from_secs(30);
+// un disco que falla se vuelve a intentar cada 10 min, o apenas reaparece
+const RETRY_TURNS: u32 = 20;
 const LOG_MAX: u64 = 1024 * 1024;
 const STOP_HINT: Duration = Duration::from_secs(60);
 
@@ -105,10 +107,15 @@ fn serve(options: &Options, stop: &Arc<Event>, on_ready: impl FnOnce(), on_stopp
     let handler: pipe::Handler = Arc::new(move |request| search::answer(&of, request));
     let workers = pipe::serve(&options.pipe, &pipe_sddl(&options.sid, options.system), stop, &handler)?;
     on_ready();
+    let (mut before, mut turn) = (Vec::new(), 0u32);
     loop {
         let volumes = options.only.clone().unwrap_or_else(volumes::internal);
-        if let Err(e) = engine.index_start(&volumes) {
-            tracing::warn!(error = %e, "volumes");
+        let due = due(&volumes, &before, turn);
+        turn = turn.wrapping_add(1);
+        match engine.index_start(&due) {
+            Ok(_) => before = volumes,
+            // un disco que se fue en el medio frena a todos: se vuelve a pedir en la próxima vuelta
+            Err(e) => tracing::warn!(error = %e, "volumes"),
         }
         if let Some(log) = &options.log
             && log.metadata().is_ok_and(|m| m.len() > LOG_MAX)
@@ -127,6 +134,11 @@ fn serve(options: &Options, stop: &Arc<Event>, on_ready: impl FnOnce(), on_stopp
     engine.shutdown();
     tracing::info!("stopped");
     Ok(())
+}
+
+// index_start vuelve a intentar los que ya conoce y fallaron, así que no se le nombran en cada vuelta.
+fn due(volumes: &[String], before: &[String], turn: u32) -> Vec<String> {
+    volumes.iter().filter(|v| turn.is_multiple_of(RETRY_TURNS) || !before.contains(v)).cloned().collect()
 }
 
 define_windows_service!(ffi_service_main, service_main);
@@ -192,6 +204,16 @@ fn create_private(dir: &Path) -> Outcome<()> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn a_disk_that_fails_is_not_read_again_on_every_turn() {
+        let named = |labels: &[&str]| labels.iter().map(|l| (*l).to_owned()).collect::<Vec<_>>();
+        let (both, one) = (named(&["C:", "D:"]), named(&["C:"]));
+        assert_eq!(due(&both, &[], 0), both);
+        assert_eq!(due(&both, &both, 1), named(&[]));
+        assert_eq!(due(&both, &one, 2), named(&["D:"]), "a disk that comes back is read at once");
+        assert_eq!(due(&both, &both, RETRY_TURNS), both);
+    }
 
     #[test]
     fn the_log_is_emptied_while_it_is_being_written() {

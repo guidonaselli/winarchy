@@ -92,8 +92,9 @@ try {
     Start-Process C:\ahk\AutoHotkey64.exe -ArgumentList '/ErrorStdOut', 'C:\repo\config\ahk\winarchy.ahk'
     Set-Content C:\repo\editor.ps1 'Add-Type -AssemblyName System.Windows.Forms; $f = New-Object Windows.Forms.Form -Property @{ Text = "editor"; Width = 500 }; $f.Controls.Add((New-Object Windows.Forms.TextBox)); [Windows.Forms.Application]::Run($f)'
     Start-Process powershell.exe -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', 'C:\repo\editor.ps1'
+    $note = 0
+    for ($i = 0; $i -lt 120 -and $note -eq 0; $i++) { Start-Sleep -Milliseconds 500; $note = [K]::Find($null, 'editor') }
     Start-Sleep 6
-    $note = [K]::Find($null, 'editor')
     $editor = [K]::Class($note)
     [void][K]::SetForegroundWindow($note)
     Start-Sleep -Milliseconds 500
@@ -133,7 +134,7 @@ try {
     $null = Open-Menu $win, $esc
     Assert-That 'Win+Esc opens System' ((Get-Names) -match ':Shut down') ((Get-Names) -join ' | ')
     Send-Text 'shut'
-    Send-Key $enter
+    Send-Key $enter; Send-Key $enter   # una tecla que rebota no confirma
     Save-Screen 5-confirm
     Assert-That 'Shut down waits for a second Enter' ([K]::Front() -eq $menu) ([K]::Front())
     Send-Key $esc; Send-Key $esc; Send-Key $esc
@@ -286,7 +287,7 @@ try {
     Assert-That "without a shell the palette opens at once ($([int]$w) ms)" ($w -ge 0 -and $w -lt 400) ([K]::Front())
     Start-Sleep -Milliseconds 400
     Send-Text 'shut'
-    Send-Key $enter; Start-Sleep -Milliseconds 300
+    Send-Key $enter; Send-Key $enter; Start-Sleep -Milliseconds 300
     Save-Screen 8-fallback-confirm
     Assert-That 'and it also asks twice before shutting down' ([K]::Front() -eq 'AutoHotkeyGUI') ([K]::Front())
     Send-Key $esc; Send-Key $esc

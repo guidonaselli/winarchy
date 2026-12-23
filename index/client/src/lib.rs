@@ -105,7 +105,7 @@ mod tests {
     fn find(text: &str, folder: &str) -> (Vec<String>, bool, f64) {
         let at = Instant::now();
         let request = Request::Search { text: text.into(), folder: folder.into(), limit: 60 };
-        let Reply::Rows { rows, complete } = ask(&request, Duration::from_secs(2)).unwrap() else { panic!("{text}: not covered") };
+        let Reply::Rows { rows, complete, .. } = ask(&request, Duration::from_secs(2)).unwrap() else { panic!("{text}: not covered") };
         (rows.iter().map(|r| r.path().to_string_lossy().into_owned()).collect(), complete, at.elapsed().as_secs_f64() * 1000.0)
     }
 

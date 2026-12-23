@@ -3139,10 +3139,14 @@ PalEnter() {
         PalRefresh()
         return
     }
-    if MenuHas(it, 'danger') && Pal.armed != Pal.sel {
-        Pal.armed := Pal.sel
-        PalDraw()
-        return
+    if MenuHas(it, 'danger') {
+        if Pal.armed != Pal.sel {
+            Pal.armed := Pal.sel, Pal.armedAt := A_TickCount
+            PalDraw()
+            return
+        }
+        if A_TickCount - Pal.armedAt < DllCall('GetDoubleClickTime')    ; un doble clic no es la confirmación
+            return
     }
     PalClose()
     it.action.Call()

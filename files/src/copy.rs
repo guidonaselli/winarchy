@@ -299,6 +299,8 @@ pub fn records() -> Option<PathBuf> {
     Some(crate::settings::location()?.with_file_name("copies"))
 }
 
+const NEWBORN: std::time::Duration = std::time::Duration::from_secs(60);
+
 // Removes what a copy left behind when its process was killed. Only what this app wrote down, never what it finds by name.
 pub fn clean_up(records: &Path) {
     let Ok(entries) = fs::read_dir(records) else { return };
@@ -309,6 +311,10 @@ pub fn clean_up(records: &Path) {
             continue;
         }
         let staging = io::read_to_string(&file).ok().and_then(|text| serde_json::from_str::<PathBuf>(&text).ok());
+        // recién creado por otra ventana, que todavía no lo bloqueó ni lo escribió
+        if file.metadata().is_ok_and(|m| m.len() == 0 && m.modified().is_ok_and(|at| at.elapsed().is_ok_and(|age| age < NEWBORN))) {
+            continue;
+        }
         let ours = staging.filter(|path| path.file_name().zip(record.file_name()).is_some_and(|(name, id)| name.to_str() == Some(&format!("{PREFIX}{}", id.display()))));
         let done = ours.is_none_or(|path| remove(&path));
         drop(file);
@@ -644,11 +650,14 @@ mod tests {
         fs::create_dir(&foreign).unwrap();
         fs::write(records.join("lie"), serde_json::to_string(&scratch.at("from")).unwrap()).unwrap();
         fs::write(records.join("broken"), "{").unwrap();
+        fs::write(records.join("newborn"), "").unwrap();
+        fs::write(records.join("empty"), "").unwrap();
+        fs::File::options().write(true).open(records.join("empty")).unwrap().set_modified(std::time::SystemTime::now() - NEWBORN * 2).unwrap();
         let away = Path::new(r"Q:\nowhere").join(format!("{PREFIX}away"));
         fs::write(records.join("away"), serde_json::to_string(&away).unwrap()).unwrap();
         clean_up(&records);
         assert!(foreign.is_dir() && scratch.at("from").is_dir());
-        assert_eq!(fs::read_dir(&records).unwrap().flatten().map(|entry| entry.file_name()).collect::<Vec<_>>(), ["away"]);
+        assert_eq!(fs::read_dir(&records).unwrap().flatten().map(|entry| entry.file_name()).collect::<Vec<_>>(), ["away", "newborn"]);
     }
 
     #[test]
@@ -688,6 +697,10 @@ mod tests {
             victim.wait().unwrap();
 
             interrupted += usize::from(scratch.records() > 0);
+            // killed before writing its record: that empty file only goes once it is old
+            for record in fs::read_dir(scratch.at("records")).into_iter().flatten().flatten() {
+                fs::File::options().write(true).open(record.path()).unwrap().set_modified(std::time::SystemTime::now() - NEWBORN * 2).unwrap();
+            }
             clean_up(&scratch.at("records"));
             assert_eq!(scratch.records(), 0, "round {round}");
             for (path, data) in tree(&scratch.at("to")) {

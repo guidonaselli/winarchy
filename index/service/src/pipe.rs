@@ -161,7 +161,7 @@ mod tests {
     #[test]
     fn many_at_once_all_get_their_own_answer() {
         let s = Running::new(|r| match Request::decode(r) {
-            Some(Request::Search { text, .. }) => Reply::Rows { rows: vec![Row { folder: vec![], name: text.encode_utf16().collect(), is_folder: false }], complete: true },
+            Some(Request::Search { text, .. }) => Reply::Rows { rows: vec![Row { folder: vec![], name: text.encode_utf16().collect(), is_folder: false }], complete: true, unread: false },
             _ => Reply::Refused,
         });
         std::thread::scope(|t| {
@@ -183,7 +183,7 @@ mod tests {
     #[test]
     fn a_full_reply_arrives_whole() {
         let row = Row { folder: vec![0x61; 1000], name: vec![0x62; 40], is_folder: false };
-        let full = Reply::Rows { rows: vec![row; 500], complete: true };
+        let full = Reply::Rows { rows: vec![row; 500], complete: true, unread: false };
         let sent = full.clone();
         let s = Running::new(move |_| sent.clone());
         assert!(full.encode().len() > MAX_REPLY / 2);

@@ -6399,6 +6399,9 @@ Describe 'Terminal profile' {
         $made = (Get-Item (Join-Path $init 'starship.ps1')).LastWriteTimeUtc
         & $run | Should -Be $first
         (Get-Item (Join-Path $init 'starship.ps1')).LastWriteTimeUtc | Should -Be $made
+        $lines = Get-Content (Join-Path $init 'zoxide.ps1')
+        Set-Content (Join-Path $init 'zoxide.ps1') ($lines[0].Replace('zoxide.exe ', 'zoxide.exe 1'), '# from another version')
+        & $run | Should -Be $first -Because 'an update keeps its build date, which can be older than what was saved'
     }
 }
 
