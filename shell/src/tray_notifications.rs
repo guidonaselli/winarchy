@@ -11,6 +11,8 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemInformation::GetTickCount;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows::Win32::UI::Shell::SHQueryUserNotificationState;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -51,6 +53,8 @@ struct Surface {
     remaining: Option<Duration>,
     last_tick: Option<Instant>,
     rect: R,
+    since: u32,
+    pressed: Option<u64>,
 }
 
 static HWND_ATOMIC: AtomicIsize = AtomicIsize::new(0);
@@ -110,7 +114,7 @@ pub fn attach(owner: HWND, theme: Theme, scale: f32) -> bool {
         let ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED;
         let Ok(hwnd) = CreateWindowExW(ex, class.lpszClassName, w!(""), WS_POPUP, 0, 0, 1, 1, owner, None, instance, None) else { return false };
         crate::accessibility::create(hwnd, "Winarchy notification", accesskit::Role::Alert);
-        SURFACE.with(|s| *s.borrow_mut() = Some(Surface { hwnd, owner, theme, scale, request: None, generation: 0, visible: false, ever_shown: false, remaining: None, last_tick: None, rect: R::default() }));
+        SURFACE.with(|s| *s.borrow_mut() = Some(Surface { hwnd, owner, theme, scale, request: None, generation: 0, visible: false, ever_shown: false, remaining: None, last_tick: None, rect: R::default(), since: 0, pressed: None }));
         HWND_ATOMIC.store(hwnd.0 as isize, Ordering::Relaxed);
         true
     }
@@ -281,7 +285,10 @@ fn show(hwnd: HWND) -> bool {
     let off = if motion { px(12, scale) } else { 0 };
     if !render(hwnd, x, y + off, w, h, &theme, scale, if motion { 0 } else { 255 }) { return false; }
     if motion { glide(hwnd, (x, y), off, true); }
-    with(|s| s.visible = true);
+    with(|s| {
+        if !s.visible { s.since = unsafe { GetTickCount() }; }
+        s.visible = true;
+    });
     publish();
     true
 }
@@ -353,6 +360,11 @@ fn publish() {
     crate::accessibility::publish(hwnd, "Winarchy notification", size, nodes, None);
 }
 
+// Todos los avisos salen en el mismo lugar: el segundo clic de un doble clic cae sobre el siguiente.
+fn meant(since: u32, pressed: u32, double_click: u32) -> bool {
+    pressed.wrapping_sub(since) as i32 >= double_click as i32
+}
+
 fn dismiss_current(hwnd: HWND) {
     if let Some(request) = with(|s| s.visible.then(|| s.request.clone()).flatten()).flatten() {
         advance(hwnd, &request, Some(NIN_BALLOONTIMEOUT));
@@ -390,7 +402,14 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM)
             if apply_theme_update().unwrap_or(false) { show(hwnd); }
             return LRESULT(0);
         }
+        WM_LBUTTONDOWN => {
+            let at = GetMessageTime() as u32;
+            with(|s| s.pressed = (s.visible && meant(s.since, at, GetDoubleClickTime())).then_some(s.generation));
+            return LRESULT(0);
+        }
         WM_LBUTTONUP => {
+            // pudo entrar otro aviso con el botón apretado
+            if !with(|s| s.pressed.take() == Some(s.generation)).unwrap_or(false) { return LRESULT(0); }
             let point = POINT { x: (lp.0 as u16 as i16) as i32, y: ((lp.0 >> 16) as u16 as i16) as i32 };
             let close = with(|s| s.visible && point.x >= s.rect.w - px(34, s.scale) && point.x < s.rect.w - px(8, s.scale) && point.y >= px(8, s.scale) && point.y < px(34, s.scale)).unwrap_or(false);
             if close { dismiss_current(hwnd); } else { click(); }
@@ -433,7 +452,7 @@ mod tests {
         let previous = SURFACE.with(|s| s.replace(Some(Surface {
             hwnd: HWND::default(), owner: HWND::default(), theme: theme.clone(), scale: 1.0,
             request: None, generation: 0, visible: false, ever_shown: false,
-            remaining: None, last_tick: None, rect: R::default(),
+            remaining: None, last_tick: None, rect: R::default(), since: 0, pressed: None,
         })));
         theme.accent = "#333333".into();
         *THEME_UPDATE.lock().unwrap() = Some(theme.clone());
@@ -452,6 +471,15 @@ mod tests {
         assert!(THEME_UPDATE.lock().unwrap().is_none());
         assert_eq!(apply_theme_update(), None);
         SURFACE.with(|s| s.replace(previous));
+    }
+
+    #[test]
+    fn a_press_counts_only_once_the_popup_has_been_there_for_a_double_click() {
+        assert!(!meant(1000, 1200, 500));
+        assert!(!meant(1000, 900, 500)); // apretado antes de que apareciera
+        assert!(meant(1000, 1500, 500));
+        assert!(meant(u32::MAX - 100, 500, 500)); // el reloj de Windows da la vuelta a los 49 días
+        assert!(!meant(u32::MAX - 100, 200, 500));
     }
 
     #[test]

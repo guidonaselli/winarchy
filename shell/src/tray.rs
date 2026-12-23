@@ -517,7 +517,11 @@ fn enqueue_balloon(balloon: BalloonRequest) {
             return;
         }
         let was_idle = queue.current().is_none();
-        queue.submit(balloon) && was_idle
+        let sequence = balloon.sequence;
+        let queued = queue.submit(balloon);
+        drop(queue);
+        if !queued { toast_targets().lock().unwrap().remove(&sequence); }
+        queued && was_idle
     };
     if became_current { crate::tray_notifications::start(); }
 }

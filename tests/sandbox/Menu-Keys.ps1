@@ -32,7 +32,7 @@ public static class K {
         for (int i = keys.Length - 1; i >= 0; i--) Send(keys[i], true);
     }
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
-    [DllImport("user32.dll")] static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e);
     public static void Click(double x, double y, bool right) {
         SetCursorPos((int)x, (int)y); Thread.Sleep(250);
         mouse_event(right ? 8u : 2u, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(60); mouse_event(right ? 16u : 4u, 0, 0, 0, UIntPtr.Zero);

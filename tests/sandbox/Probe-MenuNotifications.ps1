@@ -18,6 +18,8 @@ function Wait-For([scriptblock]$Check, [int]$Seconds = 10) {
 function Get-Opened { @(Get-Content $opened -ErrorAction SilentlyContinue | ForEach-Object { $_.Trim('" ') } | Where-Object { $_ }) }
 function Test-Shown($Class) { [K]::IsWindowVisible([K]::Find($Class, $null)) }
 function Get-Text($Class) { @([Windows.Automation.AutomationElement]::FromHandle([K]::Find($Class, $null)).FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name }) -join ' | ' }
+# los clics de los primeros 500 ms no cuentan: pueden ser de otra cosa
+function Wait-Popup($Text) { (Wait-For { (Test-Shown $popup) -and (Get-Text $popup) -match $Text }); Start-Sleep -Milliseconds 700 }
 function Open-Panel { [K]::Press([byte[]]($win, 0x4E)); [K]::Wait($panel, $true, 3000) -ge 0; Start-Sleep -Milliseconds 700 }
 function Assert-Opened($What, [string[]]$Want) {
     $null = Wait-For { (Get-Opened).Count -ge $Want.Count }
@@ -50,7 +52,7 @@ try {
     Start-Sleep 8
 
     Send-Toast 'from popup' 'launch="winarchytest:chat?id=1&amp;from=popup" activationType="protocol"'
-    Assert-That 'the popup shows the toast' ((Wait-For { Test-Shown $popup }) -and (Get-Text $popup) -match 'from popup') (Get-Text $popup)
+    Assert-That 'the popup shows the toast' (Wait-Popup 'from popup') (Get-Text $popup)
     Save-Screen n1-popup
     Click-Name $popup '^from popup'
     Assert-Opened 'a click on the popup opens exactly its target, once' 'winarchytest:chat?id=1&from=popup'
@@ -81,7 +83,7 @@ try {
     foreach ($case in @('no link', ''), @('unknown link', 'launch="winarchynobody:x" activationType="protocol"'), @('own arguments', 'launch="winarchytest:chat?id=9"')) {
         $before = @(Get-Process powershell).Count
         Send-Toast $case[0] $case[1]
-        Assert-That "$($case[0]): the popup shows it" (Wait-For { (Test-Shown $popup) -and (Get-Text $popup) -match $case[0] }) (Get-Text $popup)
+        Assert-That "$($case[0]): the popup shows it" (Wait-Popup $case[0]) (Get-Text $popup)
         Save-Screen "n4-$($case[0] -replace ' ', '-')"
         Click-Name $popup "^$($case[0])"
         Assert-That "$($case[0]): opens the app that sent it" (Wait-For { @(Get-Process powershell).Count -gt $before }) "$before, now $(@(Get-Process powershell).Count), popup $(Test-Shown $popup), front $([K]::Front()) $([K]::Title([K]::GetForegroundWindow()))"
@@ -89,6 +91,25 @@ try {
         Start-Sleep 1
     }
     Assert-Opened 'none of those followed a link' 'winarchytest:chat?id=1&from=popup', 'winarchytest:chat?id=2', 'winarchytest:chat?id=3'
+
+    # todos los popups salen en el mismo lugar: ni el segundo clic ni una suelta tardía son del siguiente
+    $seen = 'winarchytest:chat?id=1&from=popup', 'winarchytest:chat?id=2', 'winarchytest:chat?id=3'
+    foreach ($n in 5, 6) { Send-Toast "double $n" "launch=`"winarchytest:chat?id=$n`" activationType=`"protocol`"" }
+    $null = Wait-Popup 'double 5'
+    Click-Name $popup '^double 5'
+    foreach ($i in 1..4) { Start-Sleep -Milliseconds 60; foreach ($f in 2, 4) { [K]::mouse_event($f, 0, 0, 0, [UIntPtr]::Zero) } }
+    $seen += 'winarchytest:chat?id=5'
+    Assert-Opened 'clicking again and again opens only the popup that was there' $seen
+    Assert-That 'and the next one is still waiting' ((Test-Shown $popup) -and (Get-Text $popup) -match 'double 6') (Get-Text $popup)
+    Click-Name $popup '^double 6'
+    $seen += 'winarchytest:chat?id=6'
+    Assert-Opened 'which opens with its own click' $seen
+    foreach ($n in 7, 8) { Send-Toast "held $n" "launch=`"winarchytest:chat?id=$n`" activationType=`"protocol`"" }
+    $null = Wait-Popup 'held 7'
+    [K]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+    Assert-That 'a popup expires with the button held' (Wait-Popup 'held 8') (Get-Text $popup)
+    [K]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+    Assert-Opened 'letting go over the next one opens nothing' $seen
     Assert-That 'the shell is alive' (-not $shell.HasExited) $shell.ExitCode
 }
 catch { Assert-That 'the probe ran to the end' $false "$_ at line $($_.InvocationInfo.ScriptLineNumber)"; Save-Screen n9-error }
