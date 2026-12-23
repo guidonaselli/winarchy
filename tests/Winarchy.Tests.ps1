@@ -5161,6 +5161,21 @@ Describe 'Update-WinarchyAssistant' {
     }
 }
 
+Describe 'Install-WinarchyFilesRuntime' {
+    It 'runs the installer winget only downloaded, and does nothing without it' {
+        $package = New-Item -ItemType Directory (Join-Path $TestDrive 'Packages\Microsoft.WindowsAppRuntime.2_Microsoft.Winget.Source_8wekyb3d8bbwe')
+        InModuleScope Winarchy -Parameters @{ package = $package.FullName; packages = $package.Parent.FullName } {
+            param($package, $packages)
+            Mock Start-Process { [pscustomobject]@{ ExitCode = 0 } }
+            Install-WinarchyFilesRuntime -Packages $packages
+            Should -Invoke Start-Process -Times 0 -Exactly
+            Set-Content (Join-Path $package 'windowsappruntimeinstall-x64.exe') 'x'
+            Install-WinarchyFilesRuntime -Packages $packages
+            Should -Invoke Start-Process -Times 1 -Exactly -ParameterFilter { $FilePath -like '*windowsappruntimeinstall-x64.exe' -and $ArgumentList -eq '--quiet' }
+        }
+    }
+}
+
 Describe 'Get-WinarchyFilesRuntime' {
     It 'only counts an x64 Windows App Runtime 2.4 or newer' {
         foreach ($name in '2_2.2.0.0_x64', '2_2.9.0.0_x86', '2_2.10.0.0_x64', '1.8_8000.1.0.0_x64') {

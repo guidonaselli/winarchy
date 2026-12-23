@@ -34,6 +34,15 @@ function Get-WinarchyFilesRuntime {
     }
 }
 
+function Install-WinarchyFilesRuntime {
+    # winget publica el runtime 2.7 como "portable": baja el instalador de Microsoft, con su hash verificado, pero no lo ejecuta
+    param([string]$Packages = (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'))
+    $setup = Get-ChildItem -Path (Join-Path $Packages 'Microsoft.WindowsAppRuntime.2_*\windowsappruntimeinstall-x64.exe') -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $setup) { return }
+    $process = Start-Process $setup.FullName -ArgumentList '--quiet' -WindowStyle Hidden -Wait -PassThru
+    if ($process.ExitCode -ne 0) { Write-WinarchyWarn "The Windows App Runtime installer exited $($process.ExitCode)." }
+}
+
 function Install-WinarchyFilesBinary {
     <# Copia un winarchy-files.exe a state\bin solo si su SHA256 coincide con el de versions.lock.toml; deja el anterior como .prev y lo restaura si la copia falla. #>
     param([Parameter(Mandatory)][string]$Source)

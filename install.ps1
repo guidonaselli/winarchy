@@ -94,6 +94,7 @@ foreach ($id in $packageIds) {
             Write-WinarchyWarn "winget could not install $id (exit code $LASTEXITCODE)"
             $failedPackages += $id
         }
+        if ($id -eq 'Microsoft.WindowsAppRuntime.2' -and -not (Get-WinarchyFilesRuntime)) { Install-WinarchyFilesRuntime }
         if ($id -eq 'Microsoft.WindowsAppRuntime.2' -and -not (Get-WinarchyFilesRuntime)) {
             Write-WinarchyWarn "Winarchy Files needs the Windows App Runtime 2.4 or newer. Run: winget install --id $id"
         }
