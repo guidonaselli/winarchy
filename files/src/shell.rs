@@ -530,19 +530,24 @@ pub fn empty_recycle_bin() -> Result<(), String> {
 
 // Uses the tar.exe that ships with Windows 10 and later, so no archive library is needed.
 pub fn compress(items: &[PathBuf], parent: &Path, archive: &Path) -> Result<(), String> {
-    let mut command = std::process::Command::new("tar.exe");
-    command.args(["-a", "-c", "-f"]).arg(archive).arg("-C").arg(parent);
+    let mut names = Vec::new();
     for item in items {
-        let name = item.file_name().ok_or("item has no name")?;
-        // tar takes a leading "-" as an option and "@" as an archive to merge
-        if name.to_string_lossy().starts_with(['-', '@']) { command.arg(Path::new(".").join(name)) } else { command.arg(name) };
+        names.extend_from_slice(item.file_name().and_then(|name| name.to_str()).ok_or("item has no usable name")?.as_bytes());
+        names.push(0);
     }
-    run_tar(&mut command)
+    // names go through stdin: as arguments, tar takes a leading "-" as an option and "@" as an archive to merge
+    let mut command = std::process::Command::new("tar.exe");
+    command.args(["-a", "-c", "-f"]).arg(archive).arg("-C").arg(parent).args(["--null", "-T", "-"]);
+    run_tar(&mut command, names)
 }
 
 // Always into a folder of its own: tar replaces what it finds without asking.
 pub fn extract(archive: &Path) -> Result<PathBuf, String> {
     let wanted = archive.with_extension("");
+    // "..zip" would give ".", the folder the archive is in
+    if wanted.parent() != archive.parent() {
+        return Err("archive has no usable name".to_owned());
+    }
     let mut folder = wanted.clone();
     let mut counter = 2;
     while let Err(error) = std::fs::create_dir(&folder) {
@@ -554,7 +559,9 @@ pub fn extract(archive: &Path) -> Result<PathBuf, String> {
         folder = wanted.with_file_name(name);
         counter += 1;
     }
-    run_tar(std::process::Command::new("tar.exe").arg("-x").arg("-f").arg(archive).arg("-C").arg(&folder))?;
+    run_tar(std::process::Command::new("tar.exe").arg("-x").arg("-f").arg(archive).arg("-C").arg(&folder), Vec::new())
+        // only goes away when empty, so whatever did come out is kept
+        .inspect_err(|_| drop(std::fs::remove_dir(&folder)))?;
     Ok(folder)
 }
 
@@ -576,9 +583,20 @@ pub fn git(args: &[&str], dir: &Path) -> Result<String, String> {
     }
 }
 
-fn run_tar(command: &mut std::process::Command) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    let output = command.creation_flags(0x0800_0000).output().map_err(|error| error.to_string())?;
+fn run_tar(command: &mut std::process::Command, input: Vec<u8>) -> Result<(), String> {
+    use std::{io::Write, os::windows::process::CommandExt, process::Stdio};
+    let mut child = command
+        .creation_flags(0x0800_0000)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| error.to_string())?;
+    let mut stdin = child.stdin.take().ok_or("tar has no input")?;
+    // on its own thread: tar can fill its error pipe before it has read every name
+    let writer = std::thread::spawn(move || stdin.write_all(&input));
+    let output = child.wait_with_output().map_err(|error| error.to_string())?;
+    let _ = writer.join();
     if output.status.success() {
         Ok(())
     } else {
@@ -1421,6 +1439,9 @@ mod archive_tests {
         }
         let archive = root.join("v1.2.zip");
         compress(&names.map(|name| root.join(name)), &root, &archive).unwrap();
+        // Explorer does not show entries stored as "./name"
+        let listed = std::process::Command::new("tar.exe").arg("-tf").arg(&archive).output().unwrap().stdout;
+        assert!(String::from_utf8_lossy(&listed).lines().any(|line| line == "-v.txt"));
         std::fs::create_dir(root.join("v1.2")).unwrap();
         std::fs::write(root.join("v1.2").join("nota.txt"), "mío").unwrap();
 
@@ -1431,6 +1452,12 @@ mod archive_tests {
         for name in names {
             assert_eq!(std::fs::read_to_string(root.join("v1.2 (2)").join(name)).unwrap(), "del zip");
         }
+
+        std::fs::write(root.join("roto.zip"), "no es un zip").unwrap();
+        assert!(extract(&root.join("roto.zip")).is_err());
+        assert!(!root.join("roto").exists());
+        std::fs::copy(&archive, root.join("..zip")).unwrap();
+        assert!(extract(&root.join("..zip")).is_err());
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
