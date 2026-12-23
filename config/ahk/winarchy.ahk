@@ -556,11 +556,11 @@ HorizontalNav(verb, dir) {
     Komorebic(verb ' ' dir)
 }
 
-; layout vacío = BSP. Con m y w omitidos actúa sobre el workspace enfocado.
+; layout vacío = BSP. Sin w actúa sobre el workspace enfocado de m, o del monitor bajo el cursor.
 SetWorkspaceMode(mode, layout := '', m := '', w := '') {
     global KomorebicExe
-    if (m = '')
-        FocusedWorkspace(&m, &w)
+    if (w = '')
+        FocusedWorkspace(&m, &w, true, m)
     k := '"' KomorebicExe '" '
     if (mode = 'floating') {
         RunBounded(k 'workspace-tiling ' m ' ' w ' disable', 2)
@@ -1000,44 +1000,16 @@ LaunchScreensaver() {
 }
 
 ; --- Tray ------------------------------------------------------------------------
-; Same items as the palette menu, rebuilt on every right-click.
+; Right click and double click open the Winarchy menu; the native tray menu never shows.
 if FileExist(RepoRoot "\assets\logo\winarchy.ico")
     try TraySetIcon(RepoRoot "\assets\logo\winarchy.ico")
 A_IconTip := "Winarchy"
-SetupTray()
 OnMessage(0x404, TrayNotify)
 
 TrayNotify(wParam, lParam, *) {
-    if (lParam = 0x205)                  ; WM_RBUTTONUP
-        SetupTray()
-}
-
-; doble clic en el ícono: la paleta, en vez de la primera fila del menú
-OnMessage(0x404, TrayDoubleClick)
-
-TrayDoubleClick(wParam, lParam, *) {
-    if lParam = 0x203 {
+    if lParam = 0x203 || lParam = 0x205 {   ; WM_LBUTTONDBLCLK, WM_RBUTTONUP
         SetTimer(ShowMainMenu, -1)
         return 1
-    }
-}
-
-SetupTray() {
-    A_TrayMenu.Delete()
-    FillNativeMenu(A_TrayMenu, WinarchyMenuItemsWithUser())
-}
-
-FillNativeMenu(m, items) {
-    for it in items {
-        if it.HasOwnProp('header') {
-            m.Add(it.text, (*) => 0)
-            m.Disable(it.text)
-        } else if it.HasOwnProp('sub') {
-            sub := Menu()
-            FillNativeMenu(sub, it.sub)
-            m.Add(it.text, sub)
-        } else
-            try m.Add(it.text (it.HasOwnProp('hint') ? "`t" it.hint : ''), it.action)
     }
 }
 
@@ -1681,9 +1653,9 @@ ShellResponsive(pid) {
 ; --- Monitor watchdog -------------------------------------------------------------
 ; komorebi can lose a monitor when a display powers off and on, and only a restart brings it
 ; back. No polling: WM_DISPLAYCHANGE, checked once komorebi had time to reconcile the burst.
-OnMessage(0x7E, (*) => SetTimer(HealMonitors, -20000))
+OnMessage(0x7E, (*) => (PalClosed('layout'), SetTimer(HealMonitors, -20000)))   ; el menú de layouts guarda un índice de monitor que puede cambiar
 OnMessage(0x8000 + 21, (wParam, *) => CycleWorkspaceMode(1, wParam ? wParam - 1 : ''))   ; clic en el modo o en el workspace enfocado de la Isla
-OnMessage(0x8000 + 22, (*) => SetTimer(ShowLayoutMenu, -1))   ; clic derecho en la Isla
+OnMessage(0x8000 + 22, (wParam, *) => SetTimer(ShowLayoutMenu.Bind(wParam ? wParam - 1 : ''), -1))   ; clic derecho en la Isla
 
 HealMonitors() {
     global GameModeActive, GameFlag, WinarchyPs1
@@ -1722,7 +1694,6 @@ LanguageWatch() {
     if (locale = WinarchyLocale)
         return
     WinarchyLocale := locale
-    SetupTray()
 }
 
 WinarchyLanguageItems() {
@@ -1741,6 +1712,7 @@ WinarchyText(text) {
     global WinarchyLocale
     static es := Map(
         'The bar keeps crashing; pausing relaunches for 10 min. Run: winarchy doctor', 'La barra se cierra una y otra vez; no se relanza por 10 minutos. Ejecutá: winarchy doctor', 'The shell keeps crashing; relaunch paused. Run: winarchy doctor', 'La shell se cierra una y otra vez; no se relanza más. Ejecutá: winarchy doctor', 'The shell is hung and could not be stopped; relaunch paused. Run: winarchy doctor', 'La shell se colgó y no se pudo cerrar; no se relanza. Ejecutá: winarchy doctor',
+        'News', 'Noticias', 'news panel (native shell)', 'Panel de noticias (shell nativa)', 'News needs the native bar', 'Las noticias necesitan la barra nativa',
         'System tray', 'Bandeja del sistema', 'Apps', 'Aplicaciones', 'Files', 'Archivos', 'Themes', 'Temas', 'Appearance', 'Apariencia',
         'Capture', 'Capturas', 'Tiling', 'Mosaico', 'Bar', 'Barra', 'Coding agent', 'Agente de código',
         'Keybindings', 'Atajos de teclado', 'Reload stack', 'Recargar entorno',
@@ -1869,6 +1841,7 @@ WinarchyMenuItems() {
         {text:'Tiling',        icon: 0xECA5,              sub: WinarchyTilingItems()},
         {text:'Bar',           icon: 0xE90E,              sub: WinarchyBarItems()},
         {text:'Winarchy',      icon: 0xE756,              sub: own},
+        {text:'News',          icon: 0xE8A1, hint:'SUPER+Shift+N', action:(*)=>OpenNews()},
         {text:'Windows tools', icon: 0xE90F,              sub: WinarchyToolItems()},
         {text:'Update',        icon: 0xE895,              sub: WinarchyUpdateItems()},
         {text:'System',        icon: 0xE7E8, hint:'SUPER+Esc', sub: WinarchySysItems()} ]
@@ -1951,20 +1924,20 @@ InsertSorted(names, name) {
 }
 
 ; un segundo clic derecho no cierra el menú abierto; uno que ya perdió el foco está por cerrarse y se reemplaza
-ShowLayoutMenu() {
+ShowLayoutMenu(monitor := '') {
     global Pal
     if (IsObject(Pal) && Pal.mode = 'layout') {
         if PalActive()
             return
         PalClose()
     }
-    OpenPicker('layout')
+    OpenPicker('layout', monitor)
 }
 
-OpenPicker(kind, *) {
+OpenPicker(kind, monitor := '', *) {
     if PalClosed(kind)
         return
-    items := WinarchyLocalize(kind = 'theme' ? ThemeItems() : kind = 'layout' ? WinarchyLayoutItems() : WallpaperItems())
+    items := WinarchyLocalize(kind = 'theme' ? ThemeItems() : kind = 'layout' ? WinarchyLayoutItems(monitor) : WallpaperItems())
     PalOpen(kind, items, WinarchyText(kind = 'theme' ? 'Choose theme' : kind = 'layout' ? 'Layout' : 'Choose wallpaper'))
 }
 
@@ -1978,8 +1951,8 @@ WinarchyTilingItems() {
         {text:'Restore hidden windows',                            action:(*)=>Komorebic('restore-windows')} ]
 }
 
-WinarchyLayoutItems() {
-    L := (name, glyph, what, cmd) => {text: name, hint: glyph '  ' WinarchyText(what), layout: cmd, action: (*) => SetWorkspaceMode(cmd = 'scrolling' ? 'scrolling' : 'tiling', cmd)}
+WinarchyLayoutItems(monitor := '') {
+    L := (name, glyph, what, cmd) => {text: name, hint: glyph '  ' WinarchyText(what), layout: cmd, action: (*) => SetWorkspaceMode(cmd = 'scrolling' ? 'scrolling' : 'tiling', cmd, monitor)}
     return [
         L('BSP', Chr(0x25E9), 'split in halves', 'bsp'),
         L('Grid', Chr(0x25A6), 'even 2' Chr(0xD7) '2 grid', 'grid'),
@@ -1990,8 +1963,8 @@ WinarchyLayoutItems() {
         L('Horizontal stack', Chr(0x2B13), 'main on top', 'horizontal-stack'),
         L('Ultrawide stack', Chr(0x25EB), 'main in centre', 'ultrawide-vertical-stack'),
         L('Scrolling', Chr(0x25A3), 'scrolling strip', 'scrolling'),
-        {text: 'Floating', hint: Chr(0x25B3) '  ' WinarchyText('windows stay where you put them'), layout: 'floating', action: (*) => SetWorkspaceMode('floating')},
-        {text: 'Next mode', hint: 'SUPER+Shift+L', action: (*) => CycleWorkspaceMode(1)} ]
+        {text: 'Floating', hint: Chr(0x25B3) '  ' WinarchyText('windows stay where you put them'), layout: 'floating', action: (*) => SetWorkspaceMode('floating', , monitor)},
+        {text: 'Next mode', hint: 'SUPER+Shift+L', action: (*) => CycleWorkspaceMode(1, monitor)} ]
 }
 
 WinarchyCaptureItems() {
@@ -2647,6 +2620,15 @@ OpenNotifications() {
     }
 }
 
+OpenNews() {
+    if (pid := GetShellPid()) {
+        LetForeground(pid)
+        if ShellIsland('news.toggle')
+            return
+    }
+    Notice(WinarchyText('News needs the native bar'))
+}
+
 FocusDock() {
     if (pid := GetShellPid()) {
         LetForeground(pid)
@@ -2764,7 +2746,7 @@ ParseKeymap(path, defaultTitle := '', startAt := '') {
 Pal := ''
 
 ThemeColors() {
-    c := {bg:'1a1b26', fg:'c0caf5', ac:'7aa2f7', mut:'565f89', font:'JetBrainsMono NF'}
+    c := {bg:'1a1b26', fg:'c0caf5', ac:'7aa2f7', mut:'8089b3', font:'JetBrainsMono NF'}
     ini := A_ScriptDir '\theme.ini'
     if FileExist(ini) {
         c.bg  := LTrim(IniRead(ini, 'colors', 'background', c.bg), '#')
@@ -2773,7 +2755,12 @@ ThemeColors() {
         c.mut := LTrim(IniRead(ini, 'colors', 'muted', c.mut), '#')
         c.font := IniRead(ini, 'font', 'family', c.font)
     }
-    c.dim := MixColors(c.fg, c.bg, 0.6)
+    c.act := c.ac, c.on := c.bg          ; a theme.ini from before these two keys
+    if FileExist(ini) {
+        c.act := LTrim(IniRead(ini, 'colors', 'accent_text', c.act), '#')
+        c.on  := LTrim(IniRead(ini, 'colors', 'on_accent', c.on), '#')
+    }
+    c.line := MixColors(c.fg, c.bg, 0.2)
     return c
 }
 
@@ -2811,12 +2798,15 @@ PalOpen(mode, items, title) {
     g.MarginX := 0, g.MarginY := 0
 
     PalSetFont(g, 's10 bold', c.font)
-    crumb := g.Add('Text', Format('x{} y{} w{} h20 c{} 0x4280', pad, pad, w - pad * 2, c.ac), '')
+    crumb := g.Add('Text', Format('x{} y{} w{} h20 c{} 0x4280', pad, pad, w - pad * 2, c.act), '')
+    g.SetFont('s12 norm', 'Segoe MDL2 Assets')
+    g.SetFont(, 'Segoe Fluent Icons')
+    g.Add('Text', Format('x{} y{} w24 h30 c{} 0x200', pad, pad + 30, c.mut), Chr(0xE721))
     PalSetFont(g, 's12 norm', c.font)
-    g.Add('Text', Format('x{} y{} w24 h30 c{} 0x200', pad, pad + 30, c.dim), Chr(0xF002))
-    ed := g.Add('Edit', Format('x{} y{} w{} h30 -E0x200 -Multi Background{} c{}', pad + 28, pad + 34, w - pad * 2 - 28, c.bg, c.fg))
-    SendMessage(0x1501, 1, StrPtr(WinarchyText(keys ? 'Filter by key or action' : 'Search')), ed)   ; EM_SETCUEBANNER
-    g.Add('Text', Format('x{} y{} w{} h1 Background{}', pad, pad + 68, w - pad * 2, c.mut))
+    ; created before the box so it stays on top of it; a click goes through to the box
+    cue := g.Add('Text', Format('x{} y{} w{} h24 c{} Background{}', pad + 34, pad + 34, w - pad * 2 - 34, c.mut, c.bg), WinarchyText(keys ? 'Filter by key or action' : 'Search'))
+    ed := g.Add('Edit', Format('x{} y{} w{} h30 -E0x200 0x4000000 -Multi Background{} c{}', pad + 28, pad + 34, w - pad * 2 - 28, c.bg, c.fg))
+    g.Add('Text', Format('x{} y{} w{} h1 Background{}', pad, pad + 68, w - pad * 2, c.line))
 
     y0 := pad + 80
     PalSetFont(g, 's11 norm', c.font)
@@ -2842,11 +2832,11 @@ PalOpen(mode, items, title) {
     panelW := PickerPreviewWidth(workAreaDipW, w), panelH := Min(Round(panelW * 9 / 16), Max(1, workAreaDipH - 148))
     h := Max(h, y0 + panelH + pad)
     pic := g.Add('Picture', Format('x{} y{} w{} h{} Hidden', w, y0, Max(1, panelW), Max(1, panelH)))
-    note := g.Add('Text', Format('x{} y{} w{} h{} Hidden Center 0x200 c{}', w, y0, Max(1, panelW), Max(1, panelH), c.dim), '')
+    note := g.Add('Text', Format('x{} y{} w{} h{} Hidden Center 0x200 c{}', w, y0, Max(1, panelW), Max(1, panelH), c.mut), '')
     pv := {boxes: boxes, pic: pic, note: note, path: '', mtime: '', made: Map(), panelW: panelW, panelH: panelH, w0: w, h: h, extra: 0, left: wl, right: wr, shown: false}
     Pal := {gui: g, mode: mode, colors: c, labelW: labelW, hintW: hintW, pad: pad, pv: pv, items: items, title: title, stack: [], list: [],
         sel: 0, top: 1, rows: rows, rowH: rowH, y0: y0, x0: pad - 8, x1: pad + labelW + hintW + 8,
-        edit: ed, crumb: crumb, count: count, mouse: CursorPoint(), armed: 0, pressed: 0}
+        edit: ed, cue: cue, crumb: crumb, count: count, mouse: CursorPoint(), armed: 0, pressed: 0}
     ed.OnEvent('Change', (*) => PalRefresh())
     g.OnEvent('Close', (*) => PalClose())
     PalRefresh()
@@ -2860,7 +2850,6 @@ PalOpen(mode, items, title) {
     OnMessage(0x201, PalPress)           ; WM_LBUTTONDOWN
     OnMessage(0x202, PalClick)           ; WM_LBUTTONUP
     OnMessage(0x20A, PalWheel)           ; WM_MOUSEWHEEL
-    OnMessage(0x101, PalKeyUp)           ; WM_KEYUP
     SetTimer(PalWatch, 250)              ; closes when it loses focus
 }
 
@@ -2879,16 +2868,9 @@ PalClose() {
     OnMessage(0x201, PalPress, 0)
     OnMessage(0x202, PalClick, 0)
     OnMessage(0x20A, PalWheel, 0)
-    OnMessage(0x101, PalKeyUp, 0)
     if IsObject(Pal)
         try Pal.gui.Destroy()
     Pal := ''
-}
-
-; con la caja vacía, Home y End (con cualquier modificador) borran el texto guía hasta el próximo repintado
-PalKeyUp(wParam, lParam, msg, hwnd) {
-    if IsObject(Pal) && hwnd = Pal.edit.Hwnd && Pal.edit.Value = ''
-        DllCall('InvalidateRect', 'ptr', hwnd, 'ptr', 0, 'int', true)
 }
 
 PalWatch() {
@@ -2924,6 +2906,7 @@ PalFlatten(items, path, q, list) {
 }
 
 PalRefresh(sel := 0) {
+    Pal.cue.Visible := Pal.edit.Value = ''
     q := Trim(Pal.edit.Value)
     list := []
     if (Pal.mode = 'keys') {
@@ -2969,6 +2952,7 @@ PalRefresh(sel := 0) {
 }
 
 PalDraw() {
+    keys := Pal.mode = 'keys'
     c := Pal.colors, n := Pal.rows.Length, len := Pal.list.Length
     if Pal.armed != Pal.sel
         Pal.armed := 0
@@ -2998,8 +2982,8 @@ PalDraw() {
             r.label.Opt('Background' (on ? c.ac : c.bg))
             r.hint.Opt('Background' (on ? c.ac : c.bg))
         }
-        r.label.SetFont((head ? 'bold' : 'norm') ' c' (on ? c.bg : head ? c.ac : e.HasOwnProp('empty') ? c.dim : c.fg))
-        r.hint.SetFont('c' (on ? c.bg : c.fg))
+        r.label.SetFont((head ? 'bold' : 'norm') ' c' (on ? c.on : head ? c.act : e.HasOwnProp('empty') ? c.mut : c.fg))
+        r.hint.SetFont('c' (on ? c.on : keys ? c.fg : c.mut))
         r.label.Text := (e.HasOwnProp('item') && e.item.HasOwnProp('current') && e.item.current ? Chr(0x25CF) : '') ' ' e.text
         r.hint.Text := (on && Pal.armed ? WinarchyText('Enter again') : e.hint) ' '
     }
@@ -3423,6 +3407,7 @@ AccentWatch() {
 #+f::OpenFiles()                                 ; file explorer
 #e::OpenFiles()                                   ; Files if installed, else Explorer
 ; Win+N stays with Windows (notification center; the YASB bell mirrors it)
+#+n::OpenNews()                                  ; news panel (native shell)
 #+m::LaunchMusic()                               ; music (Spotify / YT Music)
 #+o::LaunchObsidian()                            ; Obsidian
 #!r::RunDialog()                                 ; Run dialog (Win+R is retile)

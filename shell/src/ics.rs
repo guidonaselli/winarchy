@@ -244,6 +244,11 @@ fn rule_starts(start: i64, rule: &Rule, from: i64, to: i64) -> Vec<i64> {
     out
 }
 
+// Texto entre comillas para la configuración que curl lee por stdin.
+pub fn curl_quoted(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
 // La URL secreta va por stdin (`-K -`): en la línea de comandos la vería cualquier proceso local.
 fn download(url: &str) -> Option<String> {
     use std::io::Write;
@@ -258,7 +263,7 @@ fn download(url: &str) -> Option<String> {
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .ok()?;
-    let line = format!("url = \"{}\"\n", url.replace('\\', "\\\\").replace('"', "\\\""));
+    let line = format!("url = {}\n", curl_quoted(url));
     child.stdin.take()?.write_all(line.as_bytes()).ok()?;
     let out = child.wait_with_output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())

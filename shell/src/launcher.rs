@@ -9,7 +9,7 @@ use crate::launcher_model::{Act, Entry, Launcher, Verb};
 use crate::layout::{px, R};
 use crate::start_model::{App, Edit};
 use crate::text::{BOLD, REGULAR};
-use crate::theme::{rgb, Theme};
+use crate::theme::{highlight, readable, rgb, Theme};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -31,7 +31,6 @@ const RADIUS_DIP: i32 = 12;
 const ICON_DIP: i32 = 20;
 const MAX_ROWS: usize = 12;
 const MIN_TOP_DIP: i32 = 60;
-const WIDEN_MS: f32 = 140.0;
 const ANIM_MS: u32 = 16;
 const T_ANIM: usize = 1;
 const WM_APPS: u32 = WM_APP + 1;
@@ -550,7 +549,7 @@ fn animate() {
     let done = with(|m| {
         let target = if is_wide(m) { 1.0 } else { 0.0 };
         let dt = m.last.replace(std::time::Instant::now()).map_or(ANIM_MS as f32, |l| l.elapsed().as_secs_f32() * 1000.0).min(64.0);
-        m.wide = approach(m.wide, target, dt, WIDEN_MS);
+        m.wide = approach(m.wide, target, dt, crate::tune::OPEN_MS);
         if m.wide == target {
             m.last = None;
         }
@@ -630,6 +629,7 @@ unsafe fn draw(m: &Menu) -> Option<Drawn> {
     let (w, h) = g.size;
     let (bg, fg, muted, accent) = (rgb(&theme.background), rgb(&theme.foreground), rgb(&theme.muted), rgb(&theme.accent));
     let urgent = theme.urgent.as_deref().map(rgb).unwrap_or(accent);
+    let accent_text = readable(accent, &[bg], 4.5);
     let family = &theme.font_family;
     let font = theme.font_size.max(12);
     let small = (font - 1).max(11);
@@ -650,7 +650,7 @@ unsafe fn draw(m: &Menu) -> Option<Drawn> {
         // un camino largo muestra solo dónde está; el resto se ve volviendo
         let crumb = if text_width(&whole, family, scale, font + 2, BOLD) <= head.w / 2 { whole } else { format!("{} › ", crumb.rsplit(" › ").next().unwrap_or_default()) };
         let took = text_width(&crumb, family, scale, font + 2, BOLD).min(head.w * 2 / 3);
-        ink(buf, (stride, h), BOLD, R { w: took, ..head }, &crumb, family, scale, accent, font + 2, DT_LEFT);
+        ink(buf, (stride, h), BOLD, R { w: took, ..head }, &crumb, family, scale, accent_text, font + 2, DT_LEFT);
         head.x += took;
         head.w -= took;
     }
@@ -665,7 +665,7 @@ unsafe fn draw(m: &Menu) -> Option<Drawn> {
         let text = &query[starts[starts.partition_point(|&i| text_width(&query[i..], family, scale, font + 2, REGULAR) > head.w - px(4, scale))]..];
         let took = text_width(text, family, scale, font + 2, REGULAR);
         if l.search.selected {
-            fill_round_a(buf, stride, h, R { x: head.x - px(2, scale), y: head.y + head.h / 2 - px(12, scale), w: took + px(4, scale), h: px(24, scale) }, px(3, scale), accent, 0.35);
+            fill_round_a(buf, stride, h, R { x: head.x - px(2, scale), y: head.y + head.h / 2 - px(12, scale), w: took + px(4, scale), h: px(24, scale) }, px(3, scale), accent, highlight(accent, bg, fg));
         }
         ink(buf, (stride, h), REGULAR, R { w: took + px(4, scale), ..head }, text, family, scale, fg, font + 2, DT_LEFT);
         fill_round_a(buf, stride, h, R { x: head.x + took + px(1, scale), y: head.y + head.h / 2 - px(10, scale), w: px(2, scale).max(1), h: px(20, scale) }, 0, accent, 1.0);
@@ -679,7 +679,8 @@ unsafe fn draw(m: &Menu) -> Option<Drawn> {
         let chosen = i == l.sel && !e.header;
         let armed = chosen && l.armed;
         if chosen {
-            fill_round_a(buf, stride, h, *r, px(8, scale), if armed { urgent } else { accent }, 0.30);
+            let tint = if armed { urgent } else { accent };
+            fill_round_a(buf, stride, h, *r, px(8, scale), tint, highlight(tint, bg, fg));
         }
         let mid = |side: i32| r.y + (r.h - side) / 2;
         let icon = px(ICON_DIP, scale);
@@ -703,7 +704,7 @@ unsafe fn draw(m: &Menu) -> Option<Drawn> {
             ink(buf, (stride, h), REGULAR, R { x: right - px(12, scale), w: px(12, scale), ..*r }, CHEVRON, ICONS_FONT, scale, if chosen { fg } else { muted }, 10, DT_CENTER);
             right -= px(22, scale);
         } else if e.current {
-            ink(buf, (stride, h), REGULAR, R { x: right - px(14, scale), w: px(14, scale), ..*r }, CHECK, ICONS_FONT, scale, accent, 13, DT_CENTER);
+            ink(buf, (stride, h), REGULAR, R { x: right - px(14, scale), w: px(14, scale), ..*r }, CHECK, ICONS_FONT, scale, if chosen { fg } else { accent_text }, 13, DT_CENTER);
             right -= px(24, scale);
         }
         let name_w = text_width(&e.text, family, scale, font, REGULAR) + 2;
@@ -713,11 +714,11 @@ unsafe fn draw(m: &Menu) -> Option<Drawn> {
             let wanted = text_width(hint, family, scale, small, REGULAR) + 2;
             // el nombre manda: la pista se queda con lo que sobra, y con un tercio si el nombre es larguísimo
             let hint_w = wanted.min((right - x - name_w - px(12, scale)).max((right - x) / 3));
-            ink(buf, (stride, h), REGULAR, R { x: right - hint_w, w: hint_w, ..*r }, hint, family, scale, if armed { urgent } else if chosen { fg } else { muted }, small, DT_RIGHT);
+            ink(buf, (stride, h), REGULAR, R { x: right - hint_w, w: hint_w, ..*r }, hint, family, scale, if chosen { fg } else { muted }, small, DT_RIGHT);
             right -= hint_w + px(12, scale);
         }
         let color = if e.header { muted } else { fg };
-        draw_marked(buf, (stride, h), R { x, w: right - x, ..*r }, &e.text, &row.marks, family, scale, (color, accent), font, chosen);
+        draw_marked(buf, (stride, h), R { x, w: right - x, ..*r }, &e.text, &row.marks, family, scale, (color, accent_text), font, chosen);
 
         let key = row.path.iter().map(usize::to_string).collect::<Vec<_>>().join(".");
         let mut node = accesskit::Node::new(if e.header { accesskit::Role::Label } else { accesskit::Role::MenuItem });

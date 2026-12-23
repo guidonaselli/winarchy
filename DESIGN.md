@@ -10,17 +10,18 @@ Winarchy tiene que sentirse **otra cosa** que Windows de fábrica: una sola supe
 5. **Cero sorpresa del sistema.** Lo que Windows hacía y Winarchy reemplaza (menús, OSD, notificaciones, Inicio, bandeja) no puede degradarse a una versión sin theme ni quedar a medias.
 
 ## Tokens
-- **Color** (`shell/src/theme.rs`): `background`, `foreground`, `accent`, `urgent`, `muted`, más `opacity`. Derivados en el motor de themes: `accent_ui`, `urgent_ui`, `on_accent`. 24 themes en `themes/`. Al cargar el theme, la shell acerca `muted` a blanco o negro hasta 4.5:1 sobre `background`; un `muted` puesto en `user.json` queda tal cual.
-- **Fuente:** `font_family` del theme (por defecto `JetBrainsMono NF`) para todo el texto, peso 600 en etiquetas del dock y menús, 500 en texto corrido. Íconos: `Segoe MDL2 Assets`.
+- **Color** (`shell/src/theme.rs`): `background`, `foreground`, `accent`, `urgent`, `muted`, más `opacity`. `warning` es opcional (sale de `color3`); un `theme.json` sin esa clave usa ámbar. Derivados en el motor de themes: `accent_ui`, `urgent_ui`, `on_accent`, y para texto `ui.muted` y `ui.accent` (4.5:1 sobre `background` y `color0`), que usan AHK, Flow y las demás plantillas. El resaltado de una fila sale de `theme::highlight`: acento hasta el 30 %, menos si el texto dejaría de llegar a 4.5:1. 24 themes en `themes/`. Al cargar el theme, la shell acerca `muted` a blanco o negro hasta 4.5:1 sobre `background`; un `muted` puesto en `user.json` queda tal cual.
+- **Fuente:** `font_family` del theme (por defecto `JetBrainsMono NF`) para todo el texto, peso `text::BOLD` en etiquetas del dock y menús, `text::REGULAR` en texto corrido. Íconos: `Segoe MDL2 Assets`.
 - **Radios (DIP):** isla 14, menús y paneles 12, celdas y filas 8–10, riel de deslizador 3. El dock usa `dock_radius` (16, rango 0–24).
-- **Espaciado (DIP):** relleno de panel 6, relleno horizontal de fila 14, fila de menú 30, celda de dock 40, separación de dock 4 (0–12), ancho de panel de la isla 300. Constantes en `layout.rs`, `dock.rs`, `start.rs`, `tray_flyout.rs`, `menu.rs`.
+- **Espaciado (DIP):** relleno de panel 6, relleno horizontal de fila 14, fila de menú 32, ancho de menú 150 a 360 (lo que no entra termina en «…»), celda de dock 40, separación de dock 4 (0–12), ancho de panel de la isla 300. Constantes en `layout.rs`, `dock.rs`, `start.rs`, `tray_flyout.rs`, `weather_flyout.rs`, `menu.rs`.
 - **Escala:** todo pasa por `layout::px(dip, scale)`; nada de píxeles sueltos.
-- **Ajustes del usuario** (`config/shell/user.json`, `shell/src/tune.rs`): `ui_density`, `ui_radius` y `ui_motion` son factores sobre las medidas de arriba. Una fila o separación nueva pasa por `tune::space`, un radio por `fill_round_a` o `tune::corner`, y una duración por `dock::approach` o `tune::ms`.
+- **Ajustes del usuario** (`config/shell/user.json`, `shell/src/tune.rs`): `ui_density`, `ui_radius` y `ui_motion` son factores sobre las medidas de arriba. Una fila o separación nueva pasa por `tune::space`, un radio por `fill_round_a`, `tune::corner` o, si la forma no es una pastilla, `tune::radius`, y una duración por `dock::approach` o `tune::ms`.
 
 ## Superficies
 | Superficie | Qué es | Archivo |
 |---|---|---|
 | Isla | Píldora superior con hora, workspaces, medios y OSD; se expande en panel (calendario, agenda, medios, clima en una fila, volumen y brillo; sin CPU/RAM/GPU, eso vive en el administrador de tareas) | `main.rs`, `layout.rs` |
+| Clima | Clic en la temperatura o en la fila de la isla: ahora, veredicto de lluvia, seis bloques de 4 horas y 7 días con barra de rango; pliega la isla y no toma el foco. Lluvia y veredicto en `accent`, lo demás en `text`/`dim`. Íconos: glifos monocromos de `Segoe UI Symbol` | `weather_flyout.rs` |
 | Dock | Barra 48 con celdas de 40, hover escala 1.14, miniatura DWM, lugares anclables | `dock.rs`, `dock_menu.rs` |
 | Cluster | Píldora derecha del dock: red/volumen/batería, reloj, escritorio, bandeja | `cluster.rs` |
 | Panel de estado | Clic izquierdo en red/volumen/batería: estado o deslizador sobre los ajustes | `cluster.rs`, `menu.rs` |
@@ -29,19 +30,22 @@ Winarchy tiene que sentirse **otra cosa** que Windows de fábrica: una sola supe
 | Bandeja | Flyout de 6 columnas con íconos reales | `tray_flyout.rs` |
 | Toast | Aviso con franja de acento, clic abre la app; con el panel de notificaciones abierto no aparece (un globo de bandeja espera) | `tray_notifications.rs` |
 | Panel de notificaciones | Lateral derecho flotante: secciones por momento, chips por app, pilas (más de 3 por app y sección), fila elegida con texto completo y acciones | `center.rs`, `center_model.rs`, `center_view.rs`, `center_paint.rs` |
-| Menú general | `SUPER+Space`: columna con búsqueda, carpetas que se abren en el lugar y doble Enter para lo peligroso; velo del 40 % sobre el monitor. Ancho 360, o 600 si una fila no entra; fila 40, cabecera 44, hasta 12 filas. Aparece de una, sin animar: solo se anima el cambio de ancho (140 ms). Un submenú con vistas previas (temas, fondos) parte el ancho: lista de 268 e imagen de 304×171 a la derecha | `launcher.rs`, `launcher_model.rs` |
+| Noticias | `SUPER+Shift+N`: lateral derecho como el de notificaciones, ancho 400. Chips de lugar y tema, filas con punto de no leída, fila elegida con resumen y acciones | `news.rs`, `news_model.rs`, `news_view.rs`, `news_fetch.rs` |
+| Menú general | `SUPER+Space`: columna con búsqueda, carpetas que se abren en el lugar y doble Enter para lo peligroso; velo del 40 % sobre el monitor. Ancho 360, o 600 si una fila no entra; fila 40, cabecera 44, hasta 12 filas. Aparece de una, sin animar: solo se anima el cambio de ancho. Un submenú con vistas previas (temas, fondos) parte el ancho: lista de 268 e imagen de 304×171 a la derecha | `launcher.rs`, `launcher_model.rs` |
 | Switcher | Alt+Tab con miniaturas | `switcher.rs` |
 
 ## Movimiento
-- Resorte críticamente amortiguado para la isla (`OMEGA` 30, dt ≤ 50 ms); easing cúbico para dock (160 ms), Inicio (160), flyout (180), menú (140); entrada con desplazamiento corto (8–16 px) más fundido.
+- Resorte críticamente amortiguado para la isla (`OMEGA` 30, dt ≤ 50 ms); easing cúbico para lo demás, con tres duraciones en `tune.rs`: `HOVER_MS` 120 responde al puntero, `OPEN_MS` 160 abre, cierra o reacomoda y `ENTRY_MS` 220 mete un ícono nuevo en el dock; entrada con desplazamiento corto (8–16 px) más fundido.
 - Panel de la isla: el contenido aparece en cascada de la barra hacia el borde (fundido 260 ms con un desfase de 0,7 entre la primera y la última fila).
-- Hover 120 ms, resaltado de fila por fundido.
+- El resaltado de fila cambia por fundido.
 - Los temporizadores se apagan al asentarse: nada de repintar en reposo.
-- Switcher instantáneo para que Alt+Tab siga al teclado; el OSD suaviza progreso. La isla, el OSD, Inicio, la bandeja y el panel de notificaciones respetan «efectos de animación» de Windows (`dock::motion_enabled`).
+- Switcher instantáneo para que Alt+Tab siga al teclado; el OSD suaviza progreso. La isla, el OSD, Inicio, la bandeja, el clima, el panel de notificaciones y el de noticias respetan «efectos de animación» de Windows (`dock::motion_enabled`).
 
 ## Menús y paneles
-- Un solo componente (`menu::pick` / `pick_with`): fila de 30, resaltado con acento al 30 %, ↑/↓/Enter/Esc, cierra al perder foco o clic afuera.
-- Cabecera opcional: línea de estado o deslizador (clic, arrastre, rueda de ±2 %).
+- Un solo componente (`menu::pick` / `pick_with`): fila de 32, ↑/↓/Inicio/Fin, Enter o Espacio, Esc, cierra al perder foco o clic afuera. El del dock (`dock_menu.rs`) tiene filas con botón de cierre propio y comparte medidas y resaltado.
+- Una fila deshabilitada va en `muted`, no se elige con mouse ni teclado y se publica así en accesibilidad. Una línea separa grupos. Apretada, la fila baja su resaltado al 60 %.
+- Un clic cuenta si se aprieta y se suelta sobre lo mismo. `press::genuine` descarta en el bucle de mensajes un botón soltado que no se apretó en esa ventana, y el segundo clic del doble clic que abrió un menú no elige nada.
+- Cabecera opcional: línea de estado o deslizador (clic, arrastre, rueda de ±2 %); en silencio el nivel queda visible en `muted`.
 - Los menús del shell de Windows (menú de ícono de escritorio, ícono de bandeja de terceros) son del sistema por diseño y no se tematizan.
 
 ### Panel de notificaciones
@@ -51,19 +55,25 @@ Winarchy tiene que sentirse **otra cosa** que Windows de fábrica: una sola supe
 - Fila elegida: fondo `selected` y aro de 1, texto pleno y completo, imagen de 96, Abrir (acento) y Descartar. Hover (120 ms): `raised` (`lifted` si está apilada) y ✕ en lugar de la hora. Foco: aro `text` de 1.5, separado 2, en botones, chips y pilas.
 - Pilas: encabezado con app y «+N más» / «ver menos»; cerrada muestra 3 filas y dos bordes que asoman 10. Con filtro no se apila; ←/→ cierra y abre.
 - Pie (solo con avisos): divisor de 1 y dos líneas `dim` de atajos.
-- Movimiento (cúbico): abrir/cerrar 180 ms con desliz de 16 y fundido; lista 160 ms, cada elemento interpola arriba y alto recortado a su franja y lo nuevo se despliega donde termina lo anterior. Si los elementos se cruzarían, la rueda o un cambio de filtro: salta.
+- Movimiento (cúbico): abrir/cerrar con desliz de 16 y fundido; en la lista, cada elemento interpola arriba y alto recortado a su franja y lo nuevo se despliega donde termina lo anterior. Si los elementos se cruzarían, la rueda o un cambio de filtro: salta.
 - Vacío: ícono (campana, o luna con No molestar), «Sin notificaciones» y nota («Las nuevas aparecen acá» / «No molestar está activado»); sin chips ni pie, «Borrar todo» deshabilitado.
+
+### Panel de noticias
+- Comparte paleta, pisos de contraste, radios, foco, lista y movimiento con el de notificaciones (`center_view.rs`); solo cambia lo que sigue.
+- Fila: punto `accent` si no se leyó, fuente y edad en `dim`, título de hasta 2 líneas. Leída: sin punto y título en `dim`. Elegida: título y resumen completos, Abrir (acento) y Marcar leída. Sin imágenes: bajarlas le avisaría a cada sitio qué se está mirando.
+- Las noticias que llegan no mueven lo que se está leyendo: se conserva la fila elegida o, sin elegida, la primera visible; arriba de todo se ve lo nuevo.
+- Estados: primera carga con filas fantasma quietas, «Sin conexión» con R para reintentar, «Todo leído» con U para ver todas; un fallo parcial se cuenta en el encabezado.
 
 ## Accesibilidad
 - Las ventanas con acciones publican su árbol por `accessibility`.
-- Contraste ≥ 4.5:1 en los themes incluidos, con test: `muted` sobre `background` (`theme.rs`) y la paleta del panel de notificaciones (`center_paint.rs`). `foreground` en las demás superficies: sin verificar.
+- Contraste ≥ 4.5:1 en los themes incluidos, con test: `foreground`, `muted` y el texto sobre una fila resaltada (`theme.rs`), `ui.*` y `on_accent` (Pester) y la paleta del panel de notificaciones (`center_paint.rs`).
 
 ## Rendimiento (reglas)
 - Nada de `powershell.exe` en bucles; sondeos del cluster y de la isla a ≤ 1 s, el volumen a 4 Hz.
-- No crear fuente ni DIB por cuadro: las ventanas layered toman su cuadro de `surface` y las fuentes salen de `surface::font`. La isla y el dock, que cambian de tamaño al animarse, usan `growing_frame` y dibujan con el ancho de fila de la superficie. Toda ventana suelta la suya antes de destruirse; Inicio y la bandeja, que son grandes y se abren poco, también al ocultarse.
+- No crear fuente ni DIB por cuadro: las ventanas layered toman su cuadro de `surface` y el texto sale de `text.rs`, que conserva sus fuentes. La isla y el dock, que cambian de tamaño al animarse, usan `growing_frame` y dibujan con el ancho de fila de la superficie. Toda ventana suelta la suya antes de destruirse; Inicio, la bandeja, el clima y las noticias, que son grandes y se abren poco, también al ocultarse.
 - Al asentarse una animación, matar su temporizador.
 
 ## Deuda de diseño conocida
-- Menú propio sin filas deshabilitadas ni separadores (el aviso de Wi-Fi sin permiso se ve elegible y no hace nada), sin estado de pulsado y sin estado silenciado en el deslizador.
+- Un ícono de app blanco no se distingue en un theme claro.
 - La clave de una red Wi-Fi (nueva, o guardada que ya no conecta) se pide con el diálogo de credenciales de Windows.
 - Brillo sin control en el panel de estado: el clic en el cluster ya no expande la isla, así que solo se alcanza con el mouse sobre la isla.

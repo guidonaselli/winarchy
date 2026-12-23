@@ -1,12 +1,6 @@
 use super::*;
 use windows::Win32::System::StationsAndDesktops::*;
 
-fn theme(name: &str) -> Theme {
-    let file = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../themes").join(name).join("theme.toml")).unwrap();
-    let color = |key: &str| file.lines().find_map(|l| l.strip_prefix(key)?.trim_start().strip_prefix('=')?.split('"').nth(1)).unwrap().to_string();
-    serde_json::from_value::<Theme>(serde_json::json!({"background": color("background"), "foreground": color("foreground"), "accent": color("accent"), "urgent": color("color1"), "muted": color("color8"), "opacity": 1, "font_family": "JetBrainsMono NF", "font_size": 13, "position": "top", "dock": true})).unwrap().with_readable_muted()
-}
-
 fn tree() -> Entry {
     let kids = serde_json::from_str(r#"[
         {"text":"This window","hint":"wezterm-gui · ~/code","ic":59391,"kids":[{"text":"Open windows","late":"windows"},{"text":"Float now","hint":"tiled · SUPER+T","run":0}]},
@@ -28,7 +22,7 @@ fn on_own_desktop(name: &str, f: impl FnOnce(HWND)) {
         let wide: Vec<u16> = format!("WinarchyMenu_{}_{name}", std::process::id()).encode_utf16().chain([0]).collect();
         let desktop = CreateDesktopW(PCWSTR(wide.as_ptr()), PCWSTR::null(), None, DESKTOP_CONTROL_FLAGS(0), 0x01ff, None).unwrap();
         SetThreadDesktop(desktop).unwrap();
-        init(&theme("gruvbox"));
+        init(&crate::theme::shipped("gruvbox"));
         let h = with(|m| m.hwnd).unwrap();
         f(h);
         let veil = with(|m| m.veil).unwrap();
@@ -174,7 +168,7 @@ fn every_state_is_painted_inside_the_monitor() {
     let out = std::env::var("WINARCHY_MENU_SHOTS").ok();
     on_own_desktop("paint", |h| unsafe {
         for name in ["gruvbox", "catppuccin-latte"] {
-            set_theme(&theme(name));
+            set_theme(&crate::theme::shipped(name));
             for scale in [1.0f32, 1.5] {
                 for (state, path, text, enter) in [("root", vec![], "", 0), ("inside", vec![3], "", 0), ("theme", vec![2, 0], "", 0), ("danger", vec![4], "restart", 1), ("search", vec![], "s", 0), ("none", vec![], "zzzz", 0), ("long", vec![], &"spread ".repeat(40), 0)] {
                     place(opening(path), SCREEN, scale).unwrap();
@@ -264,7 +258,7 @@ fn found_files_open_their_actions_and_a_press_never_lands_on_a_row_that_took_its
 
         if let Ok(dir) = std::env::var("WINARCHY_MENU_SHOTS") {
             for name in ["gruvbox", "catppuccin-latte"] {
-                set_theme(&theme(name));
+                set_theme(&crate::theme::shipped(name));
                 for (state, reply) in [("files", found(&["zqx informe.pdf", "zqx", "zqx planilla final con un nombre largo.xlsx"])), ("files-down", None)] {
                     answer("zqx", reply);
                     with(|m| m.wide = 1.0);

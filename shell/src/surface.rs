@@ -106,6 +106,11 @@ pub unsafe fn growing_frame(hwnd: HWND, size: (i32, i32)) -> Option<Frame> {
     lease(hwnd, size, |held| held.0 >= size.0 && held.1 >= size.1, |held| (size.0.max(held.0), size.1.max(held.1)))
 }
 
+/// Lo último dibujado en una ventana, para volver a presentarlo sin recomponer.
+pub fn dc(hwnd: HWND) -> Option<HDC> {
+    KEPT.with(|kept| kept.borrow().get(&(hwnd.0 as isize))?.as_ref().map(|s| s.dc))
+}
+
 /// Suelta la superficie de una ventana que se oculta o se destruye.
 pub fn release(hwnd: HWND) {
     KEPT.with(|kept| kept.borrow_mut().remove(&(hwnd.0 as isize)));
@@ -115,6 +120,11 @@ pub fn release(hwnd: HWND) {
 #[cfg(test)]
 pub fn painted(hwnd: HWND) -> Option<(Vec<u32>, (i32, i32))> {
     KEPT.with(|kept| kept.borrow_mut().get_mut(&(hwnd.0 as isize)).and_then(Option::as_mut).map(|s| (s.pixels().to_vec(), s.size)))
+}
+
+#[cfg(test)]
+pub fn poke(hwnd: HWND, pixel: u32) {
+    KEPT.with(|kept| kept.borrow_mut().get_mut(&(hwnd.0 as isize)).and_then(Option::as_mut).unwrap().pixels()[0] = pixel);
 }
 
 /// Compara el cuadro de una ventana con superficie justa y con una más grande que lo pintado.

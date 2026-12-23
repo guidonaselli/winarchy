@@ -174,15 +174,19 @@ function Build-WinarchyThemeContext {
     foreach ($pair in @(@('system', 'color6'), @('media', 'color5'), @('net', 'color4'))) {
         if (-not $ctx.ContainsKey("ui.$($pair[0])")) { $ctx["ui.$($pair[0])"] = $ctx["colors.$($pair[1])"] }
     }
-    # Sobre fondo claro esos slots (y el gris de las notificaciones) se pierden contra la barra.
-    $ctx['ui.muted'] = $ctx['colors.color8']
-    $ctx['ui.accent'] = $ctx['colors.accent_ui']
+    # Sobre fondo claro esos slots se pierden contra la barra.
     if ($Theme['mode'] -eq 'light') {
-        foreach ($k in 'system', 'media', 'net', 'muted', 'accent') {
+        foreach ($k in 'system', 'media', 'net') {
             if ($ctx["ui.$k"]) {
                 $ctx["ui.$k"] = Get-WinarchyReadableAccentHex -Accent $ctx["ui.$k"] -Background $Theme['colors']['background'] -MinDiff 130
             }
         }
+    }
+    # Texto secundario y de acento: 4,5:1 sobre el fondo y sobre la superficie elevada (color0).
+    $grounds = @($Theme['colors']['background'], $Theme['colors']['color0']) | Where-Object { $_ }
+    foreach ($pair in @(@('muted', 'color8'), @('accent', 'accent_ui'))) {
+        $value = $ctx["colors.$($pair[1])"]
+        $ctx["ui.$($pair[0])"] = if ($value) { Get-WinarchyReadableTextHex -Color $value -Grounds $grounds } else { $value }
     }
     # Accent como "R;G;B" decimal, para escapes ANSI truecolor (fastfetch usa "38;2;R;G;B")
     $accentHex = $ctx['colors.accent_ui'].TrimStart('#')
@@ -655,10 +659,34 @@ function Get-WinarchyYiqLuminance {
 }
 
 function Get-WinarchyOnAccentHex {
-    <# Blanco o casi-negro según la luminancia YIQ del color dado, para que el
-       texto sobre fondo accent sea legible con cualquier accent. #>
+    <# Blanco o negro, el que más contrasta (WCAG) con el color dado. #>
     param([Parameter(Mandatory)][string]$Hex)
-    if ((Get-WinarchyYiqLuminance -Hex $Hex) -ge 128) { '#1a1a1a' } else { '#ffffff' }
+    if ((Get-WinarchyContrast '#000000' $Hex) -ge (Get-WinarchyContrast '#ffffff' $Hex)) { '#000000' } else { '#ffffff' }
+}
+
+function Get-WinarchyContrast {
+    <# Relación de contraste WCAG entre dos '#rrggbb', de 1 a 21. #>
+    param([Parameter(Mandatory)][string]$A, [Parameter(Mandatory)][string]$B)
+    $lum = foreach ($hex in $A, $B) {
+        $rgb = foreach ($i in 1, 3, 5) {
+            $c = [Convert]::ToInt32($hex.Substring($i, 2), 16) / 255
+            if ($c -le 0.04045) { $c / 12.92 } else { [Math]::Pow(($c + 0.055) / 1.055, 2.4) }
+        }
+        0.2126 * $rgb[0] + 0.7152 * $rgb[1] + 0.0722 * $rgb[2]
+    }
+    ([Math]::Max($lum[0], $lum[1]) + 0.05) / ([Math]::Min($lum[0], $lum[1]) + 0.05)
+}
+
+function Get-WinarchyReadableTextHex {
+    <# Acerca Color a blanco o negro lo justo para llegar a Min contra todos los fondos; mismo criterio que `readable` de la shell. #>
+    param([Parameter(Mandatory)][string]$Color, [Parameter(Mandatory)][string[]]$Grounds, [double]$Min = 4.5)
+    $worst = { param($hex) ($Grounds | ForEach-Object { Get-WinarchyContrast $hex $_ } | Measure-Object -Minimum).Minimum }
+    $end = if ((& $worst '#ffffff') -ge (& $worst '#000000')) { '#ffffff' } else { '#000000' }
+    foreach ($step in 0..20) {
+        $hex = Get-WinarchyMixedHex -A $Color -B $end -Weight ($step / 20)
+        if ((& $worst $hex) -ge $Min) { return $hex }
+    }
+    $end
 }
 
 function Get-WinarchyReadableAccentHex {

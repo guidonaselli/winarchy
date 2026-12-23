@@ -3,7 +3,7 @@
 use crate::dock::{fill_round_a, pick_target};
 use crate::i18n::{t, K};
 use crate::layout::{px, R};
-use crate::theme::{contrasting_color as close_glyph_color, rgb, Theme};
+use crate::theme::{contrasting_color as close_glyph_color, highlight, rgb, Theme};
 use std::cell::RefCell;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
@@ -192,6 +192,7 @@ struct Menu {
     hover: Option<usize>,
     keyboard_selected: Option<usize>,
     keyboard_close: bool,
+    pressed: Option<(usize, bool)>,
     close_hover: Option<usize>,
     close_x: i32,
     closeable_wins: Vec<isize>,
@@ -214,7 +215,6 @@ struct Menu {
     cursor: (i32, i32),
 }
 
-const OPEN_MS: f32 = 150.0;
 const T_OPEN: usize = 1;
 const WM_ACCESS_UPDATE: u32 = WM_APP + 41;
 
@@ -485,15 +485,15 @@ pub(crate) unsafe fn show(c: Ctx) {
             other => label(*other, c.wins.len()).to_string(),
         })
         .collect();
-    let (row, pad, padx) = (px(crate::tune::space(32), c.scale), px(6, c.scale), px(14, c.scale));
+    let (row, pad, padx) = (px(crate::tune::space(crate::menu::ROW), c.scale), px(6, c.scale), px(14, c.scale));
     let close_button = if c.picker && !c.closeable_wins.is_empty() { px(26, c.scale) } else { 0 };
-    let widths = labels.iter().map(|l| label_size(&c.theme, c.scale, l).0 + 2 * padx + close_button);
-    let widest = widths.fold(px(150, c.scale), i32::max);
+    let widths = labels.iter().map(|l| crate::text::measure(l, &c.theme.font_family, font_px(&c.theme, c.scale), crate::text::BOLD, 0, DT_SINGLELINE).0 + 2 * padx + close_button);
+    let widest = widths.fold(px(crate::menu::MIN_W, c.scale), i32::max);
 
     let gap = px(8, c.scale);
     let available = (if c.bottom { c.bar.y - c.mon.1 - gap } else { c.mon.3 - c.bar.y - c.bar.h - gap }) - crate::layout::bar_h(c.scale) - gap;
     let visible = visible_rows(list.len(), row, pad, available);
-    let (w, h) = (widest.min(c.mon.2 - c.mon.0), row * visible as i32 + 2 * pad);
+    let (w, h) = (widest.min(px(crate::menu::MAX_W, c.scale)).min(c.mon.2 - c.mon.0), row * visible as i32 + 2 * pad);
     let close_x = w - padx - close_button;
     let (x, y) = popup_pos(c.cx, c.bar, w, h, c.bottom, gap, c.mon);
     let Ok(inst) = GetModuleHandleW(PCWSTR::null()) else { return };
@@ -504,7 +504,7 @@ pub(crate) unsafe fn show(c: Ctx) {
     let owners = c.wins.iter().map(|id| { let mut pid = 0; GetWindowThreadProcessId(HWND(*id as *mut _), Some(&mut pid)); (*id, pid) }).collect();
     let closeable_wins = if c.picker { c.closeable_wins } else { Vec::new() };
     let anchor = crate::dock::PopupAnchor { owner: c.owner, cx: c.cx, bar: c.bar, bottom: c.bottom, mon: c.mon, scale: c.scale };
-    let menu = Menu { hwnd, acts: list, labels, front, target, close_all, owners, groups: c.groups, anchor, wins: c.wins, closeable_wins, launch: c.launch, recents: c.recents, key: c.key, hover: None, keyboard_selected: None, keyboard_close: false, close_hover: None, close_x, pos: POINT { x, y }, size: (w, h), row, pad, first: 0, visible, wheel_remainder: 0, animate: crate::dock::motion_enabled(&c.theme), theme: c.theme, scale: c.scale, born: std::time::Instant::now(), bottom: c.bottom, hl_y: 0.0, hl_a: 0.0, tick_at: std::time::Instant::now(), tracking: false, cursor: crate::menu::cursor_pos() };
+    let menu = Menu { hwnd, acts: list, labels, front, target, close_all, owners, groups: c.groups, anchor, wins: c.wins, closeable_wins, launch: c.launch, recents: c.recents, key: c.key, hover: None, keyboard_selected: None, keyboard_close: false, pressed: None, close_hover: None, close_x, pos: POINT { x, y }, size: (w, h), row, pad, first: 0, visible, wheel_remainder: 0, animate: crate::dock::motion_enabled(&c.theme), theme: c.theme, scale: c.scale, born: std::time::Instant::now(), bottom: c.bottom, hl_y: 0.0, hl_a: 0.0, tick_at: std::time::Instant::now(), tracking: false, cursor: crate::menu::cursor_pos() };
     paint(&menu);
     let animate = menu.animate;
     MENU.with(|m| *m.borrow_mut() = Some(menu));
@@ -622,15 +622,29 @@ fn keyboard_row(current: Option<usize>, n: usize, first: usize, visible: usize, 
     }
 }
 
+// Grupos de filas: una línea fina separa ventanas, recientes, acciones de la app y cierres.
+fn section(act: Act) -> u8 {
+    match act {
+        Act::Focus(_) | Act::Group(_) => 0,
+        Act::Recent(_) => 1,
+        Act::Close | Act::CloseAll | Act::EndTask => 3,
+        _ => 2,
+    }
+}
+
 fn open_progress(m: &Menu) -> f32 {
-    if m.animate { (m.born.elapsed().as_secs_f32() * 1000.0 / crate::tune::ms(OPEN_MS)).min(1.0) } else { 1.0 }
+    if m.animate { (m.born.elapsed().as_secs_f32() * 1000.0 / crate::tune::ms(crate::tune::OPEN_MS)).min(1.0) } else { 1.0 }
 }
 
 unsafe fn paint(m: &Menu) {
+    draw(m);
+    let _ = PostMessageW(m.hwnd, WM_ACCESS_UPDATE, WPARAM(0), LPARAM(0));
+}
+
+unsafe fn draw(m: &Menu) {
     let (w, h) = m.size;
     let s = m.scale;
     let Some(mut kept) = crate::surface::frame(m.hwnd, (w, h)) else { return };
-    let mem = kept.dc;
     let buf = kept.pixels();
     let padx = px(14, s);
     let (bg, fg, accent) = (rgb(&m.theme.background), rgb(&m.theme.foreground), rgb(&m.theme.accent));
@@ -644,7 +658,7 @@ unsafe fn paint(m: &Menu) {
     }
     if m.hl_a > 0.0 && m.hl_y >= m.first as f32 && m.hl_y < (m.first + m.visible) as f32 {
         let inset = px(5, s);
-        fill_round_a(buf, w, h, R { x: inset, y: m.pad + ((m.hl_y - m.first as f32) * m.row as f32).round() as i32, w: w - 2 * inset, h: m.row }, px(8, s), accent, 0.30 * m.hl_a);
+        fill_round_a(buf, w, h, R { x: inset, y: m.pad + ((m.hl_y - m.first as f32) * m.row as f32).round() as i32, w: w - 2 * inset, h: m.row }, px(8, s), accent, highlight(accent, bg, fg) * m.hl_a * if m.pressed.is_some() { 0.6 } else { 1.0 });
     }
     let close_active = m.close_hover.or_else(|| m.keyboard_selected.filter(|_| m.keyboard_close)).filter(|i| *i >= m.first && *i < m.first + m.visible);
     if let Some(i) = close_active {
@@ -656,21 +670,30 @@ unsafe fn paint(m: &Menu) {
         let can_close = matches!(m.acts.get(i), Some(Act::Focus(id)) if m.closeable_wins.contains(id));
         let top = m.pad + (i - m.first) as i32 * m.row;
         let right = if can_close { m.close_x - px(4, s) } else { w - padx };
-        let mut write = |cell: R, text: &str, color, align| crate::text::draw(buf, (w, h), cell, text, &m.theme.font_family, size_px, crate::text::REGULAR, color, align | DT_VCENTER | DT_SINGLELINE);
+        if i > m.first && section(m.acts[i]) != section(m.acts[i - 1]) {
+            fill_round_a(buf, w, h, R { x: padx, y: top, w: w - 2 * padx, h: px(1, s) }, 0, fg, 0.18);
+        }
+        let mut write = |cell: R, text: &str, color, align| crate::text::draw(buf, (w, h), cell, text, &m.theme.font_family, size_px, crate::text::BOLD, color, align | DT_VCENTER | DT_SINGLELINE);
         write(R { x: padx, y: top, w: right - padx, h: m.row }, l, fg, DT_LEFT | DT_END_ELLIPSIS);
         if can_close {
             let color = if close_active == Some(i) { close_fg } else { fg };
             write(R { x: m.close_x, y: top, w: w - padx - m.close_x, h: m.row }, "×", color, DT_CENTER);
         }
     }
-    let (sz, src) = (SIZE { cx: w, cy: h }, POINT::default());
+    drop(kept);
+    present(m);
+}
+
+// Lo ya dibujado con la opacidad y el desliz del momento.
+unsafe fn present(m: &Menu) {
+    let Some(mem) = crate::surface::dc(m.hwnd) else { return };
+    let (sz, src) = (SIZE { cx: m.size.0, cy: m.size.1 }, POINT::default());
     let e = crate::dock::ease(open_progress(m));
     let bf = BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: (e * 255.0).round() as u8, AlphaFormat: 1 };
     // Entra deslizándose unos px desde el lado del dock.
-    let off = ((1.0 - e) * px(10, s) as f32) as i32;
+    let off = ((1.0 - e) * px(10, m.scale) as f32) as i32;
     let pos = POINT { x: m.pos.x, y: m.pos.y + if m.bottom { off } else { -off } };
     let _ = UpdateLayeredWindow(m.hwnd, None, Some(&pos), Some(&sz), mem, Some(&src), COLORREF(0), Some(&bf), ULW_ALPHA);
-    let _ = PostMessageW(m.hwnd, WM_ACCESS_UPDATE, WPARAM(0), LPARAM(0));
 }
 
 // El resaltado se desliza entre filas y se funde al salir; sin animación salta directo.
@@ -727,7 +750,7 @@ fn step_highlight(m: &mut Menu) -> bool {
         m.hl_y = ty;
     }
     let ta = if m.hover.is_some() { 1.0 } else { 0.0 };
-    m.hl_a = crate::dock::approach(m.hl_a, ta, dt, 110.0);
+    m.hl_a = crate::dock::approach(m.hl_a, ta, dt, crate::tune::HOVER_MS);
     m.hl_y != ty || m.hl_a != ta
 }
 
@@ -907,8 +930,9 @@ unsafe extern "system" fn menu_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             let done = MENU.with(|m| {
                 let mut m = m.try_borrow_mut().ok()?;
                 let m = m.as_mut()?;
+                let shown = (m.hl_y, m.hl_a);
                 let moving = step_highlight(m);
-                unsafe { paint(m) };
+                unsafe { if shown == (m.hl_y, m.hl_a) { present(m) } else { draw(m) } };
                 Some(!moving && open_progress(m) >= 1.0)
             });
             if done != Some(false) {
@@ -927,7 +951,7 @@ unsafe extern "system" fn menu_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             LRESULT(0)
         }
         0x02A3 => {
-            MENU.with(|m| { if let Some(m) = m.borrow_mut().as_mut() { m.tracking = false; } });
+            MENU.with(|m| { if let Some(m) = m.borrow_mut().as_mut() { m.tracking = false; m.pressed = None; } });
             if MENU.with(|m| m.borrow().as_ref().is_none_or(|m| m.keyboard_selected.is_none())) { set_hover(None); }
             LRESULT(0)
         }
@@ -967,14 +991,16 @@ unsafe extern "system" fn menu_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             }
             LRESULT(0)
         }
-        WM_LBUTTONUP => {
-            if MENU.with(|m| m.borrow().as_ref().is_some_and(|m| x_of(lp) >= m.size.0 - px(14, m.scale))) { return LRESULT(0); }
-            match rows(lp) {
-                Some(i) => {
-                    let target = MENU.with(|m| m.borrow().as_ref().and_then(|m| close_target(Some(i), x_of(lp), m.close_x, &m.wins, &m.closeable_wins)));
-                    if let Some(id) = target { activate_close(id) } else { activate(i) }
-                }
-                None => dismiss(),
+        WM_LBUTTONDOWN | WM_LBUTTONUP => {
+            // apretar y soltar sobre lo mismo: un arrastre que termina acá no elige nada
+            let row = rows(lp);
+            let close = MENU.with(|m| m.borrow().as_ref().and_then(|m| close_target(row, x_of(lp), m.close_x, &m.wins, &m.closeable_wins)));
+            let at = row.map(|i| (i, close.is_some()));
+            let was = MENU.with(|m| m.borrow_mut().as_mut().and_then(|m| std::mem::replace(&mut m.pressed, if msg == WM_LBUTTONDOWN { at } else { None })));
+            match (row, close) {
+                (Some(_), Some(id)) if msg == WM_LBUTTONUP && was == at => activate_close(id),
+                (Some(i), None) if msg == WM_LBUTTONUP && was == at => activate(i),
+                _ => MENU.with(|m| { if let Some(m) = m.borrow().as_ref() { draw(m); } }),
             }
             LRESULT(0)
         }
@@ -1044,6 +1070,10 @@ mod uia_probe_tests;
 #[cfg(test)]
 #[path = "dock_menu_contrast_tests.rs"]
 mod contrast_tests;
+
+#[cfg(test)]
+#[path = "dock_menu_press_tests.rs"]
+mod press_tests;
 
 #[cfg(test)]
 #[path = "dock_menu_scroll_tests.rs"]

@@ -13,7 +13,7 @@
     </Style>
     <Style x:Key="QuerySuggestionBoxStyle" BasedOn="{StaticResource BaseQuerySuggestionBoxStyle}" TargetType="{x:Type TextBox}">
         <Setter Property="Background" Value="{{colors.background}}" />
-        <Setter Property="Foreground" Value="{{colors.color8}}" />
+        <Setter Property="Foreground" Value="{{ui.muted}}" />
     </Style>
     <Style x:Key="WindowBorderStyle" BasedOn="{StaticResource BaseWindowBorderStyle}" TargetType="{x:Type Border}">
         <Setter Property="Background" Value="{{colors.background}}" />
@@ -29,29 +29,29 @@
         <Setter Property="Foreground" Value="{{colors.foreground}}" />
     </Style>
     <Style x:Key="ItemSubTitleStyle" BasedOn="{StaticResource BaseItemSubTitleStyle}" TargetType="{x:Type TextBlock}">
-        <Setter Property="Foreground" Value="{{colors.color8}}" />
+        <Setter Property="Foreground" Value="{{ui.muted}}" />
     </Style>
     <Style x:Key="ItemTitleSelectedStyle" BasedOn="{StaticResource BaseItemTitleSelectedStyle}" TargetType="{x:Type TextBlock}">
-        <Setter Property="Foreground" Value="{{colors.accent_ui}}" />
+        <Setter Property="Foreground" Value="{{ui.accent}}" />
     </Style>
     <Style x:Key="ItemSubTitleSelectedStyle" BasedOn="{StaticResource BaseItemSubTitleSelectedStyle}" TargetType="{x:Type TextBlock}">
         <Setter Property="Foreground" Value="{{colors.foreground}}" />
     </Style>
     <Style x:Key="ItemHotkeyStyle" BasedOn="{StaticResource BaseItemHotkeyStyle}" TargetType="{x:Type TextBlock}">
-        <Setter Property="Foreground" Value="{{colors.color8}}" />
+        <Setter Property="Foreground" Value="{{ui.muted}}" />
     </Style>
     <Style x:Key="ItemHotkeySelectedStyle" BasedOn="{StaticResource BaseItemHotkeySelectedStyle}" TargetType="{x:Type TextBlock}">
-        <Setter Property="Foreground" Value="{{colors.accent_ui}}" />
+        <Setter Property="Foreground" Value="{{ui.accent}}" />
     </Style>
     <Style x:Key="HighlightStyle">
-        <Setter Property="TextElement.Foreground" Value="{{colors.accent_ui}}" />
+        <Setter Property="TextElement.Foreground" Value="{{ui.accent}}" />
     </Style>
     <SolidColorBrush x:Key="ItemSelectedBackgroundColor">{{colors.color0}}</SolidColorBrush>
     <Style x:Key="ItemGlyph" BasedOn="{StaticResource BaseGlyphStyle}" TargetType="{x:Type TextBlock}">
         <Setter Property="Foreground" Value="{{colors.foreground}}" />
     </Style>
     <Style x:Key="ItemNumberStyle" BasedOn="{StaticResource BaseItemNumberStyle}" TargetType="{x:Type TextBlock}">
-        <Setter Property="Foreground" Value="{{colors.color8}}" />
+        <Setter Property="Foreground" Value="{{ui.muted}}" />
     </Style>
     <Style x:Key="ItemImageSelectedStyle" BasedOn="{StaticResource BaseItemImageSelectedStyle}" TargetType="{x:Type Image}">
         <Setter Property="Cursor" Value="Arrow" />
@@ -76,10 +76,10 @@
         <Setter Property="Fill" Value="{{colors.color8}}" />
     </Style>
     <Style x:Key="ClockBox" BasedOn="{StaticResource BaseClockBox}" TargetType="{x:Type TextBlock}">
-        <Setter Property="Foreground" Value="{{colors.color8}}" />
+        <Setter Property="Foreground" Value="{{ui.muted}}" />
     </Style>
     <Style x:Key="DateBox" BasedOn="{StaticResource BaseDateBox}" TargetType="{x:Type TextBlock}">
-        <Setter Property="Foreground" Value="{{colors.color8}}" />
+        <Setter Property="Foreground" Value="{{ui.muted}}" />
     </Style>
     <Style x:Key="PreviewBorderStyle" BasedOn="{StaticResource BasePreviewBorderStyle}" TargetType="{x:Type Border}">
         <Setter Property="BorderBrush" Value="{{colors.color0}}" />
@@ -88,7 +88,7 @@
         <Setter Property="Foreground" Value="{{colors.foreground}}" />
     </Style>
     <Style x:Key="PreviewItemSubTitleStyle" BasedOn="{StaticResource BasePreviewItemSubTitleStyle}" TargetType="{x:Type TextBlock}">
-        <Setter Property="Foreground" Value="{{colors.color8}}" />
+        <Setter Property="Foreground" Value="{{ui.muted}}" />
     </Style>
     <Style x:Key="PreviewGlyph" BasedOn="{StaticResource BasePreviewGlyph}" TargetType="{x:Type TextBlock}">
         <Setter Property="Foreground" Value="{{colors.foreground}}" />

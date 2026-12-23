@@ -3,11 +3,11 @@
 // Pineados: apps en la grilla y carpetas, archivos o .url en la franja de lugares; se anclan soltándolos sobre el logo del dock y se quitan con el menú contextual.
 // Grupos: soltar una app sobre otra los crea; soltar entre celdas reordena.
 // shortcut: sin recomendados ni recientes (Recent está vacío sin Explorer), los lugares no se reordenan y se agregan solo por arrastre; sumar si hace falta.
-use crate::dock::{approach, blend, draw_label, draw_text, ease, fill_round_a, style, HOVER_MS};
+use crate::dock::{approach, blend, draw_label, draw_text, ease, fill_round_a, style};
 use crate::i18n::{t, K};
 use crate::layout::{px, R};
 use crate::start_model::{self as model, App, LIST_ROWS};
-use crate::theme::{rgb, Theme};
+use crate::theme::{highlight, rgb, Theme};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
@@ -21,7 +21,6 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 const ICON_DIP: i32 = 32;
 const SLIDE_DIP: i32 = 10;
-const OPEN_MS: f32 = 160.0;
 const ANIM_MS: u32 = 16;
 const WATCH_MS: u32 = 100;
 const GRACE_MS: u128 = 400;
@@ -43,6 +42,8 @@ static PINS_PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock:
 static LOADING: AtomicBool = AtomicBool::new(false);
 static HWND_ATOMIC: AtomicIsize = AtomicIsize::new(0);
 static LOADED_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+type Pressed = (Option<Hit>, Option<String>);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Hit {
@@ -79,6 +80,8 @@ struct Menu {
     group: Option<String>,
     rename: Option<model::Search>,
     drag: Option<Drag>,
+    // lo apretado y qué abría entonces: la lista puede cambiar antes de soltar
+    pressed: Option<Pressed>,
 }
 
 struct Drag {
@@ -303,7 +306,7 @@ pub fn init(root: &std::path::Path, theme: &Theme) {
         HWND_ATOMIC.store(hwnd.0 as isize, Ordering::Relaxed);
         let m = Menu {
             hwnd, theme: theme.clone(), scale: 1.0, pos: (0, 0), mon: (0, 0, 0, 0), anchor: Default::default(), bottom: true, open: false, opened_at: std::time::Instant::now(), vis: 0.0, all: false, search: Default::default(),
-            sel: None, scroll: 0, hover: None, hover_t: 0.0, mouse: (-1, -1), last: None, anim_on: false, in_menu: false, pins_path: root.join("state").join("start-pins.json"), group: None, rename: None, drag: None,
+            sel: None, scroll: 0, hover: None, hover_t: 0.0, mouse: (-1, -1), last: None, anim_on: false, in_menu: false, pins_path: root.join("state").join("start-pins.json"), group: None, rename: None, drag: None, pressed: None,
         };
         MENU.with(|c| *c.borrow_mut() = Some(m));
     }
@@ -485,14 +488,23 @@ pub fn is_open() -> bool {
 }
 
 pub fn set_theme(theme: &Theme) {
+    let dock = with(|m| m.mon).and_then(crate::dock::dock_on);
     if with(|m| {
         m.theme = theme.clone();
+        if let Some((anchor, mon, bottom, scale, _)) = dock {
+            (m.anchor, m.mon, m.bottom, m.scale) = (anchor, mon, bottom, scale);
+        }
         // la densidad cambia el alto: se vuelve a apoyar sobre el dock
         m.pos = position(m.anchor, m.mon, m.bottom, m.scale);
         m.open
     }) == Some(true) {
         paint();
     }
+}
+
+#[cfg(test)]
+pub(crate) fn span() -> (i32, i32) {
+    with(|m| (m.pos.1, model::layout(m.scale).size.1)).unwrap()
 }
 
 fn position(anchor: R, mon: (i32, i32, i32, i32), bottom: bool, scale: f32) -> (i32, i32) {
@@ -579,8 +591,8 @@ unsafe fn anim_tick(h: HWND) {
         let dt = m.last.map_or(ANIM_MS as f32, |l| l.elapsed().as_secs_f32() * 1000.0).min(64.0);
         m.last = Some(std::time::Instant::now());
         let target = if m.open { 1.0 } else { 0.0 };
-        m.vis = approach(m.vis, target, dt, OPEN_MS);
-        m.hover_t = approach(m.hover_t, if m.hover.is_some() { 1.0 } else { 0.0 }, dt, HOVER_MS);
+        m.vis = approach(m.vis, target, dt, crate::tune::OPEN_MS);
+        m.hover_t = approach(m.hover_t, if m.hover.is_some() { 1.0 } else { 0.0 }, dt, crate::tune::HOVER_MS);
         m.vis != target || (m.hover.is_some() && m.hover_t < 1.0) || (m.hover.is_none() && m.hover_t > 0.0)
     })
     .unwrap_or(false);
@@ -724,7 +736,7 @@ fn paint() {
                     match drop_at(mouse.0, mouse.1, open) {
                         Some(Drop::Merge(n)) => {
                             if v.items.get(n).is_some_and(|i| !apps[*i].open.eq_ignore_ascii_case(open)) {
-                                fill_round_a(buf, w, h, l.cells[n], px(8, scale), accent, 0.30);
+                                fill_round_a(buf, w, h, l.cells[n], px(8, scale), accent, highlight(accent, bg, fg));
                             }
                         }
                         Some(Drop::Before(n)) => {
@@ -867,6 +879,11 @@ fn hit_at(x: i32, y: i32) -> Option<Hit> {
 }
 
 // Posición en `View::items` de lo que hay bajo un golpe del mouse; las fichas van después de la grilla.
+fn target_at(x: i32, y: i32) -> Pressed {
+    let hit = hit_at(x, y);
+    (hit, hit.and_then(position_of).and_then(open_at))
+}
+
 fn position_of(hit: Hit) -> Option<usize> {
     match hit {
         Hit::Cell(n) | Hit::Row(n) => Some(n),
@@ -1110,12 +1127,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             if let Some(hit @ Hit::Cell(_)) = hit_at(x, y) {
                 if let Some(open) = position_of(hit).and_then(open_at) {
                     with(|s| s.drag = Some(Drag { open, from: (x, y), moved: false }));
-                    SetCapture(h);
                 }
             }
+            with(|s| s.pressed = Some(target_at(x, y)));
+            SetCapture(h);
             return LRESULT(0);
         }
         WM_CAPTURECHANGED => {
+            with(|s| s.pressed = None);
             if with(|s| s.drag.take().is_some_and(|d| d.moved)) == Some(true) {
                 paint();
             }
@@ -1163,12 +1182,18 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         WM_LBUTTONUP => {
             let (x, y) = client(lp);
             let drag = with(|s| s.drag.take()).flatten();
+            let pressed = with(|s| s.pressed.take()).flatten();
             let _ = ReleaseCapture();
             if let Some(d) = drag.filter(|d| d.moved) {
                 match drop_at(x, y, &d.open) {
                     Some(target) => drop_drag(d.open, target),
                     None => paint(),
                 }
+                return LRESULT(0);
+            }
+            let mut area = RECT::default();
+            let _ = GetClientRect(h, &mut area);
+            if pressed != Some(target_at(x, y)) || !PtInRect(&area, POINT { x, y }).as_bool() {
                 return LRESULT(0);
             }
             let in_group = with(|s| s.group.is_some() && s.search.text.trim().is_empty()) == Some(true);

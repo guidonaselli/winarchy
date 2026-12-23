@@ -44,9 +44,6 @@ pub fn style(t: &Theme) -> Style {
     Style { icon: t.dock_icon.clamp(16, 32), radius: t.dock_radius.clamp(0, 24), gap: t.dock_gap.clamp(0, 12), opacity: t.dock_opacity.unwrap_or(t.opacity).clamp(0.4, 1.0) }
 }
 
-pub(crate) const HOVER_MS: f32 = 120.0;
-const ENTRY_MS: f32 = 220.0;
-const FADE_MS: f32 = 160.0;
 
 pub fn approach(cur: f32, target: f32, dt_ms: f32, dur_ms: f32) -> f32 {
     let dur_ms = crate::tune::ms(dur_ms);
@@ -266,7 +263,6 @@ fn repaint_progress() {
     render();
 }
 const FOCUS_DELAY_MS: u32 = 220;
-const TIP_FADE_MS: u128 = 130;
 const GLIDE_TAU_MS: f32 = 55.0;
 const EDGE_MS: u32 = 60;
 const LEAVE_MS: u128 = 450;
@@ -933,8 +929,11 @@ pub fn open_center() -> bool {
     true
 }
 
-fn dock_at_cursor() -> Option<(R, (i32, i32, i32, i32), bool, f32, Theme)> {
-    let at = monitor_at_cursor();
+pub(crate) fn dock_at_cursor() -> Option<(R, (i32, i32, i32, i32), bool, f32, Theme)> {
+    dock_on(monitor_at_cursor())
+}
+
+pub(crate) fn dock_on(at: (i32, i32, i32, i32)) -> Option<(R, (i32, i32, i32, i32), bool, f32, Theme)> {
     DOCKS.with(|v| {
         let v = v.borrow();
         let d = v.iter().find(|d| d.mon == at).or_else(|| v.first())?;
@@ -972,18 +971,18 @@ unsafe fn anim_tick(h: HWND) {
         for it in &d.items {
             let target = if Some(&it.key) == hover_key.as_ref() { 1.0 } else { 0.0 };
             let c = d.hov.entry(it.key.clone()).or_insert(0.0);
-            let n = approach(*c, target, dt, HOVER_MS);
+            let n = approach(*c, target, dt, crate::tune::HOVER_MS);
             busy |= n != *c;
             *c = n;
         }
         d.hov.retain(|k, _| d.items.iter().any(|i| &i.key == k));
         for p in d.born.values_mut() {
-            *p = approach(*p, 1.0, dt, ENTRY_MS);
+            *p = approach(*p, 1.0, dt, crate::tune::ENTRY_MS);
         }
         d.born.retain(|_, p| *p < 1.0);
         busy |= !d.born.is_empty();
         let target = if d.want_visible() { 1.0 } else { 0.0 };
-        let v = approach(d.vis, target, dt, FADE_MS);
+        let v = approach(d.vis, target, dt, crate::tune::OPEN_MS);
         busy |= v != d.vis;
         d.vis = v;
         busy |= glide_step(d, dt);
@@ -1803,7 +1802,7 @@ fn render() {
             for (idx, cell) in layout_.cells.iter().enumerate() {
                 let cell = &R { x: xs[idx], ..*cell };
                 if layout_.overflow > 0 && idx == layout_.cells.len() - 1 {
-                    fill_round_a(buf, stride, h, *cell, px(10, scale), if key_target == Some(KeyTarget::Overflow) { accent } else { fg }, if key_target == Some(KeyTarget::Overflow) { 0.50 } else { 0.12 });
+                    fill_round_a(buf, stride, h, *cell, px(10, scale), if key_target == Some(KeyTarget::Overflow) { accent } else { fg }, if key_target == Some(KeyTarget::Overflow) { crate::theme::highlight(accent, bg, fg) } else { 0.12 });
                     draw_label(buf, stride, h, *cell, &format!("+{}", layout_.overflow), &theme.font_family, scale, fg, theme.font_size);
                     continue;
                 }
@@ -2832,7 +2831,7 @@ unsafe fn tip_tick(h: HWND) {
         let _ = KillTimer(h, T_TIP);
         return;
     };
-    let t = (born.elapsed().as_millis() as f32 / crate::tune::ms(TIP_FADE_MS as f32)).min(1.0);
+    let t = (born.elapsed().as_millis() as f32 / crate::tune::ms(crate::tune::HOVER_MS)).min(1.0);
     let bf = BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: (ease(t) * 255.0).round() as u8, AlphaFormat: 1 };
     let _ = UpdateLayeredWindow(tip, None, None, None, None, None, COLORREF(0), Some(&bf), ULW_ALPHA);
     if t >= 1.0 {

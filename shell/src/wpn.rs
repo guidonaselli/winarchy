@@ -1,6 +1,6 @@
 // Lee la base del servicio de notificaciones (WNS): sin Explorer ni identidad de paquete UserNotificationListener
 // no concede acceso y ShellExperienceHost no corre para dibujar toasts. winsqlite3.dll viene con Windows y se carga en runtime.
-// shortcut: título, cuerpo e imagen local de cada toast; sin botones ni argumentos de lanzamiento (el clic abre la app), sumarlos si hace falta llegar al mensaje.
+// shortcut: título, cuerpo e imagen local de cada toast; sin botones; el clic sigue el enlace del aviso si es un protocolo registrado y si no abre la app, los argumentos propios de cada app no se le pasan.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
@@ -220,7 +220,26 @@ pub fn set_quiet(on: bool) {
 }
 
 pub fn open_toast(toast: &Toast) -> Option<String> {
-    toast.app.as_deref().map(open_target)
+    toast.link.clone().filter(|link| registered_protocol(link)).or_else(|| toast.app.as_deref().map(open_target))
+}
+
+fn scheme(link: &str) -> Option<&str> {
+    let (scheme, _) = link.split_once(':')?;
+    let valid = scheme.len() > 1 && scheme.starts_with(|c: char| c.is_ascii_alphabetic()) && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c));
+    // `file:` y `shell:` abren programas del disco; Windows tampoco los sigue desde un aviso
+    (valid && !["file", "shell"].iter().any(|s| scheme.eq_ignore_ascii_case(s))).then_some(scheme)
+}
+
+fn registered_protocol(link: &str) -> bool {
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CLASSES_ROOT, RRF_RT_ANY};
+    scheme(link).is_some_and(|s| unsafe { RegGetValueW(HKEY_CLASSES_ROOT, &windows::core::HSTRING::from(s), w!("URL Protocol"), RRF_RT_ANY, None, None, None) }.is_ok())
+}
+
+// El destino que la app le puso al aviso, si es un enlace y no un argumento que solo ella entiende.
+fn toast_link(xml: &str) -> Option<String> {
+    let (tag, _) = xml.split_once("<toast")?.1.split_once('>')?;
+    let link = decode(attribute(tag, "launch").filter(|_| attribute(tag, "activationType").is_some_and(|t| t.eq_ignore_ascii_case("protocol")))?);
+    scheme(&link).is_some().then_some(link)
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -232,6 +251,7 @@ pub struct Toast {
     pub app: Option<String>,
     pub photo: Option<Photo>,
     pub image: Option<String>,
+    pub link: Option<String>,
 }
 
 impl Toast {
@@ -345,7 +365,7 @@ fn live_toasts(uri: &str, now: u64) -> Option<Vec<Toast>> {
             let payload = column(1);
             let (title, text) = toast_texts(&payload);
             let app = Some(canonical_app_id(column(2))).filter(|a| !a.is_empty());
-            found.push(Toast { id: (db.int64)(s, 3), arrival: (db.int64)(s, 0), title, text, app, photo: toast_photo(&payload), image: toast_image(&payload) });
+            found.push(Toast { id: (db.int64)(s, 3), arrival: (db.int64)(s, 0), title, text, app, photo: toast_photo(&payload), image: toast_image(&payload), link: toast_link(&payload) });
         })?;
         Some(found)
     }
@@ -552,7 +572,8 @@ pub fn start_relay(state_dir: &Path) {
                 let newest = all.last().map_or(0, |t| t.arrival);
                 if let Some(seen) = last {
                     for toast in all.into_iter().filter(|t| t.arrival > seen) {
-                        crate::tray::submit_toast(toast.title, toast.text, TOAST_TIMEOUT_MS, toast.app.map(|a| open_target(&a)));
+                        let target = open_toast(&toast);
+                        crate::tray::submit_toast(toast.title, toast.text, TOAST_TIMEOUT_MS, target);
                     }
                 }
                 last = Some(newest.max(last.unwrap_or(0)));
@@ -707,6 +728,20 @@ mod tests {
         assert_eq!(canonical_app_id("Microsoft.Windows/App!x".into()), "Microsoft.Windows/App!x");
         assert_eq!(open_target(r"{not-a-guid}\x.exe"), r"shell:AppsFolder\{not-a-guid}\x.exe");
         assert_eq!(open_target("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"), r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App");
+    }
+
+    #[test]
+    fn a_toast_opens_its_link_only_when_windows_would_follow_it() {
+        let link = |attributes: &str| toast_link(&format!("<toast {attributes}><visual/></toast>"));
+        assert_eq!(link(r#"launch="nv-app:x?a=1&amp;b=2" activationType="protocol""#).as_deref(), Some("nv-app:x?a=1&b=2"));
+        assert_eq!(link(r#"activationType='Protocol' launch='https://example.com/>'"#), None, "a tag cut by `>` is not followed");
+        for launch in ["ms:x", r"C:\Windows\notepad.exe", "file:///C:/a.exe", "Shell:Startup", "notepad.exe", "", ":x", "1a:x", "a b:x"] {
+            assert_eq!(link(&format!(r#"launch="{launch}" activationType="protocol""#)).is_some(), launch == "ms:x", "{launch}");
+        }
+        assert_eq!(link(r#"launch="https://example.com""#), None, "without the type it is an argument for the app");
+        let toast = |link: &str| Toast { app: Some("App!x".into()), link: Some(link.into()), ..Default::default() };
+        assert_eq!(open_toast(&toast("https://example.com")).as_deref(), Some("https://example.com"));
+        assert_eq!(open_toast(&toast("winarchy-no-such-scheme:x")).as_deref(), Some(r"shell:AppsFolder\App!x"));
     }
 
     #[test]

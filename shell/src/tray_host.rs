@@ -54,7 +54,9 @@ pub fn spawn(theme: Theme, scale: f32) -> bool {
         let _ = ready_tx.send(true);
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).as_bool() {
-            let _ = DispatchMessageW(&message);
+            if crate::press::genuine(&message) {
+                let _ = DispatchMessageW(&message);
+            }
         }
         let _ = RemovePropW(hwnd, w!("TaskbandHWND"));
         let _ = DestroyWindow(hwnd);
