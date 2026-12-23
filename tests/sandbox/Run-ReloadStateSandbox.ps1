@@ -22,6 +22,7 @@ $config = @"
 </MappedFolders></Configuration>
 "@ -replace '\r?\n', ''
 $id = ((& $wsb start --raw -c $config | Out-String) | ConvertFrom-Json).Id
+if (-not $id) { throw 'Windows Sandbox did not start: only one can run at a time, and one may be open already.' }
 Write-Host "Sandbox $id, results in $run"
 try {
     Start-Process $wsb -ArgumentList 'connect', '--id', $id -WindowStyle Minimized   # the user session only exists while a client is connected

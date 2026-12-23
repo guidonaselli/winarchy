@@ -50,6 +50,7 @@ messages! {
     MenuElevate => ("Run as administrator", "Ejecutar como administrador"),
     MenuPin => ("Pin to dock", "Anclar al dock"),
     MenuUnpin => ("Unpin from dock", "Desanclar del dock"),
+    MenuWindowOptions => ("Window options", "Opciones de ventana"),
     MenuClose => ("Close window", "Cerrar ventana"),
     MenuCloseAll => ("Close all windows", "Cerrar todas las ventanas"),
     MenuEndTask => ("End task", "Finalizar tarea"),

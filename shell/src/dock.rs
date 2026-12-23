@@ -877,6 +877,15 @@ fn request_control_center() {
     let _ = std::fs::OpenOptions::new().write(true).create_new(true).open(path);
 }
 
+// AHK abre el menú en la sección de esa ventana; el PID descarta un handle que Windows ya le dio a otra.
+pub(crate) fn request_window_menu((hwnd, pid): (isize, u32)) {
+    let path = with(|d| d.pins_path.with_file_name("window-menu.flag"));
+    let draft = path.with_extension("tmp");
+    if let Err(error) = std::fs::write(&draft, format!("{hwnd} {pid}")).and_then(|()| std::fs::rename(&draft, &path)) {
+        crate::dock_menu::log(&format!("dock: window options not requested: {error}"));
+    }
+}
+
 // Win y el logo abren el Inicio propio sobre el dock del monitor del cursor; sin docks queda el lanzador de siempre.
 pub fn open_start() {
     if dock_count() == 0 || !crate::start::available() { return request_start(); }

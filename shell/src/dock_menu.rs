@@ -25,6 +25,7 @@ pub enum Act {
     Elevate,
     Pin,
     Unpin,
+    WindowOptions,
     Close,
     CloseAll,
     EndTask,
@@ -65,6 +66,9 @@ pub fn acts(wins: &[isize], c: Caps) -> Vec<Act> {
     } else if pinnable {
         v.push(Act::Pin);
     }
+    if windows > 0 {
+        v.push(Act::WindowOptions);
+    }
     // Cerrar queda al final: un clic o un `End` de memoria no tiene que caer en lo que pierde datos.
     if endable && windows > 0 {
         v.push(Act::EndTask);
@@ -87,6 +91,7 @@ fn label(a: Act, windows: usize) -> &'static str {
         Act::Elevate => K::MenuElevate,
         Act::Pin => K::MenuPin,
         Act::Unpin => K::MenuUnpin,
+        Act::WindowOptions => K::MenuWindowOptions,
         Act::Close => K::MenuClose,
         Act::CloseAll => K::MenuCloseAll,
         Act::EndTask => K::MenuEndTask,
@@ -175,6 +180,7 @@ struct Menu {
     acts: Vec<Act>,
     labels: Vec<String>,
     wins: Vec<isize>,
+    front: Option<isize>,
     target: Option<isize>,
     close_all: Vec<isize>,
     owners: Vec<(isize, u32)>,
@@ -465,6 +471,7 @@ pub(crate) unsafe fn show(c: Ctx) {
         return;
     }
     let current = c.active.filter(|a| c.wins.contains(a)).or(c.last);
+    let front = pick_target(&c.wins, 0, c.last);
     let labels: Vec<String> = list
         .iter()
         .map(|a| match a {
@@ -497,7 +504,7 @@ pub(crate) unsafe fn show(c: Ctx) {
     let owners = c.wins.iter().map(|id| { let mut pid = 0; GetWindowThreadProcessId(HWND(*id as *mut _), Some(&mut pid)); (*id, pid) }).collect();
     let closeable_wins = if c.picker { c.closeable_wins } else { Vec::new() };
     let anchor = crate::dock::PopupAnchor { owner: c.owner, cx: c.cx, bar: c.bar, bottom: c.bottom, mon: c.mon, scale: c.scale };
-    let menu = Menu { hwnd, acts: list, labels, target, close_all, owners, groups: c.groups, anchor, wins: c.wins, closeable_wins, launch: c.launch, recents: c.recents, key: c.key, hover: None, keyboard_selected: None, keyboard_close: false, close_hover: None, close_x, pos: POINT { x, y }, size: (w, h), row, pad, first: 0, visible, wheel_remainder: 0, animate: crate::dock::motion_enabled(&c.theme), theme: c.theme, scale: c.scale, born: std::time::Instant::now(), bottom: c.bottom, hl_y: 0.0, hl_a: 0.0, tick_at: std::time::Instant::now(), tracking: false, cursor: crate::menu::cursor_pos() };
+    let menu = Menu { hwnd, acts: list, labels, front, target, close_all, owners, groups: c.groups, anchor, wins: c.wins, closeable_wins, launch: c.launch, recents: c.recents, key: c.key, hover: None, keyboard_selected: None, keyboard_close: false, close_hover: None, close_x, pos: POINT { x, y }, size: (w, h), row, pad, first: 0, visible, wheel_remainder: 0, animate: crate::dock::motion_enabled(&c.theme), theme: c.theme, scale: c.scale, born: std::time::Instant::now(), bottom: c.bottom, hl_y: 0.0, hl_a: 0.0, tick_at: std::time::Instant::now(), tracking: false, cursor: crate::menu::cursor_pos() };
     paint(&menu);
     let animate = menu.animate;
     MENU.with(|m| *m.borrow_mut() = Some(menu));
@@ -540,6 +547,7 @@ fn a11y_row_keys(action: Act, owner: Option<(isize, u32)>, group: Option<&crate:
         Act::Elevate => vec!["action:elevate".into()],
         Act::Pin => vec!["action:pin".into()],
         Act::Unpin => vec!["action:unpin".into()],
+        Act::WindowOptions => vec!["action:window_options".into()],
         Act::Close => vec!["action:close".into()],
         Act::CloseAll => vec!["action:close_all".into()],
         Act::EndTask => vec!["action:end_task".into()],
@@ -746,6 +754,7 @@ fn activate(i: usize) {
         Some(Act::Open) => m.launch.iter().for_each(|(o, a)| launch(o, a)),
         Some(Act::Elevate) => m.launch.iter().for_each(|(o, a)| launch_elevated(o, a)),
         Some(Act::Pin | Act::Unpin) => crate::dock::toggle_pin(&m.key),
+        Some(Act::WindowOptions) => if let Some(owner) = m.owners.iter().find(|(id, _)| Some(*id) == m.front) { crate::dock::request_window_menu(*owner) },
         Some(Act::Close) => m.target.into_iter().for_each(close),
         Some(Act::CloseAll) => m.close_all.iter().copied().for_each(close),
         // el grupo se vuelve a mirar: otra celda pudo aparecer en el mismo proceso con el menú abierto
@@ -821,7 +830,7 @@ fn end_task(owners: Vec<(isize, u32)>) {
     });
 }
 
-fn log(text: &str) {
+pub(crate) fn log(text: &str) {
     if let Some(host) = crate::HOST.get() {
         crate::boot_log(&host.root, text);
     }
@@ -1099,7 +1108,7 @@ mod tests {
     #[test]
     fn recents_go_before_the_app_actions_and_never_in_the_picker() {
         let with = |picker| Caps { recents: 2, ..caps(true, false, true, picker) };
-        assert_eq!(acts(&[1], with(false)), [Act::Recent(0), Act::Recent(1), Act::Open, Act::Pin, Act::Close]);
+        assert_eq!(acts(&[1], with(false)), [Act::Recent(0), Act::Recent(1), Act::Open, Act::Pin, Act::WindowOptions, Act::Close]);
         assert_eq!(acts(&[1, 2], with(true)), [Act::Focus(1), Act::Focus(2)]);
     }
 
@@ -1190,16 +1199,16 @@ mod tests {
     #[test]
     fn entries_follow_the_state_of_the_cell() {
         assert_eq!(acts(&[], caps(true, true, true, false)), [Act::Open, Act::Unpin]);
-        assert_eq!(acts(&[1], caps(true, false, true, false)), [Act::Open, Act::Pin, Act::Close]);
-        assert_eq!(acts(&[1, 2, 3], caps(true, false, false, false)), [Act::Focus(1), Act::Focus(2), Act::Focus(3), Act::Open, Act::Close, Act::CloseAll]);
-        assert_eq!(acts(&[1, 2], caps(false, false, false, false)), [Act::Focus(1), Act::Focus(2), Act::Close, Act::CloseAll]);
+        assert_eq!(acts(&[1], caps(true, false, true, false)), [Act::Open, Act::Pin, Act::WindowOptions, Act::Close]);
+        assert_eq!(acts(&[1, 2, 3], caps(true, false, false, false)), [Act::Focus(1), Act::Focus(2), Act::Focus(3), Act::Open, Act::WindowOptions, Act::Close, Act::CloseAll]);
+        assert_eq!(acts(&[1, 2], caps(false, false, false, false)), [Act::Focus(1), Act::Focus(2), Act::WindowOptions, Act::Close, Act::CloseAll]);
         assert!(acts(&[], caps(false, false, false, false)).is_empty());
     }
 
     #[test]
     fn end_task_goes_before_close_and_only_with_windows_outside_the_picker() {
         let on = |picker| Caps { endable: true, ..caps(true, false, false, picker) };
-        assert_eq!(acts(&[1, 2], on(false)), [Act::Focus(1), Act::Focus(2), Act::Open, Act::EndTask, Act::Close, Act::CloseAll]);
+        assert_eq!(acts(&[1, 2], on(false)), [Act::Focus(1), Act::Focus(2), Act::Open, Act::WindowOptions, Act::EndTask, Act::Close, Act::CloseAll]);
         assert_eq!(acts(&[], on(false)), [Act::Open]);
         assert_eq!(acts(&[1], on(true)), [Act::Focus(1)]);
     }
@@ -1221,7 +1230,7 @@ mod tests {
     #[test]
     fn an_app_without_closeable_windows_keeps_only_its_app_actions() {
         let c = Caps { closable: false, ..caps(true, false, false, false) };
-        assert_eq!(acts(&[1, 2], c), [Act::Focus(1), Act::Focus(2), Act::Open]);
+        assert_eq!(acts(&[1, 2], c), [Act::Focus(1), Act::Focus(2), Act::Open, Act::WindowOptions]);
     }
 
     #[test]

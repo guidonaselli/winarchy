@@ -47,6 +47,7 @@ $folders = "<MappedFolder><HostFolder>$([Security.SecurityElement]::Escape($in))
     "<MappedFolder><HostFolder>$([Security.SecurityElement]::Escape($out))</HostFolder><SandboxFolder>C:\sandbox</SandboxFolder><ReadOnly>false</ReadOnly></MappedFolder>"
 $config = "<Configuration><vGPU>Disable</vGPU><Networking>$(if ($HostExe -and -not $Offline) { 'Enable' } else { 'Disable' })</Networking><MemoryInMB>4096</MemoryInMB><MappedFolders>$folders</MappedFolders></Configuration>"
 $id = ((& $wsb start --raw -c $config | Out-String) | ConvertFrom-Json).Id
+if (-not $id) { throw 'Windows Sandbox did not start: only one can run at a time, and one may be open already.' }
 if (-not $id) { throw 'wsb did not return a Sandbox id.' }
 function Invoke-Guest([string]$As, [string]$Mode) {
     $cmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\probe\$Probe -Mode $Mode"

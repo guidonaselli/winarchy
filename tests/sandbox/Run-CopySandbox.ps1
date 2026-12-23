@@ -19,6 +19,7 @@ Copy-Item (Join-Path $PSScriptRoot 'Probe-Copy.ps1') $run
 Copy-Item @($built)[-1].executable "$run\files-tests.exe"
 $config = "<Configuration><vGPU>Disable</vGPU><Networking>Disable</Networking><MemoryInMB>4096</MemoryInMB><MappedFolders><MappedFolder><HostFolder>$run</HostFolder><SandboxFolder>C:\sandbox</SandboxFolder><ReadOnly>false</ReadOnly></MappedFolder></MappedFolders></Configuration>"
 $id = ((& $wsb start --raw -c $config | Out-String) | ConvertFrom-Json).Id
+if (-not $id) { throw 'Windows Sandbox did not start: only one can run at a time, and one may be open already.' }
 Write-Host "Sandbox $id, results in $run"
 try {
     Start-Process $wsb -ArgumentList 'connect', '--id', $id -WindowStyle Minimized   # the user session only exists while a client is connected
