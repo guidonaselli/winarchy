@@ -332,6 +332,9 @@ impl Launcher {
         if kids.is_empty() {
             return false;
         }
+        if self.reveal_sel() {
+            return true;
+        }
         let text = self.entry(&row).text.clone();
         self.root.kids.push(Entry { text, header: true, kids, ..Default::default() });
         self.go(vec![self.root.kids.len() - 1]);
@@ -420,12 +423,26 @@ impl Launcher {
     }
 
     fn select_first(&mut self) {
-        self.sel = self.rows.iter().position(|r| !self.entry(r).header).unwrap_or(0);
+        let first = |f: fn(&Entry) -> bool| self.rows.iter().position(|r| !self.entry(r).header && f(self.entry(r)));
+        let current = if self.searching() { None } else { first(|e| e.current) };
+        self.sel = current.or_else(|| first(|_| true)).unwrap_or(0);
         self.top = 0;
         self.armed = false;
+        if current.is_some() {
+            self.scroll_to_sel();
+        }
     }
 
-    fn scroll_to_sel(&mut self) {
+    // La rueda puede dejar lo elegido fuera de la vista: primero se muestra, no se ejecuta a ciegas.
+    fn reveal_sel(&mut self) -> bool {
+        let hidden = !(self.top..self.top + self.visible).contains(&self.sel);
+        if hidden {
+            self.scroll_to_sel();
+        }
+        hidden
+    }
+
+    pub fn scroll_to_sel(&mut self) {
         self.top = self.top.min(self.sel).max((self.sel + 1).saturating_sub(self.visible)).min(self.rows.len().saturating_sub(self.visible));
     }
 
@@ -479,6 +496,9 @@ impl Launcher {
 
     pub fn enter(&mut self) -> Act {
         let Some(row) = self.selected().cloned() else { return Act::None };
+        if self.reveal_sel() {
+            return Act::Changed;
+        }
         let e = self.entry(&row);
         if e.is_menu() {
             self.go(row.path);

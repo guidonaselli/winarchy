@@ -4,6 +4,7 @@ $log = 'C:\sandbox\menu.log'
 try {
     New-Item -ItemType Directory C:\repo\state\bin -Force | Out-Null
     Copy-Item C:\src\config, C:\src\assets, C:\src\themes, C:\src\module, C:\src\bin, C:\src\scripts C:\repo -Recurse
+    Copy-Item C:\sandbox\theme.ini C:\repo\config\ahk -Force
     $theme = 'C:\repo\config\shell\theme.json'
     (Get-Content $theme -Raw) -replace '"dock_(hide|auto)": true', '"dock_$1": false' | Set-Content $theme   # a la vista, sea cual sea el modo de esta PC
     Set-Content C:\repo\state\current-theme gruvbox -NoNewline
@@ -80,7 +81,7 @@ try {
 
     [void][K]::SetForegroundWindow($note); $null = [K]::Wait($editor, $true, 1000)
     $null = Open-Menu $win, 0x53
-    Assert-That 'Win+S opens inside Files, without typing its own letter' ([K]::Front() -eq $menu -and (Get-Names).Count -le 1) ((Get-Names) -join ' | ')
+    Assert-That 'Win+S opens inside Files, without typing its own letter' ([K]::Front() -eq $menu -and @((Get-Names) -match ':Type a file').Count) ((Get-Names) -join ' | ')
     Save-Screen 6b-files
     Send-Text 'zqx'
     Assert-That 'a file index that is off is said, with the way to turn it on' ((Get-Names) -match 'Turn on file search') ((Get-Names) -join ' | ')
@@ -121,6 +122,7 @@ try {
     Send-Key $enter
     Start-Sleep -Milliseconds 700
     Save-Screen 6e-theme
+    Assert-That 'the list opens on the theme in use, and a screen reader hears which one' ((Get-Names) -match ':gruvbox, active') ((Get-Names) -join ' | ')
     Assert-That 'the themes are listed beside their preview' ((Get-Names) -match ':gruvbox') ((Get-Names) -join ' | ')
     Send-Key $esc; Send-Key $esc; Send-Key $esc
     [void][K]::SetForegroundWindow($note); Start-Sleep -Milliseconds 400
@@ -144,6 +146,11 @@ try {
     Save-Screen 6g-spanish
     Assert-That 'the menu and the shell speak Spanish without a restart' ((Get-Names) -match ':Apariencia' -and -not ((Get-Names) -match ':Appearance') -and -not $shell.HasExited) ((Get-Names) -join ' | ')
     Send-Key $esc; Send-Key $esc
+    $null = Open-Menu $win, $esc
+    Send-Key 0x28; Send-Key 0x28; Send-Key 0x28; Send-Key $enter   # Cerrar sesión, sin buscarla
+    Save-Screen 6g-spanish-confirm
+    Assert-That 'without a search the question fits beside the name' ((Get-Names) -match ', Enter otra vez') ((Get-Names) -join ' | ')
+    Send-Key $esc; Send-Key $esc; Send-Key $esc
     Save-Screen 6h-dock
     $dock = [Windows.Automation.AutomationElement]::FromHandle([K]::Find('WinarchyShellDock', $null))
     $until = (Get-Date).AddSeconds(3)
