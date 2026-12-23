@@ -43,10 +43,22 @@ function Get-WinarchyDeclaredWingetIds {
     $Lock['winget'].Keys | Sort-Object
 }
 
+function Get-WinarchyNewestYasb {
+    <# YASB 3 no lee la config de YASB 2 que genera Winarchy: la más nueva de 2.x. #>
+    winget show --id AmN.yasb --exact --source winget --versions --accept-source-agreements 2>$null |
+        ForEach-Object { "$_".Trim() } | Where-Object { $_ -match '^2(\.\d+)+$' } | Sort-Object { [version]$_ } | Select-Object -Last 1
+}
+
 function Update-WinarchyWingetPackage {
     <# Actualiza un paquete; estado según el código de salida de winget. #>
     param([Parameter(Mandatory)][string]$Id)
-    $out = winget upgrade --id $Id --exact --source winget --silent `
+    $version = @()
+    if ($Id -eq 'AmN.yasb') {
+        $newest = Get-WinarchyNewestYasb
+        if (-not $newest) { return [pscustomobject]@{ Id = $Id; Status = 'failed'; Output = 'winget did not list the 2.x versions' } }
+        $version = '--version', $newest
+    }
+    $out = winget upgrade --id $Id --exact --source winget --silent @version `
         --accept-package-agreements --accept-source-agreements 2>&1 | Out-String
     $status = switch ($LASTEXITCODE) {
         { $_ -in 0, -1978334967 } { 'updated' }
@@ -181,7 +193,7 @@ function Invoke-WinarchyUpdate {
     # Aviso de updates core disponibles, sin aplicarlos. `winget upgrade` oculta los
     # paquetes pinneados, por eso se consulta cada uno con `winget show`.
     foreach ($id in ($script:CoreWingetIds.Keys | Where-Object { $_ -ne 'AmN.yasb' -or (Get-Command yasbc -ErrorAction SilentlyContinue) } | Sort-Object)) {
-        $latest = if ((winget show --id $id --exact --source winget 2>$null | Out-String) -match '(?m)^Version:\s*(.+)$') { $Matches[1].Trim() } else { $null }
+        $latest = if ($id -eq 'AmN.yasb') { Get-WinarchyNewestYasb } elseif ((winget show --id $id --exact --source winget 2>$null | Out-String) -match '(?m)^Version:\s*(.+)$') { $Matches[1].Trim() } else { $null }
         $pinned = $lock['core'][$script:CoreWingetIds[$id]]
         if ($latest -and $pinned -and $latest -ne $pinned) {
             Write-WinarchyWarn "Core update available for ${id}: $pinned -> $latest. Apply it with: winarchy update --core"

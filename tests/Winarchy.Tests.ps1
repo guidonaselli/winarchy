@@ -644,6 +644,31 @@ Describe 'Bar position' {
     }
 }
 
+Describe 'YASB stays on the major whose config Winarchy writes' {
+    BeforeEach { InModuleScope Winarchy { function script:winget { $script:WingetCalls += , "$args"; if ('--versions' -in $args) { $script:YasbVersions } } ; $script:WingetCalls = @(); $global:LASTEXITCODE = 0 } }
+    AfterEach { InModuleScope Winarchy { Remove-Item function:script:winget } }
+    It 'installs the newest 2.x when there is a 3' {
+        InModuleScope Winarchy {
+            $script:YasbVersions = 'Found yasb [AmN.yasb]', 'Version', '-----', '3.1.0', '3.0.0', '2.9.0', '2.10.1', '2.1.0'
+            (Update-WinarchyWingetPackage -Id 'AmN.yasb').Status | Should -Be 'updated'
+            $script:WingetCalls[-1] | Should -BeLike 'upgrade *--version 2.10.1*'
+        }
+    }
+    It 'touches nothing when the versions cannot be read' {
+        InModuleScope Winarchy {
+            $script:YasbVersions = 'No package found'
+            (Update-WinarchyWingetPackage -Id 'AmN.yasb').Status | Should -Be 'failed'
+            $script:WingetCalls.Count | Should -Be 1
+        }
+    }
+    It 'leaves the other packages without a fixed version' {
+        InModuleScope Winarchy {
+            $null = Update-WinarchyWingetPackage -Id 'LGUG2Z.komorebi'
+            $script:WingetCalls | Should -Not -Match '--version'
+        }
+    }
+}
+
 Describe 'Update indicator flag' {
     BeforeAll {
         $script:UpdateFlagBackup = InModuleScope Winarchy {
