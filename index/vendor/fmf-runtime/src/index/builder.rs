@@ -170,12 +170,19 @@ impl VolumeIndexBuilder {
         found
     }
 
-    /// Drop the rows whose parent the scan never saw, and report how many.
+    /// Settle the rows whose parent the scan never saw, and report how many: files are dropped, folders hang from the root.
     ///
     /// Marked by parent resolution as [`NO_PARENT`] — a value only the root may legitimately carry.
     /// Publishing them is impossible (no parent, no path) and rejecting the volume for them is worse: the journal cursor predates the scan, so the replay that follows re-adds whichever of them still exist, with the parent it has by then.
+    /// A folder is kept because only its own move is in the journal: what is inside did not change, and dropping it would lose that until the next full scan.
     fn tombstone_unresolved_parents(&mut self) -> u64 {
         let mut dropped = 0u64;
+        for id in 1..self.idx.len() as EntryId {
+            if self.idx.is_dir(id) && self.idx.parent(id) == NO_PARENT {
+                self.idx.parent[id as usize] = VolumeIndex::ROOT;
+                dropped += 1;
+            }
+        }
         for _ in 0..self.idx.len() {
             let doomed: Vec<EntryId> = (1..self.idx.len() as EntryId)
                 .filter(|&id| self.idx.is_live(id))
@@ -536,7 +543,7 @@ impl VolumeIndexBuilder {
                 return Err(IndexBuildError::DuplicateLink { object });
             }
             self.validate_strict_parent_graph()?;
-            timings.unresolved_parents > 0
+            self.idx.tombstones > 0
         };
         tracing::debug!(area = "index", "finish: parent graph validated");
 
@@ -747,9 +754,9 @@ mod tests {
         ));
     }
 
-    /// Dropping a directory orphans everything under it, so the sweep has to run to a fixed point — otherwise a child keeps a parent id pointing at a tombstone and the published index is not a rooted forest.
+    /// A folder moved into one created during the scan: the journal brings its move, but never what was already inside.
     #[test]
-    fn dropping_an_orphan_directory_drops_its_whole_subtree() {
+    fn an_orphan_directory_keeps_its_whole_subtree() {
         let mut b = VolumeIndexBuilder::new_strict("C:", full(5)).expect("exact NTFS root");
         b.push(strict_entry(10, full(999), &u16s("gone"), true));
         b.push(strict_entry(20, full(10), &u16s("mid"), true));
@@ -760,11 +767,12 @@ mod tests {
             .finish_timed_cancellable(&AtomicBool::new(false))
             .expect("an orphaned subtree must not reject the volume")
             .expect("not cancelled");
-        assert_eq!(
-            finish.unresolved_parents, 3,
-            "the directory and both descendants"
-        );
-        assert_eq!(index.live_len(), 2, "root plus the rooted row");
+        assert_eq!(finish.unresolved_parents, 1, "only the directory");
+        assert_eq!(index.live_len(), 5);
+        let folder = index.entry_by_frn(full(10)).unwrap();
+        assert_eq!(index.parent(folder), VolumeIndex::ROOT);
+        let leaf = index.entry_by_frn(full(30)).unwrap();
+        assert_eq!(index.parent(index.parent(leaf)), folder);
     }
 
     #[test]

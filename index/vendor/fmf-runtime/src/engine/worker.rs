@@ -316,7 +316,7 @@ impl Engine {
                                 tracing::warn!(
                                     volume = %label,
                                     dropped = stats.unresolved_parents,
-                                    "rows dropped: the scan never saw their parent — the journal replay restores whichever still exist"
+                                    "rows without a parent in the scan: files dropped, folders kept under the root — the journal replay restores whichever still exist"
                                 );
                             }
                             if stats.deferred_stat_failures > 0 {
