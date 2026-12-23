@@ -26,7 +26,7 @@ impl Open {
     fn new() -> Result<Self, String> {
         unsafe { OpenClipboard(None) }
             .map(|()| Self)
-            .map_err(|error| format!("clipboard is busy: {error}"))
+            .map_err(|error| format!("{}: {error}", crate::i18n::tr("The clipboard is busy")))
     }
 }
 

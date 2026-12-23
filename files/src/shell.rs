@@ -126,13 +126,13 @@ pub fn delete(paths: &[std::path::PathBuf], permanent: bool) -> Result<bool, Str
                     )
             )
     }) {
-        return Err("Recycle Bin requires standard absolute paths".to_owned());
+        return Err(crate::i18n::tr("The Recycle Bin does not take this kind of path").to_owned());
     }
     std::thread::spawn(move || {
         let mut from = Vec::new();
         for path in &paths {
             if !path.exists() {
-                return Err(format!("{} no longer exists", path.display()));
+                return Err(format!("{}: {}", crate::i18n::tr("No longer there"), path.display()));
             }
             from.extend(path.as_os_str().encode_wide());
             from.push(0);
@@ -168,7 +168,7 @@ pub fn delete(paths: &[std::path::PathBuf], permanent: bool) -> Result<bool, Str
         if operation.aborted != 0 || result == 0x75 {
             Ok(false)
         } else if result != 0 {
-            Err(format!("Windows file operation failed (0x{result:X})"))
+            Err(format!("{} (0x{result:X})", crate::i18n::tr("Windows could not complete the operation")))
         } else {
             Ok(true)
         }
@@ -198,7 +198,7 @@ pub fn transfer_with(paths: &[PathBuf], destination: &Path, move_items: bool, fa
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 
     if paths.is_empty() {
-        return Err("Select at least one item".to_owned());
+        return Err(crate::i18n::tr("Select at least one item").to_owned());
     }
 
     let paths = paths
@@ -207,15 +207,12 @@ pub fn transfer_with(paths: &[PathBuf], destination: &Path, move_items: bool, fa
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| error.to_string())?;
     if let Some(path) = paths.iter().find(|path| !path.exists()) {
-        return Err(format!("{} no longer exists", path.display()));
+        return Err(format!("{}: {}", crate::i18n::tr("No longer there"), path.display()));
     }
 
     let destination = std::path::absolute(destination).map_err(|error| error.to_string())?;
     if !destination.is_dir() {
-        return Err(format!(
-            "Destination is not an accessible folder: {}",
-            destination.display()
-        ));
+        return Err(format!("{}: {}", crate::i18n::tr("The destination folder cannot be opened"), destination.display()));
     }
 
     std::thread::spawn(move || {

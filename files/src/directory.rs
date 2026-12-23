@@ -180,7 +180,7 @@ pub fn restore(data: &std::path::Path, original: &std::path::Path) -> Result<(),
 // Deletes a Recycle Bin item for good, together with its bookkeeping file.
 pub fn purge(data: &std::path::Path) -> Result<(), String> {
     if !is_bin_item(data) {
-        return Err(format!("{} is not a Recycle Bin item", data.display()));
+        return Err(format!("{}: {}", crate::i18n::tr("Not in the Recycle Bin"), data.display()));
     }
     let removed = if data.is_dir() { fs::remove_dir_all(data) } else { fs::remove_file(data) };
     removed.map_err(|error| format!("{}: {error}", data.display()))?;
