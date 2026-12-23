@@ -6359,6 +6359,47 @@ Describe 'Session shell launcher readiness' {
             Invoke-LauncherReadinessCheck $Launcher -RetryLoop | Should -Be 0
         }
     }
+
+    It 'starts the session apps once komorebi answers, or after the limit without it' {
+        $path = Join-Path $script:Root 'scripts\Start-SessionAutostart.ps1'
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$null, [ref]$null)
+        $wait = $ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.WhileStatementAst] } | Select-Object -First 1
+        $measure = {
+            param($text, $running, $sock)
+            $script:now = [datetime]'2026-01-01T00:00:00'
+            $deadline = $script:now.AddSeconds(8)
+            function Get-Date { $script:now }
+            function Start-Sleep { param($Milliseconds) $script:now = $script:now.AddMilliseconds($Milliseconds) }
+            function Get-Process { param($Name, $ErrorAction) if ($running) { 'komorebi' } }
+            function Test-Path { param($LiteralPath) $sock }
+            & ([scriptblock]::Create($text))
+            ($script:now - [datetime]'2026-01-01T00:00:00').TotalSeconds
+        }
+        & $measure $wait.Extent.Text $true $true | Should -Be 0
+        & $measure $wait.Extent.Text $true $false | Should -Be 8
+        & $measure $wait.Extent.Text $false $true | Should -Be 8
+    }
+}
+
+Describe 'Terminal profile' {
+    It 'keeps the starship prompt and lets zoxide learn folders, without running starship to open' {
+        if (-not (Get-Command starship, zoxide -CommandType Application -ErrorAction SilentlyContinue | Select-Object -Skip 1)) {
+            Set-ItResult -Skipped -Because 'starship or zoxide is not installed'
+            return
+        }
+        $copy = Join-Path $TestDrive 'repo\config\pwsh'
+        New-Item -ItemType Directory -Path $copy -Force | Out-Null
+        Copy-Item (Join-Path $script:Root 'config\pwsh\profile.ps1') $copy
+        $run = { pwsh -NoProfile -NonInteractive -Command ". '$copy\profile.ps1'; [string](Get-Command prompt).Definition; 'continuation=' + (Get-PSReadLineOption).ContinuationPrompt" | Out-String }
+        $first = & $run
+        $first | Should -Match '__zoxide_hook'
+        $init = Join-Path $TestDrive 'repo\state\pwsh-init'
+        Get-Content (Join-Path $init 'starship.ps1') -Raw | Should -Not -Match '--continuation'
+        (Get-ChildItem $init).Name | Should -Be @('starship.ps1', 'zoxide.ps1')
+        $made = (Get-Item (Join-Path $init 'starship.ps1')).LastWriteTimeUtc
+        & $run | Should -Be $first
+        (Get-Item (Join-Path $init 'starship.ps1')).LastWriteTimeUtc | Should -Be $made
+    }
 }
 
 Describe 'Custom shell policy maintenance guard' -Tag 'CustomShellPolicyMaintenance' {

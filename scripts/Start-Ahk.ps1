@@ -15,14 +15,15 @@ $sessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId
 
 New-Item -ItemType Directory -Path $logDir -Force | Out-Null
 
-Add-Type -Namespace Win -Name FgAhk -MemberDefinition @'
-[DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
-'@
-
 function Test-ShellReady {
     $shells = @(Get-Process -Name explorer, 'winarchy-shell' -ErrorAction SilentlyContinue | Where-Object SessionId -eq $sessionId)
-    [bool]($shells.Count -gt 0 -and (($shells.ProcessName -contains 'winarchy-shell') -or
-           ([Win.FgAhk]::GetForegroundWindow() -ne [System.IntPtr]::Zero)))
+    if ($shells.Count -eq 0) { return $false }
+    if ($shells.ProcessName -contains 'winarchy-shell') { return $true }
+    # solo con Explorer: compilar esto demora el inicio de sesión
+    if (-not ('Win.FgAhk' -as [type])) {
+        Add-Type -Namespace Win -Name FgAhk -MemberDefinition '[DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();'
+    }
+    [Win.FgAhk]::GetForegroundWindow() -ne [System.IntPtr]::Zero
 }
 
 function Write-Log([string]$m) {
@@ -31,6 +32,8 @@ function Write-Log([string]$m) {
 }
 
 function Test-AhkRunning {
+    # la consulta CIM que lee la línea de comando es lenta: solo si hay algún AutoHotkey
+    if (-not (Get-Process -Name AutoHotkey64 -ErrorAction SilentlyContinue)) { return $false }
     [bool](Get-CimInstance Win32_Process -Filter "Name = 'AutoHotkey64.exe'" -ErrorAction SilentlyContinue |
         Where-Object { $_.SessionId -eq $sessionId -and $_.CommandLine -like "*$([IO.Path]::GetFileName($script))*" })
 }
