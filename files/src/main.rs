@@ -6,6 +6,8 @@ mod handler;
 mod i18n;
 mod pdf;
 mod clipboard;
+#[cfg(windows)]
+mod copy;
 mod iconset;
 mod icons;
 mod keys;
@@ -319,6 +321,7 @@ impl Explorer {
             command("Select none", Message::SelectNone, None, some),
             command("Invert selection", Message::InvertSelection, None, true),
             command(if self.hide_extensions { "Extensions: hidden" } else { "Extensions: shown" }, Message::ToggleExtensions, None, true),
+            command(if self.fast_copy { "Fast copy: on" } else { "Fast copy: off" }, Message::ToggleFastCopy, None, true),
             command(if self.show_hidden { "Hidden: shown" } else { "Hidden: off" }, Message::ToggleHidden, None, true),
             command(if self.recursive { "Subfolders: on" } else { "Subfolders: off" }, Message::ToggleRecursive, None, listing),
             command("New window", Message::NewWindow, None, true),
@@ -403,12 +406,25 @@ impl Undo {
             Undo::Recycle(items) => {
                 shell::recycle(&items.into_iter().map(|(copy, _)| copy).collect::<Vec<_>>())
             }
-            Undo::Copy(items) => items.iter().try_fold(true, |done, (original, folder)| {
-                shell::transfer(std::slice::from_ref(original), folder, false).map(|ok| done && ok)
-            }),
-            Undo::Move(items) => items.iter().try_fold(true, |done, (current, parent)| {
-                shell::transfer(std::slice::from_ref(current), parent, true).map(|ok| done && ok)
-            }),
+            Undo::Copy(items) => transfer_groups(&items, false),
+            Undo::Move(items) => transfer_groups(&items, true),
+        }
+    }
+
+    // What did arrive from an operation that stopped halfway; None when nothing did.
+    fn arrived(self) -> Option<Undo> {
+        let there = |path: &Path| path.symlink_metadata().is_ok();
+        match self {
+            Undo::Recycle(items) => {
+                let items: Vec<_> = items.into_iter().filter(|(copy, _)| there(copy)).collect();
+                (!items.is_empty()).then_some(Undo::Recycle(items))
+            }
+            // a folder that is on both sides was moved in part: putting it back would be guessing
+            Undo::Move(items) => {
+                let items: Vec<_> = items.into_iter().filter(|(current, parent)| there(current) && current.file_name().is_some_and(|name| !there(&parent.join(name)))).collect();
+                (!items.is_empty()).then_some(Undo::Move(items))
+            }
+            _ => None,
         }
     }
 }
@@ -523,6 +539,15 @@ fn rename_all(pairs: &[(PathBuf, PathBuf)]) -> Result<(), String> {
     Ok(())
 }
 
+// One operation per destination folder: item by item, thousands of files take minutes.
+fn transfer_groups(items: &[(PathBuf, PathBuf)], move_items: bool) -> Result<bool, String> {
+    let mut folders: std::collections::BTreeMap<&Path, Vec<PathBuf>> = Default::default();
+    for (path, folder) in items {
+        folders.entry(folder).or_default().push(path.clone());
+    }
+    folders.into_iter().try_fold(true, |done, (folder, paths)| shell::transfer(&paths, folder, move_items).map(|ok| done && ok))
+}
+
 fn undo_for_transfer(paths: &[PathBuf], destination: &Path, cut: bool) -> Option<Undo> {
     let mut created = Vec::new();
     for path in paths {
@@ -572,6 +597,7 @@ enum Message {
     ToggleRecursive,
     ToggleHidden,
     ToggleExtensions,
+    ToggleFastCopy,
     Command(String),
     Crumb(String),
     Compress,
@@ -719,6 +745,7 @@ struct Explorer {
     preview_image: Option<PathBuf>,
     show_hidden: bool,
     hide_extensions: bool,
+    fast_copy: bool,
     language: &'static str,
     layout: Layout,
     group: Group,
@@ -840,6 +867,7 @@ impl Component for Explorer {
             preview_image: None,
             show_hidden: saved.show_hidden,
             hide_extensions: saved.hide_extensions,
+            fast_copy: saved.fast_copy,
             language: i18n::choice(),
             layout: Layout::from_name(&saved.layout),
             group: Group::from_name(&saved.group),
@@ -1648,6 +1676,10 @@ impl Component for Explorer {
             }
             Message::ToggleExtensions => {
                 self.hide_extensions = !self.hide_extensions;
+                self.save_settings();
+            }
+            Message::ToggleFastCopy => {
+                self.fast_copy = !self.fast_copy;
                 self.save_settings();
             }
             Message::SelectNone => {
@@ -3722,6 +3754,7 @@ impl Explorer {
         let saved = settings::change(|saved| {
             saved.show_hidden = self.show_hidden;
             saved.hide_extensions = self.hide_extensions;
+            saved.fast_copy = self.fast_copy;
             saved.sort = self.sort.name().to_owned();
             saved.descending = self.descending;
             saved.language = self.language.to_owned();
@@ -4089,7 +4122,7 @@ impl Explorer {
         }
         self.entries.clear();
         let undo = self.pending_undo.take();
-        if let (Ok(true), Some(undo)) = (&result, undo) {
+        if let Some(undo) = if matches!(result, Ok(true)) { undo } else { undo.and_then(Undo::arrived) } {
             self.follow_moved(&undo);
             self.record(undo);
         }
@@ -4727,6 +4760,10 @@ fn main() {
     shell::stay_above_tiling_border();
     // un inicio sin su cierre en el log es un proceso que mataron o que Windows abortó
     log(concat!("start ", env!("CARGO_PKG_VERSION")));
+    #[cfg(windows)]
+    if let Some(records) = copy::records() {
+        std::thread::spawn(move || copy::clean_up(&records));
+    }
     let outcome = App::run_component::<Explorer>(path);
     match outcome {
         Ok(_) => log("exit: window closed"),
@@ -4869,5 +4906,26 @@ mod undo_tests {
         assert_eq!(copy, [(PathBuf::from("C:/src/a.txt"), PathBuf::from("C:/dest"))]);
         let Some(Undo::Recycle(back)) = Undo::Copy(copy).inverse() else { panic!("no undo") };
         assert_eq!(back, [pair]);
+    }
+
+    #[test]
+    fn an_operation_that_stopped_halfway_only_undoes_what_arrived() {
+        let base = std::env::temp_dir().join(format!("winarchy-arrived-{}", std::process::id()));
+        for folder in ["src/both", "dest/both", "dest/moved"] {
+            fs::create_dir_all(base.join(folder)).unwrap();
+        }
+        let (src, dest) = (base.join("src"), base.join("dest"));
+        let copies = ["both", "missing"].map(|name| (dest.join(name), src.join(name))).to_vec();
+        let moves = ["both", "moved", "missing"].map(|name| (dest.join(name), src.clone())).to_vec();
+        let copied = Undo::Recycle(copies).arrived();
+        let moved = Undo::Move(moves).arrived();
+        let nothing = Undo::Recycle(vec![(dest.join("missing"), src.join("missing"))]).arrived();
+        let redone = transfer_groups(&[(src.join("both"), dest.join("moved")), (dest.join("both"), base.clone())], false);
+        let seen = (dest.join("moved").join("both").is_dir(), base.join("both").is_dir());
+        fs::remove_dir_all(&base).unwrap();
+        assert!(matches!(copied, Some(Undo::Recycle(items)) if items == [(dest.join("both"), src.join("both"))]));
+        assert!(matches!(moved, Some(Undo::Move(items)) if items == [(dest.join("moved"), src)]));
+        assert!(nothing.is_none());
+        assert_eq!((redone, seen), (Ok(true), (true, true)));
     }
 }

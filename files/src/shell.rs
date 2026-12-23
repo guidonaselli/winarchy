@@ -189,6 +189,12 @@ pub fn rename(source: &Path, target: &Path) -> Result<(), String> {
 
 #[cfg(windows)]
 pub fn transfer(paths: &[PathBuf], destination: &Path, move_items: bool) -> Result<bool, String> {
+    transfer_with(paths, destination, move_items, !move_items && crate::settings::load().fast_copy)
+}
+
+#[cfg(windows)]
+pub fn transfer_with(paths: &[PathBuf], destination: &Path, move_items: bool, fast: bool) -> Result<bool, String> {
+    use crate::copy::Outcome;
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 
     if paths.is_empty() {
@@ -216,12 +222,51 @@ pub fn transfer(paths: &[PathBuf], destination: &Path, move_items: bool) -> Resu
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
             .ok()
             .map_err(|error| error.to_string())?;
-        let result = perform_transfer(&paths, &destination, move_items);
+        let fast = if fast { crate::copy::records().map(|records| copy_fast(&paths, &destination, &records)) } else { None };
+        let result = match fast {
+            Some(Outcome::Copied) => Ok(true),
+            Some(Outcome::Canceled) => Ok(false),
+            Some(Outcome::Windows(rest, _)) => perform_transfer(&rest, &destination, move_items),
+            None => perform_transfer(&paths, &destination, move_items),
+        };
         unsafe { CoUninitialize() };
         result.map_err(|error| error.to_string())
     })
     .join()
     .map_err(|_| "File operation failed".to_owned())?
+}
+
+// Shows Windows' own progress window once the copy takes a while.
+#[cfg(windows)]
+fn copy_fast(paths: &[PathBuf], destination: &Path, records: &Path) -> crate::copy::Outcome {
+    use windows::{
+        Win32::{
+            System::Com::{CLSCTX_ALL, CoCreateInstance},
+            UI::Shell::{IProgressDialog, PROGDLG_AUTOTIME, PROGDLG_NORMAL},
+        },
+        core::{GUID, HSTRING},
+    };
+    const PROGRESS_DIALOG: GUID = GUID::from_u128(0xF8383852_FCD3_11D1_A6B9_006097DF5BD4);
+    let started = std::time::Instant::now();
+    let mut dialog: Option<IProgressDialog> = None;
+    let outcome = crate::copy::copy(paths, destination, records, &mut |done, total| unsafe {
+        if dialog.is_none() && started.elapsed().as_millis() > 1000 {
+            dialog = CoCreateInstance(&PROGRESS_DIALOG, None, CLSCTX_ALL).ok();
+            if let Some(dialog) = &dialog {
+                let _ = dialog.SetTitle(&HSTRING::from(crate::i18n::tr("Copying files")));
+                let _ = dialog.SetLine(1, &HSTRING::from(destination), true, None);
+                let _ = dialog.StartProgressDialog(None, None, PROGDLG_NORMAL | PROGDLG_AUTOTIME, None);
+            }
+        }
+        dialog.as_ref().is_none_or(|dialog| {
+            let _ = dialog.SetProgress64(done, total);
+            !dialog.HasUserCancelled().as_bool()
+        })
+    });
+    if let Some(dialog) = dialog {
+        let _ = unsafe { dialog.StopProgressDialog() };
+    }
+    outcome
 }
 
 #[cfg(windows)]
