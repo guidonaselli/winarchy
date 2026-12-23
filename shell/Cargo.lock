@@ -51,6 +51,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "index-client"
+version = "0.1.1"
+dependencies = [
+ "windows-sys",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -169,6 +176,7 @@ version = "0.1.0"
 dependencies = [
  "accesskit",
  "accesskit_windows",
+ "index-client",
  "serde",
  "serde_json",
  "windows 0.58.0",
@@ -336,6 +344,15 @@ name = "windows-strings"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7837d08f69c77cf6b07689544538e017c1bfcf57e34b4c0ff58e6c2cd3b37091"
+dependencies = [
+ "windows-link",
+]
+
+[[package]]
+name = "windows-sys"
+version = "0.61.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
  "windows-link",
 ]

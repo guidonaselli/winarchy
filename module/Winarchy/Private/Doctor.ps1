@@ -266,7 +266,7 @@ function Invoke-WinarchyDoctor {
         @{ Name = 'Everything'; Key = 'everything'; Path = "$env:ProgramFiles\Everything\Everything.exe" }
     )) {
         $found = $pinned.Path -and (Test-Path $pinned.Path)
-        if ($pinned.Key -eq 'yasb' -and -not $found -and (Get-WinarchyActiveBar) -ne 'yasb') { continue }   # YASB es opcional
+        if (-not $found -and ($pinned.Key -eq 'everything' -or ($pinned.Key -eq 'yasb' -and (Get-WinarchyActiveBar) -ne 'yasb'))) { continue }   # opcionales
         $installed = if ($found) { (Get-Item $pinned.Path).VersionInfo.ProductVersion } else { $null }
         # Flow reporta 4 componentes (2.1.3.0) contra el 2.1.3 del lockfile
         $pin = $lock['core'][$pinned.Key]
@@ -293,11 +293,17 @@ function Invoke-WinarchyDoctor {
         $(if ($sharex) { "screenshots, screen recording and webapps — $((Get-Item $sharex).VersionInfo.ProductVersion)" } else { 'missing: SUPER+Shift+S/W/P/V/G and `winarchy screenshot` will fail' }) `
         'winget install ShareX.ShareX'
 
-    $everythingInstalled = [bool](@("$env:ProgramFiles\Everything\Everything.exe", "${env:ProgramFiles(x86)}\Everything\Everything.exe") | Where-Object { Test-Path $_ })
-    Add-Check 'voidtools Everything installed' $everythingInstalled `
-        $(if ($everythingInstalled) { 'file search backend for Flow' } else { 'missing: Flow file search falls back to its slower built-in indexer' }) `
-        'winget install voidtools.Everything'
-    if ($everythingInstalled) {
+    $index = Get-WinarchyIndexState
+    $indexChoice = Join-Path (Get-WinarchyStateDir) 'index'
+    $indexUnwanted = $index.State -eq 'Off' -and (Test-Path -LiteralPath $indexChoice) -and (Get-Content -LiteralPath $indexChoice -Raw).Trim() -eq 'off'
+    Add-Check 'file index answers' ($indexUnwanted -or $index.State -eq 'Reading' -or ($index.State -eq 'Ready' -and $index.Volumes.Health -contains 'ready')) `
+        $(if ($indexUnwanted) { 'turned off: the menu finds no files and Files uses the Windows index' }
+            elseif ($index.State -eq 'Reading') { 'still reading the disks' }
+            elseif ($index.State -eq 'Ready') { ($index.Volumes | ForEach-Object { "$($_.Label) $($_.Health), $($_.Entries.ToString('N0'))" }) -join '; ' }
+            else { "$($index.State.ToLower()): the menu finds no files" }) `
+        'winarchy index on'
+
+    if (@("$env:ProgramFiles\Everything\Everything.exe", "${env:ProgramFiles(x86)}\Everything\Everything.exe") | Where-Object { Test-Path $_ }) {
         $explorerSettings = Join-Path "$env:APPDATA\FlowLauncher" 'Settings\Plugins\Flow.Launcher.Plugin.Explorer\Settings.json'
         $explorer = if (Test-Path $explorerSettings) { Get-Content $explorerSettings -Raw | ConvertFrom-Json }
         $legacyPlugin = @(Get-ChildItem (Join-Path "$env:APPDATA\FlowLauncher" 'Plugins') -Directory -Filter 'Everything-*' -ErrorAction SilentlyContinue)
@@ -307,9 +313,8 @@ function Invoke-WinarchyDoctor {
             'winarchy update --self  (or .\install.ps1)'
     }
 
-    # Defender escaneando en tiempo real cada captura de ShareX, el I/O de indexado de
-    # Everything, o cada spawn de pwsh.exe/komorebic.exe por hotkey, es la causa más
-    # probable del lag "solo la primera vez" que no se ve en ninguna config.
+    # Defender escaneando en tiempo real cada captura de ShareX, o cada spawn de
+    # pwsh.exe/komorebic.exe por hotkey, es la causa más probable del lag "solo la primera vez" que no se ve en ninguna config.
     if (-not $selfElevated) {
         Add-Check 'Defender exclusions (informational)' $true `
             'Windows only shows them to an elevated shell: run winarchy doctor as admin to verify' `
@@ -320,7 +325,7 @@ function Invoke-WinarchyDoctor {
         $wantExclusion = @(Get-WinarchyDefenderExclusionPaths)
         $missingExclusions = @($wantExclusion | Where-Object { $defenderExclusions -notcontains $_ })
         Add-Check 'Defender exclusions applied' ($missingExclusions.Count -eq 0) `
-            $(if ($missingExclusions.Count -eq 0) { 'ShareX, Everything, pwsh, komorebic, shell tools, repo excluded from real-time scan' } else { "missing: $($missingExclusions -join ', ')" }) `
+            $(if ($missingExclusions.Count -eq 0) { 'ShareX, pwsh, komorebic, shell tools, repo excluded from real-time scan' } else { "missing: $($missingExclusions -join ', ')" }) `
             '.\install.ps1  (from an elevated shell)'
     }
 

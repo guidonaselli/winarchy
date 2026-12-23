@@ -75,7 +75,7 @@ function Get-Names {
 }
 try {
     New-Item -ItemType Directory C:\repo\state\bin -Force | Out-Null
-    Copy-Item C:\src\config, C:\src\assets, C:\src\themes, C:\src\module, C:\src\bin C:\repo -Recurse
+    Copy-Item C:\src\config, C:\src\assets, C:\src\themes, C:\src\module, C:\src\bin, C:\src\scripts C:\repo -Recurse
     $theme = 'C:\repo\config\shell\theme.json'
     (Get-Content $theme -Raw) -replace '"dock_(hide|auto)": true', '"dock_$1": false' | Set-Content $theme   # a la vista, sea cual sea el modo de esta PC
     Set-Content C:\repo\state\current-theme gruvbox -NoNewline
@@ -154,18 +154,17 @@ try {
     Assert-That 'Win+S opens inside Files, without typing its own letter' ([K]::Front() -eq $menu -and (Get-Names).Count -le 1) ((Get-Names) -join ' | ')
     Save-Screen 6b-files
     Send-Text 'zqx'
-    Assert-That 'a file engine that does not run is said' ((Get-Names) -match 'Everything is not answering') ((Get-Names) -join ' | ')
+    Assert-That 'a file index that is off is said, with the way to turn it on' ((Get-Names) -match 'Turn on file search') ((Get-Names) -join ' | ')
+    Save-Screen 6b-off
     Send-Key $enter
-    Assert-That 'and Enter does nothing' ([K]::Front() -eq $menu) ([K]::Front())
-    Send-Key $esc; Send-Key $esc
-    if (Test-Path C:\everything\Everything.exe) {
-        New-Item -ItemType Directory C:\ev, 'C:\papers, old' -Force | Out-Null
-        Copy-Item C:\everything\Everything.exe C:\ev
-        Set-Content C:\ev\Everything.ini "[Everything]`r`napp_data=0`r`nrun_as_admin=0`r`nauto_include_fixed_volumes=0`r`nfolders=`"C:\\papers, old`"`r`ncheck_for_updates_on_startup=0"
+    Assert-That 'and Enter asks before turning it on' ([K]::Front() -eq $menu -and -not (Get-Service WinarchyIndex -ErrorAction SilentlyContinue)) ([K]::Front())
+    Send-Key $esc; Send-Key $esc; Send-Key $esc
+    if (Test-Path C:\sandbox\bin\winarchy-index.exe) {
+        New-Item -ItemType Directory 'C:\papers, old' -Force | Out-Null
         Set-Content 'C:\papers, old\zqx informe.cmd' '@echo x>C:\repo\opened.txt'
         Set-Content 'C:\papers, old\otro zqx.txt' 'x'
-        Start-Process C:\ev\Everything.exe -ArgumentList '-startup'
-        Start-Sleep 8
+        $said = & C:\pwsh\pwsh.exe -NoProfile -ExecutionPolicy Bypass -Command "Import-Module C:\repo\module\Winarchy; & (Get-Module Winarchy) { Enable-WinarchyIndex -Source C:\sandbox\bin\winarchy-index.exe; foreach (`$i in 1..60) { if ((Get-WinarchyIndexState).State -eq 'Ready') { break }; Start-Sleep 1 }; (Get-WinarchyIndexState).State }" 2>&1 | Out-String
+        Assert-That 'the file index turns on and reads the disk' ($said -match 'Ready') $said
         [void][K]::SetForegroundWindow($note); $null = [K]::Wait($editor, $true, 1000)
         $null = Open-Menu $win, $space
         Send-Text 'zqx'
@@ -185,7 +184,6 @@ try {
         Start-Sleep 3
         Assert-That 'Enter opens the file' (Test-Path C:\repo\opened.txt) ([K]::Front())
         Assert-That 'and it counts as used' ((Get-Content C:\repo\state\launcher-uses.json -Raw -ErrorAction SilentlyContinue) -match 'zqx informe') 'no launcher-uses.json'
-        Stop-Process -Name Everything -Force
     }
 
     [void][K]::SetForegroundWindow($note); $null = [K]::Wait($editor, $true, 1000)

@@ -125,6 +125,7 @@ winarchy layout save | apply | order | list | forget <exe>
 winarchy mode [list | save | default [tiling|scrolling|floating]]
 winarchy accent sync [--force] | status
 winarchy uwphost [status|on|off|retry]  # Store apps inside the session shell
+winarchy index [status|on|off]          # File search service behind the menu and Files
 winarchy reload
 winarchy doctor
 winarchy health [scan|review]           # crashes and hangs by signature; review writes a proposal
@@ -151,7 +152,7 @@ installing Winarchy in coexistence mode added 5 processes and about 63 MB of res
 |---|---|
 | Hyprland | komorebi |
 | Waybar | Winarchy shell (Island + dock), YASB optional |
-| Walker | The shell's own menu, with files through Everything; Flow Launcher as a fallback |
+| Walker | The shell's own menu, with files through its own index; Flow Launcher as a fallback |
 | compositor keybindings | AutoHotkey v2 |
 | `omarchy-theme-set` / `omarchy-update` | `winarchy theme set` / `winarchy update` |
 

@@ -437,9 +437,74 @@ pub fn drives() -> Vec<Drive> {
     drives
 }
 
-// Files under `scope` whose name contains `term`, answered by the Windows Search index (the same one Explorer uses).
+pub const INDEX_LIMIT: usize = index_client::MAX_ROWS as usize;
+
+#[derive(Clone)]
+pub struct Hits {
+    pub entries: Vec<Entry>,
+    // Why the list may be missing something, shown next to the count.
+    pub note: &'static str,
+}
+
+pub fn search_names(scope: &std::path::Path, term: &str) -> Result<Hits, String> {
+    let (paths, own) = match own_index(scope, term, |request| index_client::ask(request, std::time::Duration::from_secs(3))) {
+        Some(paths) => (paths, true),
+        None => (windows_index(scope, term)?, false),
+    };
+    let note = if !own {
+        "from the Windows index, which may not cover this folder"
+    } else if paths.len() >= INDEX_LIMIT {
+        "only the first matches"
+    } else {
+        ""
+    };
+    let entries = paths.iter().filter_map(|path| {
+        let mut entry = entry_at(path)?;
+        if let Ok(inside) = path.strip_prefix(scope) {
+            entry.name = inside.to_string_lossy().into_owned();
+        }
+        Some(entry)
+    });
+    Ok(Hits { entries: entries.collect(), note })
+}
+
+// None when the service cannot answer for all of `scope`: not running, another kind of drive, or still reading it.
+fn own_index(
+    scope: &std::path::Path,
+    term: &str,
+    ask: impl FnOnce(&index_client::Request) -> Result<index_client::Reply, index_client::Fault>,
+) -> Option<Vec<PathBuf>> {
+    // the index only knows real paths: a junction or a SUBST drive is searched where it points and shown as it was opened
+    let real = fs::canonicalize(scope).ok()?;
+    let real = real.to_str()?.strip_prefix(r"\\?\")?;
+    // the index reads lettered disks: a volume mounted only on a folder would look empty
+    if volume_root(real)?.len() != 3 {
+        return None;
+    }
+    let request = index_client::Request::Search { text: term.to_owned(), folder: real.to_owned(), limit: index_client::MAX_ROWS };
+    match ask(&request) {
+        Ok(index_client::Reply::Rows { rows, complete: true }) => Some(
+            rows.iter()
+                .map(|row| {
+                    let path = row.path();
+                    path.strip_prefix(real).map(|inside| scope.join(inside)).unwrap_or(path)
+                })
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+fn volume_root(path: &str) -> Option<String> {
+    use windows::Win32::Storage::FileSystem::GetVolumePathNameW;
+    let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
+    let mut root = vec![0u16; wide.len() + 3];
+    unsafe { GetVolumePathNameW(windows::core::PCWSTR(wide.as_ptr()), &mut root) }.ok()?;
+    Some(String::from_utf16_lossy(&root[..root.iter().position(|c| *c == 0)?]))
+}
+
 // The term travels through the environment so it can never become part of the script.
-pub fn search_index(scope: &std::path::Path, term: &str) -> Result<Vec<PathBuf>, String> {
+fn windows_index(scope: &std::path::Path, term: &str) -> Result<Vec<PathBuf>, String> {
     use std::os::windows::process::CommandExt;
     const SCRIPT: &str = "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $c = New-Object System.Data.OleDb.OleDbConnection \"Provider=Search.CollatorDSO;Extended Properties='Application=Windows'\"; $c.Open();         $q = $env:WINARCHY_TERM.Replace(\"'\", \"''\").Replace('%', '[%]').Replace('_', '[_]'); $s = $env:WINARCHY_SCOPE.Replace(\"'\", \"''\");         $m = $c.CreateCommand(); $m.CommandText = \"SELECT TOP 500 System.ItemPathDisplay FROM SystemIndex WHERE SCOPE='file:$s' AND System.FileName LIKE '%$q%'\";         $r = $m.ExecuteReader(); while ($r.Read()) { $r.GetString(0) }";
     let output = std::process::Command::new("powershell")
@@ -712,6 +777,48 @@ mod tests {
             created: None,
             size,
             modified: Some(UNIX_EPOCH + Duration::from_secs(secs)),
+        }
+    }
+
+    #[test]
+    fn the_index_is_asked_for_the_real_folder_and_answers_as_it_was_opened() {
+        use index_client::{Fault, Reply, Request, Row};
+        let base = std::env::temp_dir().join(format!("wf-index-{}", std::process::id()));
+        let (real, link) = (base.join("real"), base.join("link"));
+        fs::create_dir_all(real.join("sub")).unwrap();
+        fs::write(real.join("sub").join("uno.txt"), "").unwrap();
+        assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).args([&link, &real]).output().unwrap().status.success());
+
+        let wide = |text: &str| text.encode_utf16().collect::<Vec<_>>();
+        let reply = |complete| {
+            move |request: &Request| {
+                let Request::Search { text, folder, .. } = request else { panic!() };
+                assert_eq!(text, "uno");
+                assert!(folder.ends_with(r"\real") && !folder.starts_with(r"\\"), "{folder}");
+                Ok(Reply::Rows { rows: vec![Row { folder: wide(&format!(r"{folder}\sub")), name: wide("uno.txt"), is_folder: false }], complete })
+            }
+        };
+        assert_eq!(own_index(&link, "uno", reply(true)), Some(vec![link.join("sub").join("uno.txt")]));
+        assert_eq!(own_index(&real, "uno", reply(true)), Some(vec![real.join("sub").join("uno.txt")]));
+        // half an answer, no answer and a folder without an index all go to Windows
+        assert_eq!(own_index(&real, "uno", reply(false)), None);
+        assert_eq!(own_index(&real, "uno", |_| Ok(Reply::NotCovered)), None);
+        assert_eq!(own_index(&real, "uno", |_| Err(Fault::Missing)), None);
+        assert_eq!(own_index(&base.join("gone"), "uno", |_| panic!()), None);
+
+        fs::remove_dir(&link).unwrap();
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    // cargo test installed_index -- --ignored --nocapture
+    #[test]
+    #[ignore = "needs the WinarchyIndex service running"]
+    fn installed_index() {
+        for (scope, term) in [(r"D:\", "cargo.toml"), (r"C:\Users", "a"), (env!("CARGO_MANIFEST_DIR"), "directory.rs"), (r"C:\Users", "zzqqxx")] {
+            let at = std::time::Instant::now();
+            let hits = search_names(std::path::Path::new(scope), term).unwrap();
+            println!("{scope} {term}: {} {:?} in {:?}", hits.entries.len(), hits.note, at.elapsed());
+            assert!(hits.entries.iter().all(|entry| entry.path.starts_with(scope)));
         }
     }
 

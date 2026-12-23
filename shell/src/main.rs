@@ -28,7 +28,7 @@ mod news;
 mod news_fetch;
 mod news_model;
 mod news_view;
-mod everything;
+mod file_search;
 mod extras;
 mod rescue;
 mod i18n;

@@ -5,6 +5,7 @@ edition = "2021"
 license = "MIT"
 
 [dependencies]
+index-client = { path = "../index/client" }
 accesskit = "0.25.2"
 accesskit_windows = "0.35.2"
 serde = { version = "1", features = ["derive"] }

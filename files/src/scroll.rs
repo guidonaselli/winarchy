@@ -10,7 +10,7 @@ use windows::{
         UI::{
             Accessibility::{
                 CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationScrollPattern, TreeScope_Descendants,
-                UIA_IsScrollPatternAvailablePropertyId, UIA_NamePropertyId, UIA_ScrollPatternId,
+                UIA_AutomationIdPropertyId, UIA_EditControlTypeId, UIA_IsScrollPatternAvailablePropertyId, UIA_NamePropertyId, UIA_ScrollPatternId,
             },
             WindowsAndMessaging::{GetForegroundWindow},
             HiDpi::GetDpiForWindow,
@@ -26,6 +26,34 @@ const NO_SCROLL: f64 = -1.0;
 // UI Automation and the list's scroll pattern moves it into view; `fraction` is a first guess when it is not realized yet.
 pub fn reveal(name: &str, fraction: f64) {
     let _ = try_reveal(name, fraction);
+}
+
+// `parked`: the keyboard is waiting in a text field on purpose; otherwise someone may be typing there and keeps it.
+pub fn focus_row(parked: bool) {
+    let _ = try_focus_row(parked);
+}
+
+fn try_focus_row(parked: bool) -> Result<()> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let automation: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+        let focused = automation.GetFocusedElement()?;
+        if focused.CurrentProcessId()? as u32 != std::process::id() || !parked && focused.CurrentControlType()? == UIA_EditControlTypeId {
+            return Ok(());
+        }
+        let root = automation.ElementFromHandle(GetForegroundWindow())?;
+        let Some((scroller, view)) = list_scroller(&automation, &root)? else { return Ok(()) };
+        let rows = scroller.FindAll(TreeScope_Descendants, &automation.CreatePropertyCondition(UIA_AutomationIdPropertyId, &VARIANT::from(BSTR::from(crate::keys::ROW_ID)))?)?;
+        for index in 0..rows.Length()? {
+            let row = rows.GetElement(index)?;
+            let rect = row.CurrentBoundingRectangle()?;
+            // focusing a row that is half outside would scroll the list
+            if rect.top >= view.top && rect.bottom <= view.bottom {
+                return row.SetFocus();
+            }
+        }
+        Ok(())
+    }
 }
 
 fn area(rect: &RECT) -> i64 {

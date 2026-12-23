@@ -44,9 +44,11 @@ function Invoke-WinarchyElevated([string]$Root, [string]$Log, [string[]]$Argumen
 
 function Test-Uninstalled {
     $pins = winget pin list --accept-source-agreements | Out-String -Width 400
-    foreach ($id in 'LGUG2Z.komorebi', 'AmN.yasb', 'AutoHotkey.AutoHotkey', 'Flow-Launcher.Flow-Launcher', 'wez.wezterm', 'voidtools.Everything') {
+    foreach ($id in 'LGUG2Z.komorebi', 'AmN.yasb', 'AutoHotkey.AutoHotkey', 'Flow-Launcher.Flow-Launcher', 'wez.wezterm') {
         if ($pins -match [regex]::Escape($id)) { $script:failed = $true; "still pinned: $id" }
     }
+    if (Get-Service WinarchyIndex -ErrorAction SilentlyContinue) { $script:failed = $true; 'file index service still installed' }
+    if (Test-Path "$env:ProgramFiles\Winarchy\Index") { $script:failed = $true; 'file index folder still present' }
     foreach ($var in 'KOMOREBI_CONFIG_HOME', 'YASB_CONFIG_HOME', 'WEZTERM_CONFIG_FILE') {
         if ([Environment]::GetEnvironmentVariable($var, 'User')) { $script:failed = $true; "still set: $var" }
     }

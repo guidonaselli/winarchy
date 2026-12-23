@@ -1744,7 +1744,7 @@ WinarchyText(text) {
         'Menus', 'Menús', 'Webapps', 'Aplicaciones web', 'Clipboard', 'Portapapeles', 'Windows', 'Ventanas',
         'Mouse', 'Mouse', 'Focus', 'Foco', 'Move window', 'Mover ventana', 'Stacks', 'Pilas', 'Resize', 'Redimensionar',
         'Workspaces', 'Espacios de trabajo', 'Monitors', 'Monitores', 'System settings', 'Configuración del sistema',
-        'terminal', 'Terminal', 'launcher', 'Lanzador', 'Enter again', 'Enter otra vez', 'search files (Everything)', 'Buscar archivos (Everything)',
+        'terminal', 'Terminal', 'launcher', 'Lanzador', 'Enter again', 'Enter otra vez', 'search files', 'Buscar archivos', 'Turn on file search', 'Activar la búsqueda de archivos',
         'browser', 'Navegador', 'file explorer', 'Explorador de archivos', 'music (Spotify / YT Music)', 'Música (Spotify / YT Music)',
         'Obsidian', 'Obsidian', 'calculator', 'Calculadora', 'coding agent', 'Agente de código', 'Winarchy menu', 'Menú de Winarchy',
         'system / power menu', 'Menú del sistema y energía', 'this keybindings list', 'Esta lista de atajos de teclado',
@@ -2104,7 +2104,9 @@ OpenMainMenu(target, inside := false, mode := 'menu', *) {
         path := [items.Length - 1 + (target ? 1 : 0)]
     if mode = 'all' || mode = 'files' {
         items.InsertAt(1, {text: WinarchyText('Apps'), icon: 0xE71D, sub: [], late: 'apps'})
-        items.InsertAt(2, {text: WinarchyText('Files'), icon: 0xE8B7, sub: [], late: 'files'})
+        ; la shell solo muestra la acción si el índice no contesta
+        items.InsertAt(2, {text: WinarchyText('Files'), icon: 0xE8B7, late: 'files',
+            sub: [{text: WinarchyText('Turn on file search'), danger: true, action:(*)=>Winarchy('index on')}]})
     }
     if mode = 'files'
         path := [target ? 2 : 1]
@@ -3401,7 +3403,7 @@ AccentWatch() {
 ; --- Apps ---------------------------------------------------------------------
 #Enter::Wezterm()                                ; terminal
 #Space::MenuKey('Space', ShowLauncher)           ; launcher
-#s::MenuKey('s', ShowFileSearch)                 ; search files (Everything)
+#s::MenuKey('s', ShowFileSearch)                 ; search files
 #+Enter::Run(DefaultBrowser())                   ; browser
 #+b::Run(DefaultBrowser())
 #+f::OpenFiles()                                 ; file explorer

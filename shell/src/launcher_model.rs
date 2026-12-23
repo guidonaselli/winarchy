@@ -85,7 +85,7 @@ pub struct Launcher {
     pub visible: usize,
     pub armed: bool,
     pub uses: HashMap<String, u32>,
-    // búsqueda a la que corresponden las filas de archivos, y si ya llegaron todas
+    // búsqueda a la que corresponden las filas de archivos, y si se buscó en todos los discos
     files_for: String,
     files_done: bool,
     // la persona ya movió la elección desde que escribió
@@ -275,7 +275,7 @@ impl Launcher {
     // El submenú actual todavía espera sus filas.
     pub fn waiting(&self) -> bool {
         match self.wants_files() {
-            Some(text) => !(self.files_done && self.files_for == text),
+            Some(text) => self.files_for != text,
             None => node(&self.root, &self.path).is_some_and(|e| e.kids.is_empty() && !e.late.is_empty() && e.late != FILES),
         }
     }
@@ -295,7 +295,7 @@ impl Launcher {
         (self.searching() && self.files_path().is_some_and(|at| self.at_root() || self.path == at)).then_some(self.search.text.as_str())
     }
 
-    // `None`: el motor no contestó, y `label` lo dice. `quick`: llegó antes de que alguien pudiera leer la lista anterior.
+    // `None`: el motor no contestó, `label` lo dice y se ofrecen las acciones que el submenú traía para activarlo. `quick`: llegó antes de que alguien pudiera leer la lista anterior.
     // Lo que responde a otra búsqueda se descarta.
     pub fn set_files(&mut self, text: &str, files: Option<Vec<Entry>>, label: &str, done: bool, quick: bool) -> bool {
         if self.wants_files() != Some(text) {
@@ -306,7 +306,9 @@ impl Launcher {
         let (offset, was_armed) = (self.sel.saturating_sub(self.top), self.armed);
         let down = files.is_none();
         let head = Entry { text: label.to_owned(), header: true, danger: down, ..Default::default() };
-        at.iter().fold(&mut self.root, |e, &i| &mut e.kids[i]).kids = std::iter::once(head).chain(files.unwrap_or_default()).collect();
+        let kids = &mut at.iter().fold(&mut self.root, |e, &i| &mut e.kids[i]).kids;
+        let fixes: Vec<Entry> = kids.drain(..).filter(|k| k.run.is_some()).collect();
+        *kids = std::iter::once(head).chain(files.unwrap_or_default()).chain(fixes).collect();
         self.files_for = text.to_owned();
         self.files_done = done;
         self.refresh();
@@ -403,15 +405,18 @@ impl Launcher {
             .enumerate()
             .filter(|(_, k)| k.file)
             .filter_map(|(i, k)| {
-                // Everything también encuentra por ruta o comodín, que acá no se marcan
+                // el índice también encuentra por ruta o comodín, que acá no se marcan
                 let (rank, marks) = q.rank(&k.text, &[], false, true).or(fresh.then(|| (5, Vec::new())))?;
                 Some(((rank, Reverse(used(&self.uses, k)), i), Row { path: [at, &[i]].concat(), marks }))
             })
             .collect();
         hits.sort_by_key(|(key, _)| *key);
         hits.truncate(MAX_HITS);
-        let head = node.kids.first().filter(|h| h.danger && fresh || !hits.is_empty() && self.at_root());
-        head.map(|_| Row { path: [at, &[0]].concat(), marks: Vec::new() }).into_iter().chain(hits.into_iter().map(|(_, row)| row)).collect()
+        let down = fresh && node.kids.first().is_some_and(|h| h.header && h.danger);
+        let head = node.kids.first().filter(|h| h.header && (down || fresh && !self.files_done || !hits.is_empty() && self.at_root()));
+        let plain = |i| Row { path: [at, &[i]].concat(), marks: Vec::new() };
+        let fixes = (0..node.kids.len()).filter(|&i| down && node.kids[i].run.is_some()).map(plain);
+        head.map(|_| plain(0)).into_iter().chain(hits.into_iter().map(|(_, row)| row)).chain(fixes).collect()
     }
 
     fn select_first(&mut self) {

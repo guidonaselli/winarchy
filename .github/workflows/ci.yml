@@ -96,6 +96,29 @@ jobs:
           name: winarchy-files
           path: files/target/release/winarchy-files.exe
 
+  index:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: index
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Clippy
+        run: cargo clippy --locked -- -D warnings
+
+      - name: Tests
+        run: cargo test --locked
+
+      - name: Release build
+        run: cargo build --release --locked
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: winarchy-index
+          path: index/target/release/winarchy-index.exe
+
   uwphost:
     runs-on: windows-latest
     defaults:
