@@ -528,24 +528,47 @@ pub fn empty_recycle_bin() -> Result<(), String> {
     if result == 0 || result == 0x8000_0001u32 as i32 { Ok(()) } else { Err(format!("0x{:08X}", result as u32)) }
 }
 
+// tar.exe works in the system code page, where Windows swaps a character it lacks for a look-alike: another file's name, or a quote that adds options.
+fn for_tar(text: &std::ffi::OsStr, page: u32) -> Result<Vec<u8>, String> {
+    use windows::Win32::Globalization::{WC_NO_BEST_FIT_CHARS, WideCharToMultiByte};
+    let name = text.to_str().ok_or("item has no usable name")?;
+    if page == 65001 || name.is_ascii() {
+        return Ok(name.as_bytes().to_vec());
+    }
+    let wide: Vec<u16> = name.encode_utf16().collect();
+    let mut bytes = vec![0; wide.len() * 4];
+    let mut swapped = windows::core::BOOL(0);
+    // SAFETY: every pointer outlives the call and the lengths come from the slices.
+    let length = unsafe { WideCharToMultiByte(page, WC_NO_BEST_FIT_CHARS, &wide, Some(&mut bytes), None, Some(&mut swapped)) };
+    if length <= 0 || swapped.as_bool() {
+        return Err(format!("tar.exe cannot use this name: {name}"));
+    }
+    bytes.truncate(length as usize);
+    Ok(bytes)
+}
+
+fn code_page() -> u32 {
+    unsafe { windows::Win32::Globalization::GetACP() }
+}
+
 // Uses the tar.exe that ships with Windows 10 and later, so no archive library is needed.
 pub fn compress(items: &[PathBuf], parent: &Path, archive: &Path) -> Result<(), String> {
+    let page = code_page();
+    for_tar(archive.as_os_str(), page)?;
+    for_tar(parent.as_os_str(), page)?;
     let mut command = std::process::Command::new("tar.exe");
     command.args(["-a", "-c", "-f"]).arg(archive).arg("-C").arg(parent).args(["--null", "-T", "-"]);
     let mut odd_names = Vec::new();
     for item in items {
-        let name = item.file_name().and_then(|name| name.to_str()).ok_or("item has no usable name")?;
+        let name = item.file_name().ok_or("item has no usable name")?;
+        let bytes = for_tar(name, page)?;
         // as arguments, tar takes a leading "-" as an option and "@" as an archive to merge
-        if !name.starts_with(['-', '@']) {
+        if bytes.starts_with(b"-") || bytes.starts_with(b"@") {
+            odd_names.extend(bytes);
+            odd_names.push(0);
+        } else {
             command.arg(name);
-            continue;
         }
-        // shortcut: tar reads stdin in the system code page, so these need UTF-8 there; goes away with a zip library
-        if !name.is_ascii() && unsafe { windows::Win32::Globalization::GetACP() } != 65001 {
-            return Err(format!("tar.exe cannot read this name: {name}"));
-        }
-        odd_names.extend_from_slice(name.as_bytes());
-        odd_names.push(0);
     }
     // half an archive would look complete and block the next try
     run_tar(&mut command, odd_names).inspect_err(|_| drop(std::fs::remove_file(archive)))
@@ -553,6 +576,7 @@ pub fn compress(items: &[PathBuf], parent: &Path, archive: &Path) -> Result<(), 
 
 // Always into a folder of its own: tar replaces what it finds without asking.
 pub fn extract(archive: &Path) -> Result<PathBuf, String> {
+    for_tar(archive.as_os_str(), code_page())?;
     let wanted = archive.with_extension("");
     // "..zip" would give ".", the folder the archive is in
     if wanted.parent() != archive.parent() {
@@ -1439,13 +1463,22 @@ mod folder_link_tests {
 
 #[cfg(all(test, windows))]
 mod archive_tests {
-    use super::{compress, extract};
+    use super::{compress, extract, for_tar};
+
+    #[test]
+    fn a_name_tar_would_mistake_for_another_is_refused() {
+        assert_eq!(for_tar("-ñ.txt".as_ref(), 1252).unwrap(), b"-\xF1.txt");
+        assert_eq!(for_tar("日本.txt".as_ref(), 65001).unwrap(), "日本.txt".as_bytes());
+        for name in ["Ā.zip", "－T.txt", "＠a", "a＂ --help.zip", "日本.txt"] {
+            assert!(for_tar(name.as_ref(), 1252).is_err(), "{name}");
+        }
+    }
 
     #[test]
     fn extracting_never_touches_an_existing_folder_and_odd_names_survive() {
         let root = std::env::temp_dir().join(format!("winarchy-archive-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
-        let names = ["nota.txt", "-v.txt", "@lista.txt", "ñandú.txt"];
+        let names = ["nota.txt", "-v.txt", "-ñ.txt", "@lista.txt", "ñandú.txt"];
         for name in names {
             std::fs::write(root.join(name), "del zip").unwrap();
         }
