@@ -85,12 +85,20 @@ fn unregister(s: &mut Switcher) {
     }
 }
 
+// Todo junto: Windows manda WM_MOUSELEAVE después de ocultar y repinta con lo que haya quedado.
+fn forget(s: &mut Switcher) {
+    s.shown.clear();
+    s.titles.clear();
+    s.icons.clear();
+    s.hover = None;
+}
+
 pub fn hide() {
     SW.with(|c| {
         if let Some(s) = c.borrow_mut().as_mut() {
             unsafe { let _ = ShowWindow(s.hwnd, SW_HIDE); }
             unregister(s);
-            s.shown.clear();
+            forget(s);
         }
     });
 }
@@ -297,12 +305,12 @@ unsafe fn paint(s: &mut Switcher, sel: usize, rebuild: bool) {
         ReleaseDC(None, screen);
         // sin bitmap se olvida la lista: el siguiente paso de Alt+Tab vuelve a intentar entero
         let Ok(dib) = dib else {
-            s.shown.clear();
+            forget(s);
             return;
         };
         if bits.is_null() {
             let _ = DeleteObject(dib);
-            s.shown.clear();
+            forget(s);
             return;
         }
         if !s.bmp.is_invalid() {
@@ -434,5 +442,30 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn hiding_under_the_mouse_leaves_nothing_to_paint() {
+        SW.with(|c| {
+            *c.borrow_mut() = Some(Switcher {
+                hwnd: HWND::default(),
+                shown: vec![1],
+                titles: vec!["a".into()],
+                icons: vec![Some(crate::dock::Icon { w: 1, h: 1, px: vec![0] })],
+                thumbs: Vec::new(),
+                bmp: HBITMAP::default(),
+                bits: std::ptr::null_mut(),
+                bitmap_size: (0, 0),
+                mon: (0, 0, 1920, 1080),
+                scale: 1.0,
+                theme: Some(Theme::default()),
+                sel: 0,
+                hover: Some(0),
+            })
+        });
+        hide();
+        // Windows posts WM_MOUSELEAVE after the window is gone
+        unsafe { set_hover(None) };
+        SW.with(|c| assert_eq!(c.borrow().as_ref().unwrap().hover, None));
     }
 }
