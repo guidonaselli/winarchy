@@ -1,0 +1,171 @@
+//! tar, plain or inside a compressor, and a single compressed file. Both are read from start to end.
+
+use crate::{Damage, Entry, Error, Result, Skip, Target, UNKNOWN, source::Source};
+use std::{
+    io::{self, BufReader, Read, Write},
+    path::Path,
+    time::{Duration, UNIX_EPOCH},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Codec {
+    Plain,
+    Gz,
+    Xz,
+    Zst,
+    Bz2,
+}
+
+impl Codec {
+    pub fn of(start: &[u8]) -> Self {
+        match start {
+            [0x1F, 0x8B, ..] => Self::Gz,
+            [0xFD, b'7', b'z', b'X', b'Z', 0, ..] => Self::Xz,
+            [0x28, 0xB5, 0x2F, 0xFD, ..] => Self::Zst,
+            [b'B', b'Z', b'h', b'1'..=b'9', ..] => Self::Bz2,
+            _ => Self::Plain,
+        }
+    }
+
+    pub(crate) fn open(self, path: &Path) -> Result<Box<dyn Read>> {
+        let file = BufReader::with_capacity(64 << 10, Source::open(path)?);
+        Ok(match self {
+            Self::Plain => Box::new(file),
+            // several streams one after another are one file
+            Self::Gz => Box::new(flate2::read::MultiGzDecoder::new(file)),
+            Self::Xz => Box::new(lzma_rust2::XzReader::new(file, true)),
+            Self::Zst => Box::new(zstd::stream::read::Decoder::with_buffer(file)?),
+            Self::Bz2 => Box::new(bzip2::read::MultiBzDecoder::new(file)),
+        })
+    }
+}
+
+fn read_failure(error: io::Error) -> Error {
+    match error.kind() {
+        io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidInput | io::ErrorKind::Other => Error::Damaged(error.to_string()),
+        _ => error.into(),
+    }
+}
+
+/// True when the decompressed content starts like a tar.
+pub(crate) fn holds_tar(codec: Codec, path: &Path) -> bool {
+    let mut block = [0; 512];
+    codec.open(path).ok().is_some_and(|mut reader| reader.read_exact(&mut block).is_ok()) && &block[257..262] == b"ustar"
+}
+
+fn pour(reader: &mut dyn Read, output: &mut dyn Write) -> Result<()> {
+    let mut block = vec![0; 64 << 10];
+    loop {
+        match reader.read(&mut block) {
+            Ok(0) => return Ok(()),
+            Ok(count) => output.write_all(&block[..count])?,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(read_failure(error)),
+        }
+    }
+}
+
+pub struct Tar {
+    codec: Codec,
+    path: std::path::PathBuf,
+    /// A single compressed file, not a tar.
+    single: bool,
+    pub entries: Vec<Entry>,
+    /// The list stops where the archive stops making sense.
+    pub cut: Option<String>,
+}
+
+fn entry_of(item: &tar::Entry<'_, Box<dyn Read>>) -> Entry {
+    let header = item.header();
+    let kind = header.entry_type();
+    let mut entry = Entry::new(&String::from_utf8_lossy(&item.path_bytes()), kind.is_dir(), item.size());
+    entry.modified = header.mtime().ok().map(|seconds| UNIX_EPOCH + Duration::from_secs(seconds));
+    if kind.is_symlink() || kind.is_hard_link() {
+        entry.skip = Some(Skip::Link);
+    } else if !kind.is_file() && !kind.is_dir() && !kind.is_contiguous() && !kind.is_gnu_sparse() {
+        entry.skip = Some(Skip::Special);
+    }
+    entry
+}
+
+impl Tar {
+    /// Lists a tar, which means reading it all; `check` is where a long one is canceled.
+    pub fn open(path: &Path, codec: Codec, check: &dyn Fn() -> Result<()>) -> Result<Self> {
+        let mut entries = Vec::new();
+        let mut cut = None;
+        let mut archive = tar::Archive::new(codec.open(path)?);
+        for item in archive.entries().map_err(read_failure)? {
+            check()?;
+            match item {
+                Ok(item) => entries.push(entry_of(&item)),
+                Err(error) => {
+                    cut = Some(error.to_string());
+                    break;
+                }
+            }
+        }
+        if let Some(why) = cut.clone().filter(|_| entries.is_empty()) {
+            return Err(Error::Damaged(why));
+        }
+        Ok(Self { codec, path: path.to_path_buf(), single: false, entries, cut })
+    }
+
+    /// A lone `.gz`, `.xz`, `.zst` or `.bz2`: one file, named after the archive.
+    pub fn single(path: &Path, codec: Codec) -> Self {
+        let name = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+        let mut entry = Entry::new(&name, false, UNKNOWN);
+        entry.packed = path.metadata().map_or(0, |m| m.len());
+        entry.modified = path.metadata().and_then(|m| m.modified()).ok();
+        Self { codec, path: path.to_path_buf(), single: true, entries: vec![entry], cut: None }
+    }
+
+    pub fn extract(&self, wanted: &dyn Fn(usize) -> bool, target: &dyn Target) -> Result<Vec<Damage>> {
+        let mut damaged = Vec::new();
+        let mut reader = self.codec.open(&self.path)?;
+        if self.single {
+            if wanted(0) {
+                let entry = &self.entries[0];
+                let mut output = target.file(entry)?;
+                match pour(&mut reader, &mut output) {
+                    Ok(()) => output.finish()?,
+                    Err(error @ Error::Damaged(_)) => damaged.push(Damage { name: entry.shown.clone(), why: error.to_string() }),
+                    Err(error) => return Err(error),
+                }
+            }
+            return Ok(damaged);
+        }
+        let Some(last) = (0..self.entries.len()).rev().find(|&i| wanted(i) && self.entries[i].skip.is_none()) else { return Ok(damaged) };
+        let mut archive = tar::Archive::new(reader);
+        let mut items = archive.entries().map_err(read_failure)?;
+        for index in 0..=last {
+            target.check()?;
+            let entry = &self.entries[index];
+            let result = match items.next() {
+                Some(Ok(mut item)) if wanted(index) && entry.skip.is_none() => {
+                    if entry.dir {
+                        target.directory(entry)
+                    } else {
+                        let mut output = target.file(entry)?;
+                        pour(&mut item, &mut output).and_then(|()| output.finish())
+                    }
+                }
+                Some(Ok(_)) => Ok(()),
+                Some(Err(error)) => Err(read_failure(error)),
+                None => Err(Error::Damaged("the archive ends early".into())),
+            };
+            match result {
+                Ok(()) => {}
+                Err(error @ Error::Damaged(_)) => {
+                    // nothing can be found past a broken spot
+                    damaged.extend((index..=last).filter(|&i| wanted(i)).map(|i| Damage { name: self.entries[i].shown.clone(), why: error.to_string() }));
+                    break;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        if let Some(why) = &self.cut {
+            damaged.push(Damage { name: self.path.display().to_string(), why: why.clone() });
+        }
+        Ok(damaged)
+    }
+}

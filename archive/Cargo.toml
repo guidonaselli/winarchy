@@ -1,0 +1,49 @@
+[package]
+name = "winarchy-archive"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+windows-sys = { version = "0.61", features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_SystemInformation",
+    "Win32_System_Time",
+] }
+
+[dependencies.zip]
+version = "=9.10.1"
+default-features = false
+features = ["deflate-flate2-zlib-rs", "deflate64", "aes-crypto", "bzip2", "zstd", "lzma", "xz", "ppmd", "legacy-zip"]
+
+[dependencies.sevenz-rust2]
+version = "=0.30.0"
+default-features = false
+features = ["aes256", "bzip2", "compress", "deflate", "ppmd", "util", "zstd"]
+
+[dependencies.tar]
+version = "0.4"
+default-features = false
+
+[dependencies.flate2]
+version = "1"
+default-features = false
+features = ["zlib-rs"]
+
+[dependencies.lzma-rust2]
+version = "0.27"
+
+[dependencies.zstd]
+version = "0.14"
+
+[dependencies.bzip2]
+version = "0.6"

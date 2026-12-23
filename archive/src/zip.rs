@@ -1,0 +1,188 @@
+//! zip: the list comes from the central directory, and files are decompressed one per core.
+
+use crate::{Damage, Entry, Error, Result, Skip, Target, names, source::Source};
+use std::{
+    io::{self, Read, Write},
+    path::Path,
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use windows_sys::Win32::{
+    Foundation::{FILETIME, SYSTEMTIME},
+    Globalization::{CP_OEMCP, MultiByteToWideChar},
+    System::Time::{SystemTimeToFileTime, TzSpecificLocalTimeToSystemTime},
+};
+use zip::{DateTime, HasZipMetadata, ZipArchive, result::ZipError};
+
+pub struct Zip {
+    archive: ZipArchive<Source>,
+    pub entries: Vec<Entry>,
+    pub comment: String,
+    /// Names that appear more than once: only the last of each can be read.
+    pub repeated: bool,
+}
+
+/// Names without the UTF-8 flag are UTF-8 anyway, or else in the code page of the PC that packed them.
+fn decode(raw: &[u8]) -> String {
+    if let Ok(text) = std::str::from_utf8(raw) {
+        return text.to_string();
+    }
+    let mut wide = vec![0u16; raw.len()];
+    let count = unsafe { MultiByteToWideChar(CP_OEMCP, 0, raw.as_ptr(), raw.len() as i32, wide.as_mut_ptr(), wide.len() as i32) };
+    String::from_utf16_lossy(&wide[..count.max(0) as usize])
+}
+
+/// The date of a zip entry is the wall clock of whoever packed it.
+fn local(time: DateTime) -> Option<SystemTime> {
+    let wall = SYSTEMTIME {
+        wYear: time.year(),
+        wMonth: time.month().into(),
+        wDay: time.day().into(),
+        wHour: time.hour().into(),
+        wMinute: time.minute().into(),
+        wSecond: time.second().into(),
+        ..unsafe { std::mem::zeroed() }
+    };
+    let mut utc: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    let mut ticks: FILETIME = unsafe { std::mem::zeroed() };
+    if unsafe { TzSpecificLocalTimeToSystemTime(std::ptr::null(), &wall, &mut utc) } == 0 || unsafe { SystemTimeToFileTime(&utc, &mut ticks) } == 0 {
+        return None;
+    }
+    let since_1601 = u64::from(ticks.dwHighDateTime) << 32 | u64::from(ticks.dwLowDateTime);
+    let since_1970 = since_1601.checked_sub(116_444_736_000_000_000)?;
+    Some(UNIX_EPOCH + Duration::from_nanos(since_1970.saturating_mul(100)))
+}
+
+fn failure(error: ZipError) -> Error {
+    match error {
+        ZipError::Io(error) => match error.kind() {
+            io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof => Error::Damaged(error.to_string()),
+            _ => error.into(),
+        },
+        ZipError::InvalidPassword => Error::WrongPassword,
+        ZipError::CompressionMethodNotSupported(method) => Error::Unsupported(format!("compression method {method}")),
+        ZipError::UnsupportedArchive(what) if what == ZipError::PASSWORD_REQUIRED => Error::NeedPassword,
+        ZipError::UnsupportedArchive(what) => Error::Unsupported(what.into()),
+        other => Error::Damaged(other.to_string()),
+    }
+}
+
+impl Zip {
+    pub fn open(path: &Path) -> Result<Self> {
+        let source = Source::open(path)?;
+        let archive = ZipArchive::new(source).map_err(failure)?;
+        let mut entries = Vec::with_capacity(archive.len());
+        let metadata = archive.metadata();
+        for index in 0..archive.len() {
+            let item = metadata.entry(index).map_err(failure)?;
+            let name = decode(item.name_raw());
+            let mut entry = Entry::new(&name, item.is_dir(), item.size());
+            entry.packed = item.compressed_size();
+            entry.encrypted = item.encrypted();
+            entry.modified = item.last_modified().and_then(local);
+            // the DOS bits: read-only and hidden
+            entry.attributes = item.external_attributes() & 3;
+            if item.is_symlink() {
+                entry.skip = Some(Skip::Link);
+            }
+            entries.push(entry);
+        }
+        let comment = names::shown(&decode(archive.comment()));
+        let repeated = archive.has_duplicate_names();
+        Ok(Self { archive, entries, comment, repeated })
+    }
+
+    /// The first password that opens `index`. A wrong ZipCrypto one passes 1 in 256 times, so it reads to the sum.
+    fn password<'p>(&self, archive: &mut ZipArchive<Source>, index: usize, passwords: &'p [String]) -> Result<&'p str> {
+        for password in passwords {
+            match archive.by_index_decrypt(index, password.as_bytes()) {
+                Ok(mut file) => {
+                    let aes = file.get_metadata().aes_settings().is_some();
+                    if aes || io::copy(&mut file, &mut io::sink()).is_ok() {
+                        return Ok(password);
+                    }
+                }
+                Err(ZipError::InvalidPassword) => {}
+                Err(error) => return Err(failure(error)),
+            }
+        }
+        Err(if passwords.is_empty() { Error::NeedPassword } else { Error::WrongPassword })
+    }
+
+    /// Fails before anything is written when no password opens the smallest protected file wanted.
+    pub fn check_password(&self, wanted: &dyn Fn(usize) -> bool, passwords: &[String]) -> Result<()> {
+        let smallest = self.entries.iter().enumerate().filter(|(i, e)| e.encrypted && !e.dir && wanted(*i)).min_by_key(|(_, e)| e.packed);
+        match smallest {
+            Some((index, _)) => self.password(&mut self.archive.clone(), index, passwords).map(drop),
+            None => Ok(()),
+        }
+    }
+
+    fn one(&self, archive: &mut ZipArchive<Source>, index: usize, passwords: &[String], target: &dyn Target) -> Result<()> {
+        let entry = &self.entries[index];
+        let mut file = if entry.encrypted {
+            let password = if passwords.len() == 1 { &passwords[0] } else { self.password(archive, index, passwords)? };
+            archive.by_index_decrypt(index, password.as_bytes()).map_err(failure)?
+        } else {
+            archive.by_index(index).map_err(failure)?
+        };
+        let mut output = target.file(entry)?;
+        let mut block = vec![0; 64 << 10];
+        loop {
+            // reading checks the sum at the end; writing is where cancel, pause and the size limit live
+            let count = match file.read(&mut block) {
+                Ok(count) => count,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if matches!(error.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidInput | io::ErrorKind::Other) => {
+                    return Err(Error::Damaged(error.to_string()));
+                }
+                Err(error) => return Err(error.into()),
+            };
+            if count == 0 {
+                break;
+            }
+            output.write_all(&block[..count])?;
+        }
+        output.finish()
+    }
+
+    pub fn extract(&self, wanted: &(dyn Fn(usize) -> bool + Sync), passwords: &[String], target: &dyn Target) -> Result<Vec<Damage>> {
+        self.check_password(wanted, passwords)?;
+        let picked: Vec<usize> = (0..self.entries.len()).filter(|&i| wanted(i) && self.entries[i].skip.is_none()).collect();
+        for &index in picked.iter().filter(|&&i| self.entries[i].dir) {
+            target.directory(&self.entries[index])?;
+        }
+        let files: Vec<usize> = picked.into_iter().filter(|&i| !self.entries[i].dir).collect();
+        let next = AtomicUsize::new(0);
+        let damaged = Mutex::new(Vec::new());
+        let stopped: Mutex<Option<Error>> = Mutex::default();
+        let workers = std::thread::available_parallelism().map_or(4, usize::from).min(files.len().max(1));
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    let mut archive = self.archive.clone();
+                    while stopped.lock().unwrap().is_none() {
+                        let Some(&index) = files.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
+                        match self.one(&mut archive, index, passwords, target) {
+                            Ok(()) => {}
+                            // one bad entry does not spoil the others; anything else ends the job
+                            Err(error @ (Error::Damaged(_) | Error::Unsupported(_))) => {
+                                damaged.lock().unwrap().push(Damage { name: self.entries[index].shown.clone(), why: error.to_string() });
+                            }
+                            Err(error) => {
+                                stopped.lock().unwrap().get_or_insert(error);
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        match stopped.into_inner().unwrap() {
+            Some(error) => Err(error),
+            None => Ok(damaged.into_inner().unwrap()),
+        }
+    }
+}

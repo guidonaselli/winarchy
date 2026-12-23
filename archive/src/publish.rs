@@ -1,0 +1,269 @@
+//! Extraction happens in a hidden folder next to the destination and is moved into place at the end.
+//! A journal says what to put back if the process dies half way. Nothing it did not write is ever removed.
+
+use crate::{Error, Result, names};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{BufRead, BufReader, Write},
+    os::windows::{ffi::OsStrExt, fs::MetadataExt},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, MoveFileExW, SetFileAttributesW};
+
+const PREFIX: &str = ".winarchy-extract-";
+// an antivirus may hold a file just written for a moment
+const PATIENCE: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Conflict {
+    Replace,
+    Skip,
+    KeepBoth,
+}
+
+pub enum Layout<'a> {
+    /// A single top item as it is, otherwise a folder called `name`.
+    Smart { name: &'a str },
+    /// Always a folder called `name`.
+    Folder { name: &'a str },
+    /// Straight into the destination, deciding what happens to names that are taken.
+    Into(Conflict),
+}
+
+#[derive(Debug, Default)]
+pub struct Published {
+    /// What now exists and did not before: what Undo sends to the Recycle Bin.
+    pub created: Vec<PathBuf>,
+    pub replaced: usize,
+    pub skipped: usize,
+}
+
+#[derive(Serialize, Deserialize)]
+enum Line {
+    Staging(PathBuf),
+    Apart(PathBuf, PathBuf),
+    Done,
+}
+
+pub struct Staging {
+    pub folder: PathBuf,
+    destination: PathBuf,
+    record: PathBuf,
+    journal: Option<File>,
+}
+
+fn wide(path: &Path) -> Vec<u16> {
+    path.as_os_str().encode_wide().chain([0]).collect()
+}
+
+fn set_attributes(path: &Path, attributes: u32) {
+    unsafe { SetFileAttributesW(wide(path).as_ptr(), attributes) };
+}
+
+/// Never overwrites: a name that showed up meanwhile is an error.
+fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        if unsafe { MoveFileExW(wide(from).as_ptr(), wide(to).as_ptr(), 0) } != 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        if Instant::now() > deadline || to.symlink_metadata().is_ok() {
+            return Err(error);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn taken(path: &Path) -> bool {
+    path.symlink_metadata().is_ok()
+}
+
+/// Moves `from` to `folder\name`, or to `name (2)` and so on.
+fn move_beside(from: &Path, folder: &Path, name: &str, dir: bool) -> Result<PathBuf> {
+    let mut to = folder.join(name);
+    let mut number = 1;
+    loop {
+        if !taken(&to) {
+            match move_new(from, &to) {
+                Ok(()) => return Ok(to),
+                Err(error) if !taken(&to) => return Err(error.into()),
+                Err(_) => {}
+            }
+        }
+        number += 1;
+        if number > 10_000 {
+            return Err(Error::Unsupported(format!("too many copies of {name}")));
+        }
+        to = folder.join(names::numbered(name, number, dir));
+    }
+}
+
+fn is_plain_folder(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|m| m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
+}
+
+impl Staging {
+    pub fn new(destination: &Path, records: &Path) -> Result<Self> {
+        fs::create_dir_all(records)?;
+        let id = format!("{}-{:x}", std::process::id(), std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos()));
+        let record = records.join(&id);
+        let mut journal = OpenOptions::new().append(true).create_new(true).open(&record)?;
+        journal.lock()?;
+        let folder = destination.join(format!("{PREFIX}{id}"));
+        write_line(&mut journal, &Line::Staging(folder.clone()))?;
+        if let Err(error) = fs::create_dir(&folder) {
+            drop(journal);
+            let _ = fs::remove_file(&record);
+            return Err(error.into());
+        }
+        set_attributes(&folder, FILE_ATTRIBUTE_HIDDEN);
+        Ok(Self { folder, destination: destination.to_path_buf(), record, journal: Some(journal) })
+    }
+
+    pub fn publish(mut self, layout: Layout) -> Result<Published> {
+        let mut published = Published::default();
+        let items: Vec<fs::DirEntry> = fs::read_dir(&self.folder)?.collect::<std::io::Result<_>>()?;
+        match layout {
+            Layout::Smart { .. } if items.len() == 1 => {
+                let name = items[0].file_name().to_string_lossy().into_owned();
+                let dir = items[0].file_type()?.is_dir();
+                published.created.push(move_beside(&items[0].path(), &self.destination, &name, dir)?);
+            }
+            Layout::Smart { name } | Layout::Folder { name } => {
+                set_attributes(&self.folder, FILE_ATTRIBUTE_NORMAL);
+                published.created.push(move_beside(&self.folder, &self.destination, &names::component(name), true)?);
+            }
+            Layout::Into(conflict) => {
+                let apart = self.apart();
+                let (from, to) = (self.folder.clone(), self.destination.clone());
+                self.merge(&from, &to, conflict, &apart, &mut published)?;
+            }
+        }
+        self.commit();
+        Ok(published)
+    }
+
+    fn apart(&self) -> PathBuf {
+        let mut name = self.folder.clone().into_os_string();
+        name.push("-old");
+        name.into()
+    }
+
+    fn merge(&mut self, from: &Path, to: &Path, conflict: Conflict, apart: &Path, published: &mut Published) -> Result<()> {
+        for item in fs::read_dir(from)?.collect::<std::io::Result<Vec<_>>>()? {
+            let (source, target) = (item.path(), to.join(item.file_name()));
+            let name = item.file_name().to_string_lossy().into_owned();
+            let dir = item.file_type()?.is_dir();
+            if !taken(&target) {
+                move_new(&source, &target)?;
+                published.created.push(target);
+            } else if dir && is_plain_folder(&target) {
+                self.merge(&source, &target, conflict, apart, published)?;
+            } else {
+                let same_kind = !dir && target.symlink_metadata().is_ok_and(|m| m.is_file());
+                match conflict {
+                    Conflict::Skip => published.skipped += 1,
+                    Conflict::Replace if same_kind => {
+                        fs::create_dir_all(apart)?;
+                        let old = apart.join(format!("{}", published.replaced));
+                        write_line(self.journal.as_mut().unwrap(), &Line::Apart(target.clone(), old.clone()))?;
+                        move_new(&target, &old)?;
+                        move_new(&source, &target)?;
+                        published.replaced += 1;
+                    }
+                    _ => published.created.push(move_beside(&source, to, &name, dir)?),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn commit(&mut self) {
+        let Some(mut journal) = self.journal.take() else { return };
+        let done = write_line(&mut journal, &Line::Done).is_ok();
+        drop(journal);
+        if done && discard(&self.apart()) && discard(&self.folder) {
+            let _ = fs::remove_file(&self.record);
+        }
+    }
+}
+
+impl Drop for Staging {
+    // canceled or failed: put back what was set aside and remove only what was extracted
+    fn drop(&mut self) {
+        if self.journal.take().is_some() {
+            roll_back(&self.record);
+        }
+    }
+}
+
+fn write_line(journal: &mut File, line: &Line) -> Result<()> {
+    let mut text = serde_json::to_vec(line).map_err(std::io::Error::from)?;
+    text.push(b'\n');
+    journal.write_all(&text)?;
+    journal.sync_data()?;
+    Ok(())
+}
+
+/// True once `path` is gone. Read-only files the archive declared are cleared first.
+fn discard(path: &Path) -> bool {
+    fs::remove_dir_all(path).is_ok() || !taken(path)
+}
+
+fn ours(path: &Path, record: &Path, suffix: &str) -> bool {
+    path.file_name().zip(record.file_name()).is_some_and(|(name, id)| name.to_str() == Some(&format!("{PREFIX}{}{suffix}", id.to_string_lossy())))
+}
+
+fn roll_back(record: &Path) {
+    let Ok(file) = File::open(record) else { return };
+    let lines: Vec<Line> = BufReader::new(file).lines().map_while(std::io::Result::ok).filter_map(|line| serde_json::from_str(&line).ok()).collect();
+    let Some(staging) = lines.iter().find_map(|line| match line {
+        Line::Staging(path) if ours(path, record, "") => Some(path.clone()),
+        _ => None,
+    }) else {
+        let _ = fs::remove_file(record);
+        return;
+    };
+    let done = lines.iter().any(|line| matches!(line, Line::Done));
+    let mut apart = staging.clone().into_os_string();
+    apart.push("-old");
+    let apart = PathBuf::from(apart);
+    let mut clean = true;
+    for (index, line) in lines.iter().enumerate().rev() {
+        let Line::Apart(target, old) = line else { continue };
+        if done || !taken(old) || !old.starts_with(&apart) {
+            continue;
+        }
+        // what the job put there goes back to staging before the original returns
+        if taken(target) && move_new(target, &staging.join(format!(".returned-{index}"))).is_err() {
+            clean = false;
+            continue;
+        }
+        clean &= move_new(old, target).is_ok();
+    }
+    // the folder of originals is only removed empty, unless the job finished
+    clean &= if done { discard(&apart) } else { fs::remove_dir(&apart).is_ok() || !taken(&apart) };
+    if clean && discard(&staging) {
+        let _ = fs::remove_file(record);
+    }
+}
+
+/// Undoes what killed jobs left. Only what a journal names, never what is found by name.
+pub fn recover(records: &Path) {
+    let Ok(entries) = fs::read_dir(records) else { return };
+    for record in entries.flatten().map(|entry| entry.path()) {
+        let Ok(file) = OpenOptions::new().read(true).append(true).open(&record) else { continue };
+        // locked: that job is still running
+        if file.try_lock().is_err() {
+            continue;
+        }
+        let newborn = file.metadata().is_ok_and(|m| m.len() == 0 && m.modified().is_ok_and(|at| at.elapsed().is_ok_and(|age| age < Duration::from_secs(60))));
+        drop(file);
+        if !newborn {
+            roll_back(&record);
+        }
+    }
+}
