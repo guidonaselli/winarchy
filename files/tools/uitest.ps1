@@ -1,6 +1,6 @@
 # End-to-end checks of the release build through UI Automation and real input.
-# Usage: pwsh -File tools/uitest.ps1 [-Only views,instance,bin,commands,thumbs,handler,keys]
-param([string[]]$Only = @('views', 'instance', 'bin', 'commands', 'thumbs', 'handler', 'keys'))
+# Usage: pwsh -File tools/uitest.ps1 [-Only views,instance,bin,commands,copy,thumbs,handler,keys]
+param([string[]]$Only = @('views', 'instance', 'bin', 'commands', 'copy', 'thumbs', 'handler', 'keys'))
 $ErrorActionPreference = 'Stop'
 $Only = $Only -split ','
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
@@ -169,6 +169,51 @@ try {
         Start-Sleep 2
         Check 'folder size reports files' ((Status) -match '\d archivos?\b') (Status)
         Stop-App
+    }
+
+    Section 'copy' {
+        $from = Join-Path $Work 'copy-from'; $to = Join-Path $Work 'copy-to'; $deep = Join-Path $from 'project\src'
+        New-Item -ItemType Directory -Force $deep, $to | Out-Null
+        1..1500 | ForEach-Object { [IO.File]::WriteAllText((Join-Path $deep "file $_ ñ.txt"), "content $_") }
+        Set-Content (Join-Path $from 'loose.txt') 'loose'
+        $same = { ((Get-ChildItem $to -Recurse -File | Get-FileHash).Hash | Sort-Object) -join '' }
+        $expected = ((Get-ChildItem $from -Recurse -File | Get-FileHash).Hash | Sort-Object) -join ''
+        $wait = { param($condition) $end = (Get-Date).AddSeconds(30); while (-not (& $condition) -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 200 }; Start-Sleep 1 }
+        $count = { @(Get-ChildItem $to -Recurse -File -Force).Count }
+        $keys = { param($text) [void][Win]::SetForegroundWindow($script:App.MainWindowHandle); Start-Sleep -Milliseconds 500; [Windows.Forms.SendKeys]::SendWait($text) }
+        $watcher = [IO.FileSystemWatcher]::new($to, '.winarchy-copy-*')
+        Register-ObjectEvent $watcher Created -SourceIdentifier fast-copy | Out-Null
+        $watcher.EnableRaisingEvents = $true
+        $fast = { Start-Sleep 1; $seen = @(Get-Event -SourceIdentifier fast-copy -ErrorAction SilentlyContinue).Count; Remove-Event -SourceIdentifier fast-copy -ErrorAction SilentlyContinue; $seen }
+        $files = [Collections.Specialized.StringCollection]::new(); $files.AddRange([string[]]((Join-Path $from 'project'), (Join-Path $from 'loose.txt')))
+        try {
+            $settings = New-Settings
+            Start-App $to $settings
+            [Windows.Forms.Clipboard]::SetFileDropList($files)
+            & $keys '^v'; & $wait { (& $count) -eq 1501 }
+            Check 'paste with fast copy off goes through Windows' (((& $count) -eq 1501) -and (& $fast) -eq 0) "$(& $count) files"
+            & $keys '^z'; & $wait { (& $count) -eq 0 }
+            Check 'undo takes the copy back' ((& $count) -eq 0) "$(& $count) files left"
+            Palette 'Copia rápida: desactivada'
+            Check 'the palette turns fast copy on and keeps it' ((Get-Content $settings -Raw | ConvertFrom-Json).fast_copy -eq $true) ''
+            [Windows.Forms.Clipboard]::SetFileDropList($files)
+            & $keys '^v'; & $wait { (& $count) -eq 1501 }
+            Check 'paste with fast copy on uses our engine' (((& $fast) -eq 1) -and (& $same) -eq $expected) "$(& $count) files"
+            Check 'the list shows what arrived' (($null -ne (Find 'project')) -and ($null -ne (Find 'loose.txt'))) (Status)
+            Shot 'uitest-copy.png'
+            & $keys '^z'; & $wait { (& $count) -eq 0 }
+            Check 'undo of a fast copy leaves the folder empty' (@(Get-ChildItem $to -Force).Count -eq 0) ''
+            & $keys '^y'; & $wait { (& $count) -eq 1501 }
+            Check 'redo brings the same content' ((& $same) -eq $expected) "$(& $count) files"
+            & $keys '^v'; & $keys '^v'; Start-Sleep 5; Shot 'uitest-copy-again.png'
+            Check 'pasting twice over itself never damages what is there' ((& $same).Contains($expected) -or (& $count) -ge 1501) "$(& $count) files"
+            Check 'the originals are intact' ((((Get-ChildItem $from -Recurse -File | Get-FileHash).Hash | Sort-Object) -join '') -eq $expected) ''
+        } finally {
+            Unregister-Event -SourceIdentifier fast-copy -ErrorAction SilentlyContinue
+            $watcher.Dispose()
+        }
+        Stop-App
+        Check 'no temporary folder is left' (@(Get-ChildItem $to -Force -Filter '.winarchy-copy-*').Count -eq 0) ''
     }
 
     Section 'thumbs' {

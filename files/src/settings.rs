@@ -26,6 +26,8 @@ pub struct Settings {
     #[serde(default)]
     pub places_list: bool,
     #[serde(default)]
+    pub fast_copy: bool,
+    #[serde(default)]
     pub terminal: String,
     #[serde(default)]
     pub sidebar_width: f64,
@@ -103,7 +105,7 @@ mod tests {
     #[test]
     fn tolerates_partial_and_invalid_json() {
         let partial: Settings = serde_json::from_str(r#"{"show_hidden": true}"#).unwrap();
-        assert_eq!(partial, Settings { show_hidden: true, sort: String::new(), descending: false, language: String::new(), hide_extensions: false, layout: String::new(), group: String::new(), hide_pane: false, places_list: false, terminal: String::new(), sidebar_width: 0.0, size_width: 0.0, modified_width: 0.0, pinned: Vec::new(), favorites: Vec::new(), tags: Default::default() });
+        assert_eq!(partial, Settings { show_hidden: true, sort: String::new(), descending: false, language: String::new(), hide_extensions: false, layout: String::new(), group: String::new(), hide_pane: false, places_list: false, fast_copy: false, terminal: String::new(), sidebar_width: 0.0, size_width: 0.0, modified_width: 0.0, pinned: Vec::new(), favorites: Vec::new(), tags: Default::default() });
         assert!(serde_json::from_str::<Settings>("not json").is_err());
     }
 
