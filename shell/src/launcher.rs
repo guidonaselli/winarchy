@@ -10,6 +10,7 @@ use crate::layout::{px, R};
 use crate::start_model::{App, Edit};
 use crate::text::{BOLD, REGULAR};
 use crate::theme::{highlight, readable, rgb, Theme};
+use crate::tune::space;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -285,7 +286,7 @@ unsafe fn monitor_under_mouse() -> RECT {
 }
 
 fn height(rows: usize, scale: f32) -> i32 {
-    px(2 * PAD_DIP + HEAD_DIP + FOOT_DIP + ROW_DIP * rows.max(1) as i32, scale)
+    px(2 * PAD_DIP + space(HEAD_DIP) + space(FOOT_DIP) + space(ROW_DIP) * rows.max(1) as i32, scale)
 }
 
 fn picture_size(scale: f32) -> (i32, i32) {
@@ -383,8 +384,9 @@ unsafe fn place(o: Opening, r: RECT, scale: f32) -> Option<HWND> {
     menu.uses = USES.lock().unwrap().clone();
     let h = height(menu.rows.len().min(MAX_ROWS), scale);
     let top = r.top + ((r.bottom - r.top - h) / 2).max(px(MIN_TOP_DIP, scale));
-    let room = (r.bottom - px(PAD_DIP, scale) - top - height(1, scale)) / px(ROW_DIP, scale) + 1;
+    let room = (r.bottom - px(PAD_DIP, scale) - top - height(1, scale)) / px(space(ROW_DIP), scale) + 1;
     menu.visible = MAX_ROWS.min(room.max(1) as usize);
+    menu.scroll_to_sel();
     let mut at = POINT::default();
     let _ = GetCursorPos(&mut at);
     let (hwnd, veil) = with(|m| {
@@ -586,9 +588,9 @@ fn geometry(l: &Launcher, wide: f32, scale: f32) -> Geo {
     let (rows, pictured) = (shown(l).len(), l.pictured());
     let tall = rows.max(if pictured { PIC_ROWS } else { 1 });
     let w = px(NARROW_DIP, scale) + ((px(WIDE_DIP, scale) - px(NARROW_DIP, scale)) as f32 * ease(wide)).round() as i32;
-    let (pad, row) = (px(PAD_DIP, scale), px(ROW_DIP, scale));
+    let (pad, row) = (px(PAD_DIP, scale), px(space(ROW_DIP), scale));
     let h = height(tall, scale);
-    let head = R { x: pad, y: pad, w: w - 2 * pad, h: px(HEAD_DIP, scale) };
+    let head = R { x: pad, y: pad, w: w - 2 * pad, h: px(space(HEAD_DIP), scale) };
     let first = head.y + head.h;
     let foot_y = first + row * tall as i32;
     let (pic_w, pic_h) = picture_size(scale);
@@ -609,6 +611,11 @@ fn shown(l: &Launcher) -> std::ops::Range<usize> {
 }
 
 fn footer(l: &Launcher) -> String {
+    // con lo elegido fuera de la vista, Enter solo lo muestra
+    let seen = shown(l).contains(&l.sel);
+    if l.armed && seen {
+        return t(K::MenuKeysArmed).to_owned();
+    }
     let keys = t(if l.searching() {
         K::MenuKeysSearch
     } else if l.at_root() {
@@ -616,8 +623,10 @@ fn footer(l: &Launcher) -> String {
     } else {
         K::MenuKeysInside
     });
-    let more = l.selected().is_some_and(|r| has_more(l.entry(r)));
-    if more { format!("{keys}   {}", t(K::MenuMore)) } else { keys.to_owned() }
+    let chosen = l.selected().filter(|_| seen).map(|r| l.entry(r));
+    let open = chosen.map(|_| t(K::MenuKeysOpen));
+    let more = chosen.filter(|e| has_more(e)).map(|_| t(K::MenuMore));
+    open.into_iter().chain([keys]).chain(more).collect::<Vec<_>>().join("   ")
 }
 
 fn paint() {
@@ -681,7 +690,13 @@ unsafe fn draw(m: &Menu) -> Option<Drawn> {
         fill_round_a(buf, stride, h, R { x: head.x + took + px(1, scale), y: head.y + head.h / 2 - px(10, scale), w: px(2, scale).max(1), h: px(20, scale) }, 0, accent, 1.0);
     }
 
-    let mut nodes = Vec::new();
+    let bounds = |r: &R| accesskit::Rect::new(r.x as f64, r.y as f64, (r.x + r.w) as f64, (r.y + r.h) as f64);
+    let mut search = accesskit::Node::new(accesskit::Role::SearchInput);
+    let place = t(if l.at_root() { K::MenuSearch } else { K::MenuSearchHere });
+    search.set_label(if crumb.is_empty() { place.to_owned() } else { format!("{crumb}, {place}") });
+    search.set_value(query.as_str());
+    search.set_bounds(bounds(&g.head));
+    let mut nodes = vec![("search".to_owned(), search)];
     let mut focus = None;
     for (r, i) in g.rows.iter().zip(shown(l)) {
         let row = &l.rows[i];
@@ -732,10 +747,11 @@ unsafe fn draw(m: &Menu) -> Option<Drawn> {
 
         let key = row.path.iter().map(usize::to_string).collect::<Vec<_>>().join(".");
         let mut node = accesskit::Node::new(if e.header { accesskit::Role::Label } else { accesskit::Role::MenuItem });
-        let name = if hint.is_empty() { e.text.clone() } else { format!("{}, {hint}", e.text) };
+        let state = if e.current { t(K::MenuCurrent) } else { "" };
+        let name = [e.text.as_str(), hint, state].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ");
         // un Label toma su nombre del valor
         if e.header { node.set_value(name) } else { node.set_label(name) }
-        node.set_bounds(accesskit::Rect::new(r.x as f64, r.y as f64, (r.x + r.w) as f64, (r.y + r.h) as f64));
+        node.set_bounds(bounds(r));
         node.set_position_in_set(i + 1);
         node.set_size_of_set(l.rows.len());
         if !e.header {
@@ -753,7 +769,7 @@ unsafe fn draw(m: &Menu) -> Option<Drawn> {
         let text = t(if l.asks_to_type() {
             K::MenuTypeFiles
         } else if l.waiting() { K::MenuWaiting } else if l.searching() { K::MenuNothing } else { K::MenuEmpty });
-        ink(buf, (stride, h), REGULAR, R { x: g.head.x + inset, y: g.head.y + g.head.h, w: g.head.w - 2 * inset, h: px(ROW_DIP, scale) }, text, family, scale, muted, font, DT_LEFT);
+        ink(buf, (stride, h), REGULAR, R { x: g.head.x + inset, y: g.head.y + g.head.h, w: g.head.w - 2 * inset, h: px(space(ROW_DIP), scale) }, text, family, scale, muted, font, DT_LEFT);
         let mut node = accesskit::Node::new(accesskit::Role::Label);
         node.set_value(text);
         nodes.push(("empty".into(), node));
@@ -771,7 +787,7 @@ unsafe fn draw(m: &Menu) -> Option<Drawn> {
         }
     }
     if l.rows.len() > l.visible {
-        let track = g.rows.len() as i32 * px(ROW_DIP, scale);
+        let track = g.rows.len() as i32 * px(space(ROW_DIP), scale);
         let bar = (track * l.visible as i32 / l.rows.len() as i32).max(px(24, scale));
         let y = g.head.y + g.head.h + (track - bar) * l.top as i32 / (l.rows.len() - l.visible) as i32;
         fill_round_a(buf, stride, h, R { x: g.rows[0].x + g.rows[0].w + px(3, scale), y, w: px(3, scale), h: bar }, px(2, scale), fg, 0.30);

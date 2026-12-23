@@ -6,6 +6,7 @@
   -Entries tries every entry of the Winarchy menu instead, against the full stack: it also maps this PC's komorebi, WezTerm, ShareX and YASB (its tray hook),
   and ends with the ones that lock, sign out, restart and shut down, checked in the guest's event log.
   -Only <regex> tries just the entries whose path matches (Tiling > Layout), without the power ones.
+  -Notifications opens a controlled toast from its popup and from the Win+N panel instead.
   Results and screenshots land in <Out>\<timestamp>-menu\.
 #>
 [CmdletBinding()]
@@ -14,7 +15,8 @@ param(
     [string]$Index = (Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'index\target\release\winarchy-index.exe'),
     [string]$Out = (Join-Path $env:TEMP 'winarchy-sandbox'),
     [switch]$Entries,
-    [string]$Only
+    [string]$Only,
+    [switch]$Notifications
 )
 $ErrorActionPreference = 'Stop'
 if ($Only) { $Entries = $true }
@@ -28,6 +30,12 @@ New-Item -ItemType Directory -Path "$run\bin" -Force | Out-Null
 Copy-Item (Join-Path $PSScriptRoot 'Probe-Menu*.ps1'), (Join-Path $PSScriptRoot 'Menu-Keys.ps1'), "$root\versions.lock.toml", "$root\games.toml" $run
 Copy-Item $Shell "$run\bin\winarchy-shell.exe"
 Copy-Item $Index "$run\bin\winarchy-index.exe"
+# el theme.ini de esta PC puede ser anterior a la plantilla
+& (Import-Module "$root\module\Winarchy" -Force -PassThru) {
+    $dir = Join-Path (Get-WinarchyThemesDir) 'gruvbox'
+    $theme = Expand-WinarchyThemePalette -Theme (Import-WinarchyToml (Join-Path $dir 'theme.toml'))
+    Invoke-WinarchyTemplate "$(Get-WinarchyRoot)\templates\ahk-theme.ini.tpl" (Build-WinarchyThemeContext -Theme $theme -ThemeDir $dir)
+} | Set-Content "$run\theme.ini"
 $maps = [ordered]@{ "$root\config" = 'C:\src\config'; "$root\assets" = 'C:\src\assets'; "$root\themes" = 'C:\src\themes'; "$root\module" = 'C:\src\module'; "$root\bin" = 'C:\src\bin'; "$root\scripts" = 'C:\src\scripts'; $ahk = 'C:\ahk'; $PSHOME = 'C:\pwsh' }
 if ($Entries) {
     $maps["$root\templates"] = 'C:\src\templates'; $maps["$root\vendor"] = 'C:\src\vendor'; $maps[$ahk] = 'C:\Program Files\AutoHotkey\v2'
@@ -64,7 +72,7 @@ function Test-Power([string]$Entry, [string]$Test) {
 $bad = 0
 try {
     Connect-Guest
-    $probe = if ($Entries) { 'Probe-MenuEntries.ps1' } else { 'Probe-Menu.ps1' }
+    $probe = if ($Entries) { 'Probe-MenuEntries.ps1' } elseif ($Notifications) { 'Probe-MenuNotifications.ps1' } else { 'Probe-Menu.ps1' }
     $filter = if ($Only) { " -Only `"$Only`"" }
     $code = Invoke-Guest ExistingLogin "powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\sandbox\$probe$filter"
     Get-Content (Join-Path $run $(if ($Entries) { 'entries.log' } else { 'menu.log' })) -ErrorAction SilentlyContinue

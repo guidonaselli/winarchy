@@ -152,6 +152,40 @@ fn headers_are_never_chosen_nor_found() {
     assert!(hits("este tema").is_empty());
 }
 
+#[test]
+fn a_choice_scrolled_out_of_sight_is_shown_before_it_runs() {
+    let mut l = open_at(&[1]);
+    l.wheel(3);
+    assert_eq!((l.enter(), l.top), (Act::Changed, 0));
+    assert_eq!(l.enter(), Act::Open("a7".into()));
+
+    l.wheel(3);
+    assert!(l.open_actions(vec![action("x", 1)]) && !l.at_root() && texts(&l).len() == 8);
+    assert!(l.open_actions(vec![action("x", 1)]));
+    assert_eq!(texts(&l), ["x"]);
+
+    let mut l = Launcher::new(serde_json::from_str(TREE).unwrap(), vec![4], 2);
+    l.step(1);
+    assert_eq!((l.enter(), l.armed), (Act::Changed, true));
+    l.wheel(2);
+    assert_eq!(l.enter(), Act::Changed);
+    assert_eq!(l.enter(), Act::Run { index: 7, confirmed: true });
+}
+
+#[test]
+fn a_list_opens_on_the_active_value_and_a_search_on_its_best_match() {
+    let mut l = open_at(&[2, 0]);
+    assert_eq!(l.enter(), Act::Run { index: 4, confirmed: false });
+    typed(&mut l, "o");
+    assert_eq!(l.sel, 0);
+    l.edit(Edit::Clear);
+    assert_eq!(l.sel, 1);
+
+    let kids = (0..9).map(|i| Entry { current: i == 8, ..action(&i.to_string(), i) }).collect();
+    let l = Launcher::new(Entry { kids, ..Default::default() }, Vec::new(), 5);
+    assert_eq!((l.sel, l.top), (8, 4));
+}
+
 fn action(text: &str, run: u32) -> Entry {
     Entry { text: text.into(), run: Some(run), ..Default::default() }
 }
