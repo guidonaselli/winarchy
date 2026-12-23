@@ -15,7 +15,7 @@ function Test-Check([string]$CheckName, [scriptblock]$Test) {
 
 $lock = Import-WinarchyToml -Path (Join-Path $Root 'versions.lock.toml')
 $pins = winget pin list --accept-source-agreements | Out-String -Width 400
-foreach ($pin in (Get-WinarchyCoreVersions -Lock $lock).GetEnumerator() | Where-Object { $_.Key -ne 'AmN.yasb' }) {   # YASB es opcional
+foreach ($pin in (Get-WinarchyCoreVersions -Lock $lock).GetEnumerator() | Where-Object { $_.Key -notin 'AmN.yasb', 'voidtools.Everything' }) {   # opcionales
     $id = $pin.Key; $version = $pin.Value
     Test-Check "$id installed at $version" { (Get-WinGetPackage -Id $id -MatchOption Equals -Source winget).InstalledVersion -eq $version }
     Test-Check "$id pinned" { $pins -match [regex]::Escape($id) }
@@ -39,6 +39,7 @@ if ($profileErrors.Trim()) { "profile errors: $profileErrors" }
 $doctor = & (Join-Path $Root 'bin\winarchy.cmd') doctor *>&1 | Out-String
 $doctor | Set-Content (Join-Path $Out 'doctor.txt')
 $allowed = @('Flow Launcher running')
+if (-not $lock['index']['sha256']) { $allowed += 'file index answers' }   # sin release publicado no hay binario que verificar
 if ($Mode -eq 'coexistence') { $allowed += 'komorebi running', 'native shell running (single instance)', 'AHK winarchy.ahk running', 'autostart registered' }
 foreach ($line in $doctor -split "`r?`n") {
     if ($line -notmatch '^\s*\[XX\] (.+?)\s{2,}') { continue }

@@ -344,7 +344,7 @@ function Invoke-WinarchyDoctor {
     $appRuntime = @(Get-WinarchyFilesRuntime)
     Add-Check 'Windows App Runtime 2.4+ installed' ($appRuntime.Count -gt 0) `
         $(if ($appRuntime) { "Microsoft.WindowsAppRuntime.2 $($appRuntime[0].Version)" } else { 'Winarchy Files will not start' }) `
-        'winget install Microsoft.WindowsAppRuntime.2'
+        '.\install.ps1 -SkipPackages  (winget alone may only download it)'
 
     # --- Terminal profile (informativo) -----------------------------------------------
     $shellTools = @('starship', 'fzf', 'zoxide', 'eza', 'bat')
