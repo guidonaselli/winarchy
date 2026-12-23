@@ -8,6 +8,7 @@
 [CmdletBinding()]
 param(
     [string]$Shell = (Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'shell\target\release\winarchy-shell.exe'),
+    [string]$Index = (Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'index\target\release\winarchy-index.exe'),
     [string]$Out = (Join-Path $env:TEMP 'winarchy-sandbox')
 )
 $ErrorActionPreference = 'Stop'
@@ -20,9 +21,8 @@ $run = Join-Path $Out "$(Get-Date -Format 'yyyyMMdd-HHmmss')-menu"
 New-Item -ItemType Directory -Path "$run\bin" -Force | Out-Null
 Copy-Item (Join-Path $PSScriptRoot 'Probe-Menu.ps1') $run
 Copy-Item $Shell "$run\bin\winarchy-shell.exe"
-$maps = [ordered]@{ "$root\config" = 'C:\src\config'; "$root\assets" = 'C:\src\assets'; "$root\themes" = 'C:\src\themes'; "$root\module" = 'C:\src\module'; "$root\bin" = 'C:\src\bin'; $ahk = 'C:\ahk'; $PSHOME = 'C:\pwsh' }
-$everything = Join-Path $env:ProgramFiles 'Everything'
-if (Test-Path "$everything\Everything.exe") { $maps[$everything] = 'C:\everything' }
+Copy-Item $Index "$run\bin\winarchy-index.exe"
+$maps = [ordered]@{ "$root\config" = 'C:\src\config'; "$root\assets" = 'C:\src\assets'; "$root\themes" = 'C:\src\themes'; "$root\module" = 'C:\src\module'; "$root\bin" = 'C:\src\bin'; "$root\scripts" = 'C:\src\scripts'; $ahk = 'C:\ahk'; $PSHOME = 'C:\pwsh' }
 $folders = $maps.GetEnumerator() | ForEach-Object { "<MappedFolder><HostFolder>$($_.Key)</HostFolder><SandboxFolder>$($_.Value)</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>" }
 $config = "<Configuration><vGPU>Disable</vGPU><Networking>Disable</Networking><MemoryInMB>4096</MemoryInMB><MappedFolders><MappedFolder><HostFolder>$run</HostFolder><SandboxFolder>C:\sandbox</SandboxFolder><ReadOnly>false</ReadOnly></MappedFolder>$(-join $folders)</MappedFolders></Configuration>"
 $id = ((& $wsb start --raw -c $config | Out-String) | ConvertFrom-Json).Id

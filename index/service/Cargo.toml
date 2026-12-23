@@ -1,0 +1,29 @@
+[package]
+name = "winarchy-index"
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+publish.workspace = true
+description = "File index service of Winarchy"
+
+[dependencies]
+index-client = { path = "../client" }
+fmf-contract = { workspace = true }
+fmf-core = { workspace = true }
+fmf-runtime = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+windows-service = "0.8"
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Ioctl",
+  "Win32_System_IO",
+  "Win32_System_Pipes",
+  "Win32_System_SystemInformation",
+] }
+
+[dev-dependencies]
+fmf-runtime = { workspace = true, features = ["testutil"] }

@@ -215,13 +215,18 @@ fn found(names: &[&str]) -> Option<Vec<Found>> {
 }
 
 fn answer(text: &str, found: Option<Vec<Found>>) {
-    *ANSWER.lock().unwrap() = Some(Answer { text: text.into(), found, done: true });
+    answer_while(text, found, true);
+}
+
+fn answer_while(text: &str, found: Option<Vec<Found>>, done: bool) {
+    *ANSWER.lock().unwrap() = Some(Answer { text: text.into(), found, done });
     files_arrived();
 }
 
 fn searchable() -> Opening {
+    let turn_on = Entry { text: "Turn on file search".into(), run: Some(7), danger: true, ..Default::default() };
     let mut o = opening(vec![]);
-    o.root.kids.push(Entry { text: "Files".into(), ic: 0xE8B7, late: crate::launcher_model::FILES.into(), ..Default::default() });
+    o.root.kids.push(Entry { text: "Files".into(), ic: 0xE8B7, late: crate::launcher_model::FILES.into(), kids: vec![turn_on], ..Default::default() });
     o
 }
 
@@ -252,15 +257,19 @@ fn found_files_open_their_actions_and_a_press_never_lands_on_a_row_that_took_its
         assert_eq!((query().as_str(), chosen().as_str()), ("zqx", "zqx two.exe"));
 
         answer("zqx", None);
-        assert!(with_open(|o| o.menu.count() == 0 && o.menu.rows.len() == 1).unwrap(), "a silent engine is said");
+        assert_eq!(chosen(), "Turn on file search", "a silent index offers to be turned on");
+        key(h, VK_RETURN, false);
+        assert!(with(|m| m.open.as_ref().is_some_and(|o| o.menu.armed)).unwrap(), "and asks before doing it");
+        answer_while("zqx", found(&[]), false);
+        assert!(with_open(|o| o.menu.count() == 0 && o.menu.rows.len() == 1).unwrap(), "a disk still being read is said");
         key(h, VK_RETURN, false);
         assert!(with(|m| m.open.is_some()).unwrap());
 
         if let Ok(dir) = std::env::var("WINARCHY_MENU_SHOTS") {
             for name in ["gruvbox", "catppuccin-latte"] {
                 set_theme(&crate::theme::shipped(name));
-                for (state, reply) in [("files", found(&["zqx informe.pdf", "zqx", "zqx planilla final con un nombre largo.xlsx"])), ("files-down", None)] {
-                    answer("zqx", reply);
+                for (state, reply) in [("files", found(&["zqx informe.pdf", "zqx", "zqx planilla final con un nombre largo.xlsx"])), ("files-reading", found(&["zqx informe.pdf"])), ("files-down", None)] {
+                    answer_while("zqx", reply, state != "files-reading");
                     with(|m| m.wide = 1.0);
                     paint();
                     let (px, size) = crate::surface::painted(h).unwrap();

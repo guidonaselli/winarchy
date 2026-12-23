@@ -269,6 +269,35 @@ fn a_silent_engine_is_said_and_never_chosen() {
 }
 
 #[test]
+fn a_silent_engine_offers_the_action_that_starts_it_only_while_it_is_down() {
+    let mut l = with_files();
+    let at = l.files_path().unwrap();
+    l.root.kids[at[0]].kids = vec![action("Turn on file search", 9)];
+    typed(&mut l, "zq");
+    assert!(l.rows.is_empty(), "nobody answered yet");
+    for _ in 0..2 {
+        l.set_files("zq", None, "Down", true, false);
+        assert_eq!(texts(&l), ["Down", "Turn on file search"]);
+        assert_eq!(l.enter(), Act::Run { index: 9, confirmed: false });
+        l.set_files("zq", files(&["zq a.txt"]), "Files", true, false);
+        assert_eq!(texts(&l), ["Files", "zq a.txt"]);
+    }
+    typed(&mut l, "turn on");
+    l.set_files(&l.search.text.clone(), files(&[]), "Files", true, false);
+    assert!(l.rows.is_empty(), "with the engine up there is nothing to turn on");
+}
+
+#[test]
+fn a_disk_still_being_read_is_said_even_without_results() {
+    let mut l = with_files();
+    typed(&mut l, "zq");
+    l.set_files("zq", files(&[]), "Reading", false, false);
+    assert_eq!((texts(&l), l.count(), l.waiting()), (vec!["Reading"], 0, false));
+    l.set_files("zq", files(&["zq a.txt"]), "Files", true, false);
+    assert_eq!(texts(&l), ["Files", "zq a.txt"]);
+}
+
+#[test]
 fn inside_files_only_files_are_searched_and_it_asks_to_type() {
     let mut l = with_files();
     let at = l.rows.len() - 1;

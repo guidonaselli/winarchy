@@ -19,7 +19,7 @@ ahk = "2.0.33"
 # desde entonces (verificado 2026-09-06), así que `update --core` no va a moverlo
 # mientras no vuelvan a taggear. No es un pin olvidado.
 wezterm = "20240203-110809-5046fc22"
-# Backend de la búsqueda de archivos de Flow (SUPER+S: plugin Explorer sobre su índice).
+# Ya no se instala: los archivos los busca el índice propio ([index]). El pin es para quien lo conserva.
 everything = "1.4.1.1032"
 
 # Reglas por aplicacion de la comunidad de komorebi (vendorizado en vendor/asc/).
@@ -57,7 +57,6 @@ sha256 = "c4680fda08b7e188017ceabed65d2d7252e6a0c0a3e0933a00aa54638a3e4f50"
 "ajeetdsouza.zoxide" = true
 "eza-community.eza" = true
 "sharkdp.bat" = true
-"voidtools.Everything" = true
 
 [winget-optional]
 # YASB ya no se instala por defecto (la barra por defecto es la shell nativa); lo instala
@@ -68,6 +67,8 @@ sha256 = "c4680fda08b7e188017ceabed65d2d7252e6a0c0a3e0933a00aa54638a3e4f50"
 # Se instalan a pedido: `winarchy clean` y `winarchy disk`.
 "Builtbybel.FluentCleaner" = true
 "WinDirStat.WinDirStat" = true
+# Winarchy ya no lo usa; si está, `update --core` lo mantiene en su versión fijada.
+"voidtools.Everything" = true
 
 [scoop]
 # Las mismas herramientas pueden venir de scoop en vez de winget. Se declaran por nombre
@@ -92,6 +93,9 @@ sha256 = "fce17d85ad5caec65f5c50e7618745a9cbc7ac1915b59486c35298fe379e3a60"
 [uwphost]
 # SHA256 del winarchy-uwphost.exe adjunto al Release (lo fija el release; docs/RELEASING.md). Sin pin no se instala.
 sha256 = "bab91f4b690d1ffcebefe556f138c93142e6f091afc2c28d51bf86bab2a067c0"
+
+[index]
+# SHA256 del winarchy-index.exe adjunto al Release (lo fija el release; docs/RELEASING.md). Sin pin no se instala.
 
 [files]
 # SHA256 del winarchy-files.exe adjunto al Release (lo fija el release; docs/RELEASING.md). Sin pin no se instala.

@@ -178,14 +178,11 @@ function Set-WinarchyArgusIdentity {
 }
 
 function Set-WinarchyEverythingIdentity {
-    <# Merge en Everything.ini (%APPDATA%, el default del instalador): sin tray icon
+    <# Solo para quien conserva Everything: Winarchy ya no lo instala. Merge en Everything.ini (%APPDATA%, el default del instalador): sin tray icon
        propio ni chequeo de updates. Idempotente y con snapshot previo. #>
     $exe = @("$env:ProgramFiles\Everything\Everything.exe", "${env:ProgramFiles(x86)}\Everything\Everything.exe") |
         Where-Object { Test-Path $_ } | Select-Object -First 1
-    if (-not $exe) {
-        Write-WinarchyWarn 'Everything not installed; identity toggles not applied.'
-        return
-    }
+    if (-not $exe) { return }
     $iniPath = "$env:APPDATA\Everything\Everything.ini"
     $desired = [ordered]@{ show_tray_icon = '0'; check_for_updates_on_startup = '0' }
 
@@ -241,7 +238,7 @@ function Add-WinarchyFlowKeyword {
 
 function Set-WinarchyFlowKeywords {
     <# Keywords scoped de winarchy.ahk, aditivos ("*" sigue siendo la búsqueda global):
-       "app " → plugin Program, "f " → búsqueda de archivos de Explorer sobre Everything.
+       "app " → plugin Program, "f " → búsqueda de archivos de Explorer (sobre Everything si está).
        Quita el plugin Everything legacy. Idempotente y con snapshot previo. #>
     $settingsPath = Get-WinarchyFlowSettingsPath
     $explorerPath = Join-Path "$env:APPDATA\FlowLauncher" 'Settings\Plugins\Flow.Launcher.Plugin.Explorer\Settings.json'
@@ -365,13 +362,13 @@ function Set-WinarchyDefenderExclusions {
     }
     $paths = @(Get-WinarchyDefenderExclusionPaths)
     if ($paths.Count -eq 0) {
-        Write-WinarchyOk 'No ShareX/Everything paths found to exclude yet'
+        Write-WinarchyOk 'No paths found to exclude yet'
         return
     }
     $current = @(Get-WinarchyDefenderExclusions)
     $missing = @($paths | Where-Object { $current -notcontains $_ })
     if ($missing.Count -eq 0) {
-        Write-WinarchyOk 'Defender exclusions already applied (ShareX, Everything)'
+        Write-WinarchyOk 'Defender exclusions already applied'
         return
     }
     try {

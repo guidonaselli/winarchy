@@ -51,6 +51,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 
 [[package]]
+name = "index-client"
+version = "0.1.1"
+dependencies = [
+ "windows-sys",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -267,6 +274,7 @@ name = "winarchy-files"
 version = "0.1.0"
 dependencies = [
  "embed-resource",
+ "index-client",
  "serde",
  "serde_json",
  "windows",

@@ -2413,6 +2413,37 @@ Describe 'Menu actions on the window in front' {
         & $case "${colors}accent_text=#88aacc`non_accent=#ffffff`n" | Should -Be '88aacc ffffff 999999 404040'
     }
 
+    It 'opens the menu on Files, whose only row asks before turning the search on' {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        Invoke-Ahk -Functions 'OpenMainMenu' -Body @'
+WinarchyText(text) => text
+ToggleFlow(*) => 0
+ToggleFlowScoped(*) => 0
+OpenSystemPalette(*) => 0
+OpenPalette(*) => 0
+WindowRows(*) => []
+GetShellPid() => 1
+Winarchy(line) => Say('winarchy ' line)
+WinarchyMenuItemsWithUser() => [{text: 'Appearance'}, {text: 'System'}]
+OpenShellMenu(mode, items, path, fallback) {
+    at := path.Length ? items[path[1] + 1] : {text: '-'}
+    Say(mode ' ' at.text)
+    if mode = 'files'
+        Say(at.late ' ' at.sub.Length ' ' at.sub[1].text ' ' at.sub[1].danger), at.sub[1].action.Call()
+}
+window := {exe: 'notepad.exe', kind: 'normal', hwnd: 1}
+OpenMainMenu('', , 'files')
+OpenMainMenu(window, , 'files')
+OpenMainMenu(window, , 'all')
+OpenMainMenu(window, , 'system')
+OpenMainMenu('', , 'system')
+OpenMainMenu(window, true)
+'@ | Should -Be @(
+            'files Files', 'files 1 Turn on file search 1', 'winarchy index on',
+            'files Files', 'files 1 Turn on file search 1', 'winarchy index on',
+            'all -', 'system System', 'system System', 'menu This window')
+    }
+
     It 'applies a layout picked from the island to the main monitor, wherever the cursor is' {
         if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
         Invoke-Ahk -Functions 'WinarchyLayoutItems', 'SetWorkspaceMode', 'CycleWorkspaceMode', 'FocusedWorkspace', 'WorkspaceModeOf' -Body @'
@@ -4649,6 +4680,102 @@ Describe 'Install-WinarchyShellBinary' {
             $dest = Install-WinarchyShellBinary -Source $Exe
             Test-Path $dest | Should -BeTrue
             Get-WinarchyShellExe | Should -Be $dest
+        }
+    }
+}
+
+Describe 'File index' {
+    BeforeEach {
+        $script:repo = Join-Path $TestDrive "index-$([guid]::NewGuid().ToString('N'))"
+        New-Item -ItemType Directory -Path (Join-Path $script:repo 'state') -Force | Out-Null
+        $script:exe = Join-Path $script:repo 'winarchy-index.exe'
+        Set-Content $script:exe 'fake binary' -NoNewline
+        Set-Content (Join-Path $script:repo 'versions.lock.toml') "[index]`nsha256 = `"$((Get-FileHash $script:exe -Algorithm SHA256).Hash)`""
+    }
+
+    It 'reads its state from the service: <Status>, <Said>' -ForEach @(
+        @{ Image = $null; Status = 'Running'; Said = @(); Code = 0; State = 'Off' }
+        @{ Image = 'C:\other.exe'; Status = 'Running'; Said = @(); Code = 0; State = 'Off' }
+        @{ Image = 'own'; Status = 'Stopped'; Said = @(); Code = 0; State = 'Stopped' }
+        @{ Image = 'own'; Status = 'Running'; Said = @(); Code = 1; State = 'Starting' }
+        @{ Image = 'own'; Status = 'Running'; Said = @("C:`tready`t10", "D:`treading`t0"); Code = 0; State = 'Reading' }
+        @{ Image = 'own'; Status = 'Running'; Said = @("C:`tready`t10", "D:`tfailed`t0"); Code = 0; State = 'Ready' }
+    ) {
+        $fake = Join-Path $script:repo 'fake.cmd'
+        Set-Content $fake (@('@echo off') + ($Said | ForEach-Object { "echo $_" }) + "exit /b $Code")
+        $image = if ($Image -eq 'own') { "`"$fake`" service S-1-5-21-1-2-3-1001" } else { $Image }
+        InModuleScope Winarchy -Parameters @{ Image = $image; Status = $Status; State = $State; Said = $Said } {
+            param($Image, $Status, $State, $Said)
+            Mock Get-ItemProperty { [pscustomobject]@{ ImagePath = $Image } }
+            Mock Get-Service { [pscustomobject]@{ Status = $Status } }
+            $index = Get-WinarchyIndexState
+            $index.State | Should -Be $State
+            $index.Volumes.Count | Should -Be $Said.Count
+            if ($State -ne 'Off') { $index.Sid | Should -Be 'S-1-5-21-1-2-3-1001' }
+            if ($Said) { $index.Volumes[0].Entries | Should -Be 10 }
+        }
+    }
+
+    It 'asks for administrator rights only when something has to change' {
+        InModuleScope Winarchy -Parameters @{ Repo = $script:repo; Exe = $script:exe } {
+            param($Repo, $Exe)
+            Mock Get-WinarchyRoot { $Repo }
+            Mock Invoke-WinarchyIndexElevated { }
+            $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+            Mock Get-WinarchyIndexState { [pscustomobject]@{ State = 'Ready'; Exe = $Exe; Sid = $me; Volumes = @() } }
+            Enable-WinarchyIndex -Source $Exe
+            Should -Invoke Invoke-WinarchyIndexElevated -Times 0 -Exactly
+            Get-Content (Join-Path $Repo 'state\index') | Should -Be 'on'
+
+            Mock Get-WinarchyIndexState { [pscustomobject]@{ State = 'Ready'; Exe = $Exe; Sid = 'S-1-5-21-9-9-9-1'; Volumes = @() } }
+            Enable-WinarchyIndex -Source $Exe
+            Mock Get-WinarchyIndexState { [pscustomobject]@{ State = 'Stopped'; Exe = $Exe; Sid = $me; Volumes = @() } }
+            Enable-WinarchyIndex -Source $Exe
+            Should -Invoke Invoke-WinarchyIndexElevated -Times 2 -Exactly
+        }
+    }
+
+    It 'installs nothing without a pinned SHA256' {
+        InModuleScope Winarchy -Parameters @{ Repo = $script:repo } {
+            param($Repo)
+            Mock Get-WinarchyRoot { $Repo }
+            Mock Invoke-WebRequest { throw 'no network in tests' }
+            Mock Invoke-WinarchyIndexElevated { }
+            Set-Content (Join-Path $Repo 'versions.lock.toml') "[core]`nkomorebi = `"1`""
+            { Enable-WinarchyIndex } | Should -Throw '*no [[]index[]] sha256*'
+            Should -Invoke Invoke-WinarchyIndexElevated -Times 0 -Exactly
+        }
+    }
+
+    It 'an update never brings it back once turned off, and a declined prompt counts as off' {
+        InModuleScope Winarchy -Parameters @{ Repo = $script:repo } {
+            param($Repo)
+            Mock Get-WinarchyRoot { $Repo }
+            Mock Write-WinarchyWarn { }
+            $choice = Join-Path $Repo 'state\index'
+            Mock Enable-WinarchyIndex { throw 'offline' }
+            Update-WinarchyIndex
+            Test-Path $choice | Should -BeFalse
+            Mock Enable-WinarchyIndex { throw [OperationCanceledException]::new('declined') }
+            Mock Get-WinarchyIndexState { [pscustomobject]@{ State = 'Ready' } }
+            Update-WinarchyIndex
+            Test-Path $choice | Should -BeFalse -Because 'the installed one keeps running and still needs its update'
+            Mock Get-WinarchyIndexState { [pscustomobject]@{ State = 'Off' } }
+            Update-WinarchyIndex
+            Get-Content $choice | Should -Be 'off'
+            Update-WinarchyIndex
+            Should -Invoke Enable-WinarchyIndex -Times 3 -Exactly
+        }
+    }
+
+    It 'the step that runs as administrator accepts only a user' {
+        $errors = Join-Path $TestDrive 'index.err'
+        $step = Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts\Set-IndexService.ps1'
+        foreach ($sid in 'S-1-5-18', 'S-1-1-0', 'S-1-5-21-1" run', '') {
+            Remove-Item $errors -ErrorAction SilentlyContinue
+            & (Get-Process -Id $PID).Path -NoProfile -File $step -Action on -Source $script:exe -Sha256 ('0' * 64) -Sid $sid -ErrorFile $errors
+            $LASTEXITCODE | Should -Be 1
+            Get-Content $errors | Should -BeLike 'not a user*'
         }
     }
 }

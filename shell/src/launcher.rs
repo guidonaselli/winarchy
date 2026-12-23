@@ -4,7 +4,7 @@ use crate::dock::{approach, ease, fill_round_a, text_width};
 use crate::i18n::{t, K};
 use crate::komorebi::{tell_ahk_with, WM_MENU_RUN, WM_MENU_SHOWN};
 use crate::center_images::{self as images, Source};
-use crate::everything::{Answer, Found};
+use crate::file_search::{Answer, Found};
 use crate::launcher_model::{Act, Entry, Launcher, Verb};
 use crate::layout::{px, R};
 use crate::start_model::{App, Edit};
@@ -79,7 +79,7 @@ struct Open {
     menu: Launcher,
     apps: Vec<App>,
     previous: HWND,
-    // última búsqueda pedida a Everything
+    // última búsqueda pedida al índice
     asked: Option<(String, std::time::Instant)>,
     // imagen elegida y cuántas veces se la buscó: AHK puede estar generándola
     pic: (String, u32),
@@ -147,7 +147,7 @@ pub fn init(theme: &Theme) {
             *USES.lock().unwrap() = uses;
         }
     });
-    crate::everything::start(Box::new(|answer| {
+    crate::file_search::start(Box::new(|answer| {
         let found = answer.found.clone();
         *ANSWER.lock().unwrap() = Some(answer);
         wake(WM_FILES);
@@ -206,7 +206,11 @@ fn file_entry(f: &Found) -> Entry {
 fn files_arrived() {
     let answer = ANSWER.lock().unwrap().take();
     let Some(a) = answer else { return paint() };
-    let label = t(if a.found.is_some() { K::MenuFiles } else { K::MenuFilesDown });
+    let label = t(match (&a.found, a.done) {
+        (None, _) => K::MenuFilesDown,
+        (_, false) => K::MenuFilesReading,
+        _ => K::MenuFiles,
+    });
     let files = a.found.map(|f| f.iter().map(file_entry).collect());
     let changed = with_open(|open| {
         let quick = open.asked.as_ref().is_some_and(|(_, at)| at.elapsed().as_millis() < QUICK_MS);
@@ -221,7 +225,7 @@ fn ask_files(open: &mut Open) {
     match open.menu.wants_files() {
         None => open.asked = None,
         Some(text) if open.asked.as_ref().is_none_or(|(asked, _)| asked != text) => {
-            crate::everything::ask(text);
+            crate::file_search::ask(text);
             open.asked = Some((text.to_owned(), std::time::Instant::now()));
         }
         Some(_) => {}
@@ -430,6 +434,7 @@ fn dismiss(chosen: Option<(Act, u16)>) {
     let (act, key) = chosen.unwrap_or((Act::None, 0));
     let Some((hwnd, veil)) = with(|m| {
         let open = m.open.take()?;
+        crate::file_search::forget();
         m.leaving = Some(Leaving { open, act, key });
         Some((m.hwnd, m.veil))
     })

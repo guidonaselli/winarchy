@@ -5,6 +5,7 @@
 *.bat text eol=crlf
 
 vendor/asc/*.json -text
+index/vendor/**/golden/*.json -text
 
 *.png binary
 *.ico binary

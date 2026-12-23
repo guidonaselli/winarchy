@@ -87,6 +87,7 @@ function Show-WinarchyHelp {
     shell <status|activate|deactivate>   Replace Explorer with the Winarchy shell at next sign-in (opt-in, reversible; activate needs --yes)
     uwphost [status|on|off|retry]   Open Store apps inside the Winarchy session shell (on by default with
                               shell activate; next sign-in; retry: try again after it gave up)
+    index [status|on|off]     File search service behind the menu and Files (on and off ask for UAC)
     taskbar <hide|autohide|show>   Native Windows taskbar mode (hide: gone, dock only)
     harden [--revert]         Turn off Bing search, ads, suggestions, widgets and tips (HKCU)
     reload                    Reload komorebi, YASB, AHK and Flow
@@ -154,6 +155,18 @@ function Invoke-Winarchy {
         'files' {
             if ($rest -contains '--rollback') { Restore-WinarchyFilesPrevious }
             else { Start-WinarchyFiles -Path ($rest -join ' ') }
+        }
+        'index' {
+            switch ($(if ($rest.Count -ge 1) { $rest[0].ToLower() } else { 'status' })) {
+                'on' { Enable-WinarchyIndex; Write-WinarchyOk 'File index on. The first reading takes a few seconds.' }
+                'off' { Disable-WinarchyIndex; Write-WinarchyOk 'File index off: service, program and data removed.' }
+                'status' {
+                    $index = Get-WinarchyIndexState
+                    Write-WinarchyInfo "File index: $($index.State.ToLower())"
+                    foreach ($v in $index.Volumes) { Write-WinarchyInfo "  $($v.Label) $($v.Health), $($v.Entries.ToString('N0')) files and folders" }
+                }
+                default { throw 'Usage: winarchy index [status|on|off]' }
+            }
         }
         'clean' { Start-WinarchyTool -Name clean }
         'disk' { Start-WinarchyTool -Name disk }

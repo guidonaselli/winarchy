@@ -88,6 +88,10 @@ Invoke-Step 'Restore the Startup app delay to what it was before Winarchy' {
 Invoke-Step 'Remove the "winarchy" skill from AI coding agents' { Uninstall-WinarchySkill } `
     'Skill removed'
 
+Invoke-Step 'Remove the file index service (asks for administrator rights)' {
+    if ((Get-WinarchyIndexState).State -ne 'Off') { Disable-WinarchyIndex }
+} 'File index checked'
+
 Invoke-Step 'Remove the Winarchy commands from the Start menu' { Remove-WinarchyPalette } `
     'Command palette removed'
 

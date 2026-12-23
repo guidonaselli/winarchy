@@ -453,7 +453,7 @@ impl Prompt {
             Prompt::CopyTo => "Copy to this folder",
             Prompt::MoveTo => "Move to this folder",
             Prompt::Palette => "Run command",
-            Prompt::Search => "Search in this folder (Windows index)",
+            Prompt::Search => "Search in this folder and its subfolders",
         }
     }
 
@@ -592,7 +592,7 @@ enum Message {
     MoveTab(isize),
     RunPalette,
     IndexSearch,
-    IndexSearched(u64, Result<Vec<PathBuf>, String>),
+    IndexSearched((u64, u64), Result<directory::Hits, String>),
     SwitchTab(usize),
     ToggleRecursive,
     ToggleHidden,
@@ -652,6 +652,7 @@ enum Message {
     Clip(bool),
     Refresh,
     Focus(bool),
+    FocusList(bool),
     // Only sent while measuring: false once the list is laid out, true once it is on screen.
     Settled(bool),
     PromptFocused,
@@ -779,12 +780,14 @@ struct Explorer {
     sidebar_width: f64,
     sidebar_drag: Option<(f64, f64)>,
     recursive: bool,
+    search_note: &'static str,
     sort: SortKey,
     descending: bool,
     new_folder_name: String,
     transfer_destination: String,
     path: PathBuf,
     load_generation: u64,
+    search_generation: u64,
     entries: Vec<std::sync::Arc<Entry>>,
     selected: HashSet<PathBuf>,
     deleting: bool,
@@ -902,12 +905,14 @@ impl Component for Explorer {
             searching: false,
             window_width: DEFAULT_LIST_WIDTH + SIDEBAR_DEFAULT_WIDTH + SPLITTER_WIDTH + SCROLL_ALLOWANCE + 2.0 * WINDOW_MARGIN,
             recursive: false,
+            search_note: "",
             sort: SortKey::from_name(&saved.sort),
             descending: saved.descending,
             new_folder_name: String::new(),
             transfer_destination: String::new(),
             path: path.clone(),
             load_generation: 0,
+            search_generation: 0,
             entries: Vec::new(),
             selected: target.and_then(|(_, item)| item).into_iter().collect(),
             deleting: false,
@@ -1292,27 +1297,32 @@ impl Component for Explorer {
                     return;
                 }
                 self.new_folder_name.clear();
-                self.prompt = None;
+                self.leave_prompt(context);
                 self.status = tr("Searching…").to_owned();
                 self.has_error = false;
-                let (scope, generation) = (self.path.clone(), self.load_generation);
-                let _task = context.spawn_background(move |_| Message::IndexSearched(generation, directory::search_index(&scope, &term)));
+                // a second search replaces the first even if that one answers later
+                self.search_generation += 1;
+                let (scope, generation) = (self.path.clone(), (self.load_generation, self.search_generation));
+                let _task = context.spawn_background(move |_| Message::IndexSearched(generation, directory::search_names(&scope, &term)));
             }
             Message::IndexSearched(generation, result) => {
-                if generation != self.load_generation {
+                if generation != (self.load_generation, self.search_generation) {
                     return;
                 }
                 match result {
-                    Ok(paths) => {
+                    Ok(hits) => {
                         self.load_generation += 1;
                         self.view = Place::Search;
                         self.selected.clear();
-                        self.entries = paths.iter().filter_map(|path| directory::entry_at(path)).map(std::sync::Arc::new).collect();
+                        self.entries = hits.entries.into_iter().map(std::sync::Arc::new).collect();
+                        self.search_note = hits.note;
+                        self.searching = false;
                         self.address = tr(Place::Search.title()).to_owned();
                         self.apply_sort();
                         self.request_thumbs(context);
                         self.loaded = true;
                         self.refresh_status();
+                        self.update(Message::FocusList(false), context);
                     }
                     Err(error) => {
                         self.has_error = true;
@@ -1335,7 +1345,7 @@ impl Component for Explorer {
                 match found {
                     Some(command) => {
                         self.new_folder_name.clear();
-                        self.prompt = None;
+                        self.leave_prompt(context);
                         self.update(Message::Command(command.label), context);
                     }
                     None => {
@@ -1891,23 +1901,30 @@ impl Component for Explorer {
             }
             Message::Confirm => {
                 if self.editing_address {
-                    self.editing_address = false;
+                    self.leave_prompt(context);
                     self.update(Message::Go, context);
                 } else if let Some(prompt) = self.prompt {
                     self.has_error = false;
                     self.update(prompt.message(), context);
                     // a command run from the palette may have opened another prompt
                     if !self.has_error && self.prompt == Some(prompt) {
-                        self.prompt = None;
+                        self.leave_prompt(context);
                     }
                 }
             }
             Message::CancelPrompt => {
                 self.close_menu();
-                self.prompt = None;
-                self.editing_address = false;
+                self.leave_prompt(context);
                 self.address = self.path.to_string_lossy().into_owned();
                 self.new_folder_name.clear();
+            }
+            Message::FocusList(parked) => {
+                if self.prompt.is_none() && self.asking.is_none() && self.menu.is_none() && !self.editing_address {
+                    let _task = context.spawn_background(move |_| {
+                        scroll::focus_row(parked);
+                        Message::Focus(true)
+                    });
+                }
             }
             Message::EditAddress => {
                 self.editing_address = true;
@@ -2597,7 +2614,8 @@ impl Component for Explorer {
             StackPanel::new().into()
         };
         let mut body_items = vec![KeyedView::new(
-            0usize,
+            // results get a list of their own, so they start at the top whatever the folder was scrolled to
+            if self.view == Place::Search { 10usize } else { 0usize },
             Border::new()
                 .grid_column(0)
                 .background_optional(self.theme.as_ref().map(Theme::surface))
@@ -3274,7 +3292,7 @@ impl Explorer {
                 }
                 self.type_ahead = (format!("{}{character}", self.type_ahead.0), now);
                 let visible = self.visible_entries();
-                if let Some(target) = visible.iter().position(|entry| entry.name.to_lowercase().starts_with(&self.type_ahead.0)) {
+                if let Some(target) = visible.iter().position(|entry| name_key(entry).0.starts_with(&self.type_ahead.0)) {
                     self.focus_entry(&visible, target, false, context);
                 }
             }
@@ -3323,6 +3341,19 @@ impl Explorer {
             }
             keys::Key::SelectAll => self.update(Message::SelectAll(true), context),
         }
+    }
+
+    // Focus left on a removed field falls on the first sidebar button, where one more Enter would open it: the filter holds it until a row can.
+    fn leave_prompt(&mut self, context: &ComponentContext<Self>) {
+        let editing = std::mem::take(&mut self.editing_address);
+        if self.prompt.take().is_none() && !editing {
+            return;
+        }
+        let _ = self.filter_ref.request_focus();
+        let _task = context.spawn_background(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            Message::FocusList(true)
+        });
     }
 
     // The field is not in the tree until the next render, so the first attempt waits for it.
@@ -3723,19 +3754,7 @@ impl Explorer {
     }
 
     fn apply_sort(&mut self) {
-        let (key, descending) = (self.sort, self.descending);
-        self.entries.sort_by(|a, b| {
-            let order = match key {
-                SortKey::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-                SortKey::Size => a.size.cmp(&b.size),
-                SortKey::Modified => a.modified.cmp(&b.modified),
-            };
-            b.is_directory.cmp(&a.is_directory).then(if descending {
-                order.reverse()
-            } else {
-                order
-            })
-        });
+        sort_entries(&mut self.entries, self.sort, self.descending);
     }
 
     #[cfg(windows)]
@@ -3854,6 +3873,8 @@ impl Explorer {
                 self.status.push_str(&format!(" · {}", tr("Searching…")));
             } else if self.recursive && self.entries.len() >= directory::SEARCH_LIMIT {
                 self.status.push_str(&format!(" · {} {}", tr("limited to the first"), directory::SEARCH_LIMIT));
+            } else if self.view == Place::Search && !self.search_note.is_empty() {
+                self.status.push_str(&format!(" · {}", tr(self.search_note)));
             }
             self.details.clear();
             self.preview.clear();
@@ -4312,10 +4333,38 @@ impl Explorer {
 
 
 fn display_name(entry: &Entry, hide_extensions: bool) -> String {
-    if hide_extensions && !entry.is_directory {
+    let name = if hide_extensions && !entry.is_directory {
         Path::new(&entry.name).with_extension("").to_string_lossy().into_owned()
     } else {
         entry.name.clone()
+    };
+    // the row is cut at its end, and what tells one match from the next is the name, not the folder
+    match name.rsplit_once('\\') {
+        Some((folder, leaf)) => format!("{leaf}  ·  {folder}"),
+        None => name,
+    }
+}
+
+// Folders first in both directions. Each key is built once: a whole drive can be half a million rows on the UI thread.
+fn sort_entries(entries: &mut [std::sync::Arc<Entry>], key: SortKey, descending: bool) {
+    match key {
+        SortKey::Name => entries.sort_by_cached_key(|entry| (!entry.is_directory, name_key(entry))),
+        SortKey::Size => entries.sort_by_key(|entry| (!entry.is_directory, entry.size)),
+        SortKey::Modified => entries.sort_by_key(|entry| (!entry.is_directory, entry.modified)),
+    }
+    if descending {
+        let (folders, files) = entries.split_at_mut(entries.partition_point(|entry| entry.is_directory));
+        folders.reverse();
+        files.reverse();
+    }
+}
+
+// By what the row shows first; the folder only decides between equal names.
+fn name_key(entry: &Entry) -> (String, String) {
+    let name = entry.name.to_lowercase();
+    match name.rsplit_once('\\') {
+        Some((folder, leaf)) => (leaf.to_owned(), folder.to_owned()),
+        None => (name, String::new()),
     }
 }
 
@@ -4772,6 +4821,30 @@ fn main() {
             log(&format!("exit: error {:?}", error.code()));
             std::process::exit(101);
         }
+    }
+}
+
+#[cfg(test)]
+mod sort_tests {
+    use super::*;
+
+    fn entry(name: &str, is_directory: bool, size: u64) -> std::sync::Arc<Entry> {
+        std::sync::Arc::new(Entry { name: name.into(), path: name.into(), is_directory, hidden: false, attributes: 0, created: None, size, modified: None })
+    }
+
+    #[test]
+    fn matches_are_shown_and_sorted_by_name_before_folder() {
+        let mut entries = vec![entry(r"z\alfa.txt", false, 3), entry("Beta.txt", false, 1), entry(r"a\Alfa.txt", false, 2), entry(r"m\sub", true, 0), entry("Zeta", true, 0)];
+        let names = |entries: &[std::sync::Arc<Entry>]| entries.iter().map(|entry| entry.name.clone()).collect::<Vec<_>>();
+        sort_entries(&mut entries, SortKey::Name, false);
+        assert_eq!(names(&entries), [r"m\sub", "Zeta", r"a\Alfa.txt", r"z\alfa.txt", "Beta.txt"]);
+        sort_entries(&mut entries, SortKey::Name, true);
+        assert_eq!(names(&entries), ["Zeta", r"m\sub", "Beta.txt", r"z\alfa.txt", r"a\Alfa.txt"]);
+        sort_entries(&mut entries, SortKey::Size, false);
+        assert_eq!(names(&entries)[2..], ["Beta.txt", r"a\Alfa.txt", r"z\alfa.txt"]);
+        assert_eq!(display_name(&entries[3], false), r"Alfa.txt  ·  a");
+        assert_eq!(display_name(&entry(r"a.b\c.tar.gz", false, 0), true), r"c.tar  ·  a.b");
+        assert_eq!(display_name(&entry("solo.txt", false, 0), true), "solo");
     }
 }
 

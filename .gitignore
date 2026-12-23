@@ -23,6 +23,7 @@ config/wezterm/wezterm.lua
 # Rust app build outputs
 /files/target/
 /files/dist/
+/index/target/
 
 # Overrides del usuario (locales a cada máquina)
 config/ahk/user.ahk

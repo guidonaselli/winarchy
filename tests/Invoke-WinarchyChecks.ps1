@@ -40,7 +40,7 @@ finally {
 
 if ($SkipRust) { return }
 
-foreach ($crate in 'shell', 'assistant', 'files', 'uwphost') {
+foreach ($crate in 'shell', 'assistant', 'files', 'uwphost', 'index') {
     Write-Host "Checking $crate..." -ForegroundColor Cyan
     # cargo lee .cargo/config.toml desde el directorio actual, no desde --manifest-path.
     Push-Location (Join-Path $root $crate)

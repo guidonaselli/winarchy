@@ -155,6 +155,7 @@ Initialize-WinarchyBar
 Update-WinarchyUwphost
 Update-WinarchyAssistant
 Update-WinarchyFiles
+Update-WinarchyIndex
 
 # --- 3c. Skill "winarchy" en los agentes de IA detectados (estilo Omarchy) ----------
 Install-WinarchySkill
