@@ -644,6 +644,18 @@ Describe 'Bar position' {
     }
 }
 
+Describe 'YASB stays on the major whose config Winarchy writes' {
+    It '<Latest> breaks it: <Breaks>' -TestCases @(
+        @{ Latest = '2.1.0'; Breaks = $false }
+        @{ Latest = '3.0.0'; Breaks = $true }
+        @{ Latest = '10.0'; Breaks = $true }
+        @{ Latest = ''; Breaks = $false }
+    ) {
+        param($Latest, $Breaks)
+        InModuleScope Winarchy -Parameters @{ Latest = $Latest } { param($Latest) Test-WinarchyYasbBreaks -Latest $Latest } | Should -Be $Breaks
+    }
+}
+
 Describe 'Update indicator flag' {
     BeforeAll {
         $script:UpdateFlagBackup = InModuleScope Winarchy {
