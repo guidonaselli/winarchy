@@ -36,16 +36,6 @@ function Test-WinarchyVersionBelow {
         [version]::TryParse(($Pinned -replace '[^\d.].*$'), [ref]$b) -and $a -lt $b
 }
 
-function Get-WinarchyLatestVersion {
-    param([Parameter(Mandatory)][string]$Id)
-    if ((winget show --id $Id --exact --source winget 2>$null | Out-String) -match '(?m)^Version:\s*(.+)$') { $Matches[1].Trim() }
-}
-
-function Test-WinarchyYasbBreaks {
-    param([string]$Latest)
-    $Latest -match '^(\d+)' -and [int]$Matches[1] -gt 2
-}
-
 function Get-WinarchyDeclaredWingetIds {
     <# IDs de winget que Winarchy declara en versions.lock.toml. #>
     param([Parameter(Mandatory)][hashtable]$Lock)
@@ -53,10 +43,22 @@ function Get-WinarchyDeclaredWingetIds {
     $Lock['winget'].Keys | Sort-Object
 }
 
+function Get-WinarchyNewestYasb {
+    <# YASB 3 no lee la config de YASB 2 que genera Winarchy: la más nueva de 2.x. #>
+    winget show --id AmN.yasb --exact --source winget --versions --accept-source-agreements 2>$null |
+        ForEach-Object { "$_".Trim() } | Where-Object { $_ -match '^2(\.\d+)+$' } | Sort-Object { [version]$_ } | Select-Object -Last 1
+}
+
 function Update-WinarchyWingetPackage {
     <# Actualiza un paquete; estado según el código de salida de winget. #>
     param([Parameter(Mandatory)][string]$Id)
-    $out = winget upgrade --id $Id --exact --source winget --silent `
+    $version = @()
+    if ($Id -eq 'AmN.yasb') {
+        $newest = Get-WinarchyNewestYasb
+        if (-not $newest) { return [pscustomobject]@{ Id = $Id; Status = 'failed'; Output = 'winget did not list the 2.x versions' } }
+        $version = '--version', $newest
+    }
+    $out = winget upgrade --id $Id --exact --source winget --silent @version `
         --accept-package-agreements --accept-source-agreements 2>&1 | Out-String
     $status = switch ($LASTEXITCODE) {
         { $_ -in 0, -1978334967 } { 'updated' }
@@ -138,11 +140,6 @@ function Invoke-WinarchyUpdate {
                $lock['winget-optional'].Keys | Where-Object { -not $script:CoreWingetIds.ContainsKey($_) -and (Get-WinarchyInstalledVersion -Id $_) }
            ) }
 
-    if ($Core -and 'AmN.yasb' -in $ids -and (Test-WinarchyYasbBreaks -Latest (Get-WinarchyLatestVersion -Id 'AmN.yasb'))) {
-        Write-WinarchyWarn 'YASB 3 cannot read the YASB 2 config: it stays on 2.x.'
-        $ids = @($ids | Where-Object { $_ -ne 'AmN.yasb' })
-    }
-
     if ($Core) { Write-WinarchyInfo 'Updating CORE components (pinned; review the changelogs)...' }
     else { Write-WinarchyInfo 'Updating the packages Winarchy declares (core excluded)...' }
 
@@ -196,8 +193,7 @@ function Invoke-WinarchyUpdate {
     # Aviso de updates core disponibles, sin aplicarlos. `winget upgrade` oculta los
     # paquetes pinneados, por eso se consulta cada uno con `winget show`.
     foreach ($id in ($script:CoreWingetIds.Keys | Where-Object { $_ -ne 'AmN.yasb' -or (Get-Command yasbc -ErrorAction SilentlyContinue) } | Sort-Object)) {
-        $latest = Get-WinarchyLatestVersion -Id $id
-        if ($id -eq 'AmN.yasb' -and (Test-WinarchyYasbBreaks -Latest $latest)) { continue }
+        $latest = if ($id -eq 'AmN.yasb') { Get-WinarchyNewestYasb } elseif ((winget show --id $id --exact --source winget 2>$null | Out-String) -match '(?m)^Version:\s*(.+)$') { $Matches[1].Trim() } else { $null }
         $pinned = $lock['core'][$script:CoreWingetIds[$id]]
         if ($latest -and $pinned -and $latest -ne $pinned) {
             Write-WinarchyWarn "Core update available for ${id}: $pinned -> $latest. Apply it with: winarchy update --core"

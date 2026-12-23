@@ -111,9 +111,8 @@ fn serve(options: &Options, stop: &Arc<Event>, on_ready: impl FnOnce(), on_stopp
     loop {
         let volumes = options.only.clone().unwrap_or_else(volumes::internal);
         let due = due(&volumes, &before, turn);
-        turn = turn.wrapping_add(1);
         match engine.index_start(&due) {
-            Ok(_) => before = volumes,
+            Ok(_) => (before, turn) = (volumes, turn.wrapping_add(1)),
             // un disco que se fue en el medio frena a todos: se vuelve a pedir en la próxima vuelta
             Err(e) => tracing::warn!(error = %e, "volumes"),
         }
