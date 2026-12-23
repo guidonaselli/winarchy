@@ -334,13 +334,19 @@ function Get-WinarchyDefenderExclusionPaths {
     ) | Where-Object { $_ -and (Test-Path $_) }
 }
 
+function Get-WinarchyDefenderExclusions {
+    <# Rutas excluidas de Defender; solo elevado. Por registro: Get-MpPreference depende de CIM, que falla en algunas máquinas. #>
+    $key = Get-Item 'HKLM:\SOFTWARE\Microsoft\Windows Defender\Exclusions\Paths' -ErrorAction SilentlyContinue
+    if ($key) { $key.GetValueNames() }
+}
+
 function Remove-WinarchyDefenderExclusions {
     <# Quita las exclusiones de Defender que agrega Set-WinarchyDefenderExclusions. #>
     if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
         Write-WinarchyWarn 'Defender exclusions can only be removed from an elevated shell. If you applied them (winarchy doctor as admin), run uninstall.ps1 again as admin.'
         return
     }
-    $current = @((Get-MpPreference).ExclusionPath)
+    $current = @(Get-WinarchyDefenderExclusions)
     $ours = @(Get-WinarchyDefenderExclusionPaths | Where-Object { $current -contains $_ })
     if (-not $ours) {
         Write-WinarchyOk 'No Winarchy Defender exclusions to remove'
@@ -362,7 +368,7 @@ function Set-WinarchyDefenderExclusions {
         Write-WinarchyOk 'No ShareX/Everything paths found to exclude yet'
         return
     }
-    $current = @((Get-MpPreference).ExclusionPath)
+    $current = @(Get-WinarchyDefenderExclusions)
     $missing = @($paths | Where-Object { $current -notcontains $_ })
     if ($missing.Count -eq 0) {
         Write-WinarchyOk 'Defender exclusions already applied (ShareX, Everything)'

@@ -45,7 +45,7 @@ Write-WinarchyOk "Pre-install snapshot: $snapshot"
 # Export de las Scheduled Tasks de Winarchy (si existieran) al snapshot, para rollback.
 # Vía schtasks.exe (no usa CIM/MI, que está roto en algunas máquinas).
 try {
-    foreach ($name in @('komorebi', 'yasb', 'shell', 'window-slots', 'net-icon', 'sharex', 'ahk')) {
+    foreach ($name in @('komorebi', 'yasb', 'shell', 'window-slots', 'net-icon', 'health', 'sharex', 'ahk')) {
         $xml = & schtasks.exe /Query /TN "\Winarchy\$name" /XML 2>$null
         if ($LASTEXITCODE -eq 0 -and $xml) {
             $xml | Set-Content -Path (Join-Path $snapshot "task-$name.xml") -Encoding Unicode

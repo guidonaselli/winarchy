@@ -55,7 +55,16 @@ function Invoke-WinarchyDoctor {
         Add-Check 'native shell running (single instance)' ($shellCount -eq 1) `
             $(if ($shellCount -eq 0) { 'status bar down' } elseif ($shellCount -eq 1) { 'status bar' } else { "$shellCount winarchy-shell processes" }) `
             'winarchy reload'
+        $panics = @(Get-WinarchyShellFailures | Where-Object Time -gt ([DateTime]::UtcNow.AddDays(-1)))
+        Add-Check 'no shell crashes in 24 h' ($panics.Count -eq 0) `
+            $(if ($panics) { "$($panics.Count) crash(es), last: $($panics[-1].Signature)" } else { 'none in state\shell-boot.log' }) `
+            'winarchy health  (failures by signature); details in state\shell-boot.log'
     }
+    # Los cuelgues de programas ajenos quedan en el registro, pero no son un problema del stack.
+    $news = @(Get-WinarchyHealthNews | Where-Object signature -notmatch '^hang (?!winarchy|komorebi)')
+    Add-Check 'no new failures recorded' ($news.Count -eq 0) `
+        $(if ($news) { @($news | ForEach-Object { "$($_.signature) (+$($_.count - $_.seen))" }) -join '; ' } else { 'nothing since the last winarchy health' }) `
+        'winarchy health  (lists them and marks them as seen)'
     $uwp = Get-WinarchyUwphostState
     if ($uwp.State -ne 'off') {
         Add-Check 'UWP host (Store apps in the session shell)' ($uwp.State -in 'ready', 'starting' -or -not (Test-WinarchySessionShellMarker)) `
@@ -182,7 +191,7 @@ function Invoke-WinarchyDoctor {
         '.\install.ps1 -Activate  (registers the At-LogOn tasks)'
 
     # Mover el repo deja las tareas apuntando al lugar viejo: fallan en silencio en cada login.
-    $staleTasks = foreach ($task in 'komorebi', 'yasb', 'shell', 'window-slots', 'net-icon', 'ahk') {
+    $staleTasks = foreach ($task in 'komorebi', 'yasb', 'shell', 'window-slots', 'net-icon', 'health', 'ahk') {
         $xml = & schtasks.exe /Query /TN "\Winarchy\$task" /XML 2>$null
         if ($LASTEXITCODE -eq 0 -and $xml -and "$xml" -notlike "*$root*") { $task }
     }
@@ -301,14 +310,13 @@ function Invoke-WinarchyDoctor {
     # Defender escaneando en tiempo real cada captura de ShareX, el I/O de indexado de
     # Everything, o cada spawn de pwsh.exe/komorebic.exe por hotkey, es la causa más
     # probable del lag "solo la primera vez" que no se ve en ninguna config.
-    $defenderExclusions = $null
-    try { $defenderExclusions = @((Get-MpPreference -ErrorAction Stop).ExclusionPath) } catch { }
-    if ($defenderExclusions -match '^N/A:') {
+    if (-not $selfElevated) {
         Add-Check 'Defender exclusions (informational)' $true `
             'Windows only shows them to an elevated shell: run winarchy doctor as admin to verify' `
             '.\install.ps1  (from an elevated shell)'
     }
-    elseif ($null -ne $defenderExclusions) {
+    elseif (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows Defender\Exclusions\Paths') {
+        $defenderExclusions = @(Get-WinarchyDefenderExclusions)
         $wantExclusion = @(Get-WinarchyDefenderExclusionPaths)
         $missingExclusions = @($wantExclusion | Where-Object { $defenderExclusions -notcontains $_ })
         Add-Check 'Defender exclusions applied' ($missingExclusions.Count -eq 0) `

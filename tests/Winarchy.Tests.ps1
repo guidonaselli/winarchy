@@ -4826,22 +4826,110 @@ Describe 'Update-WinarchyAssistant' {
 
 Describe 'Get-WinarchyFilesRuntime' {
     It 'only counts an x64 Windows App Runtime 2.4 or newer' {
+        foreach ($name in '2_2.2.0.0_x64', '2_2.9.0.0_x86', '2_2.10.0.0_x64', '1.8_8000.1.0.0_x64') {
+            New-Item "TestRegistry:\Packages\Microsoft.WindowsAppRuntime.${name}__8wekyb3d8bbwe" -Force | Out-Null
+        }
         InModuleScope Winarchy {
-            Mock Get-AppxPackage {
-                [pscustomobject]@{ Version = '2.2.0.0'; Architecture = 'X64' }
-                [pscustomobject]@{ Version = '2.9.0.0'; Architecture = 'X86' }
-                [pscustomobject]@{ Version = '2.10.0.0'; Architecture = 'X64' }
-            }
-            @(Get-WinarchyFilesRuntime).Version | Should -Be '2.10.0.0'
+            @(Get-WinarchyFilesRuntime -Repository 'TestRegistry:\Packages').Version | Should -Be '2.10.0.0'
         }
     }
 
-    It 'reports a failed query as no runtime instead of throwing' {
+    It 'reports a missing repository as no runtime instead of throwing' {
+        InModuleScope Winarchy { Get-WinarchyFilesRuntime -Repository 'TestRegistry:\Nothing' | Should -BeNullOrEmpty }
+    }
+}
+
+Describe 'Health ledger' {
+    BeforeEach {
+        $script:HealthState = Join-Path $TestDrive ([guid]::NewGuid())
+        New-Item -ItemType Directory $script:HealthState | Out-Null
+        Mock -ModuleName Winarchy Get-WinarchyStateDir { $env:LOCALAPPDATA }
+        Mock -ModuleName Winarchy Get-WinarchySystemFailures { }
+        $script:OldLocal = $env:LOCALAPPDATA
+        $env:LOCALAPPDATA = $script:HealthState
+        $script:Now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        $script:Log = Join-Path $script:HealthState 'shell-boot.log'
+        function Add-Panic([int]$Count, [long]$From, [string]$At = 'src\switcher.rs:263:87') {
+            foreach ($i in 1..$Count) {
+                Add-Content $script:Log "t=$($From + $i) pid=1 panic in Some(`"main`"): panicked at ${At}:", 'index out of bounds: the len is 2 but the index is 2'
+            }
+        }
+    }
+    AfterEach { $env:LOCALAPPDATA = $script:OldLocal }
+
+    It 'keeps one row for the same panic repeated 15 times, however many scans run' {
+        Add-Panic 15 ($script:Now - 100)
         InModuleScope Winarchy {
-            Mock Get-AppxPackage { throw 'deployment service unavailable' }
-            Mock Write-WinarchyWarn { }
-            Get-WinarchyFilesRuntime | Should -BeNullOrEmpty
-            Should -Invoke Write-WinarchyWarn -Times 1
+            Update-WinarchyHealth; Update-WinarchyHealth
+            $rows = @(Read-WinarchyHealthLedger)
+            $rows.Count | Should -Be 1
+            $rows[0].signature | Should -Be 'shell panic src\switcher.rs:263:87'
+            $rows[0].count | Should -Be 15
+        }
+    }
+
+    It 'keeps the count after the log rotates and adds only what is new' {
+        Add-Panic 3 ($script:Now - 100)
+        InModuleScope Winarchy { Update-WinarchyHealth }
+        Move-Item $script:Log "$($script:Log).1"
+        Add-Panic 2 ($script:Now - 50)
+        InModuleScope Winarchy {
+            Update-WinarchyHealth
+            @(Read-WinarchyHealthLedger)[0].count | Should -Be 5
+        }
+        Remove-Item "$($script:Log)*"
+        InModuleScope Winarchy {
+            Update-WinarchyHealth
+            @(Read-WinarchyHealthLedger)[0].count | Should -Be 5
+        }
+    }
+
+    It 'reports a signature as news until it is looked at, and again when it grows' {
+        Add-Panic 1 ($script:Now - 100)
+        InModuleScope Winarchy {
+            Invoke-WinarchyHealth -Action scan
+            @(Get-WinarchyHealthNews).signature | Should -Be 'shell panic src\switcher.rs:263:87'
+            Invoke-WinarchyHealth 6>$null | Out-Null
+            Get-WinarchyHealthNews | Should -BeNullOrEmpty
+        }
+        Add-Panic 1 ($script:Now - 50)
+        InModuleScope Winarchy {
+            Invoke-WinarchyHealth -Action scan
+            (Get-WinarchyHealthNews).count | Should -Be 2
+        }
+    }
+
+    It 'survives a broken ledger line' {
+        Set-Content (Join-Path $script:HealthState 'health-ledger.jsonl') '{"signature":"x', '{"signature":"y"}', ''
+        Add-Panic 1 ($script:Now - 100)
+        InModuleScope Winarchy {
+            Update-WinarchyHealth
+            @(Read-WinarchyHealthLedger).Count | Should -Be 1
+        }
+    }
+
+    It 'counts a hung interface thread and ignores normal exits' {
+        Set-Content $script:Log "t=$($script:Now) pid=1 exit: ui thread hung, abort", "t=$($script:Now) pid=1 exit: the session shell policy owns the launch", "t=$($script:Now) pid=1 start session_shell=true"
+        InModuleScope Winarchy { @(Get-WinarchyShellFailures).Signature | Should -Be 'shell ui thread hung' }
+    }
+
+    It 'writes a proposal that names the signature and its count, and nothing without failures' {
+        InModuleScope Winarchy { Write-WinarchyHealthReview | Should -BeNullOrEmpty }
+        Add-Panic 4 ($script:Now - 100)
+        InModuleScope Winarchy {
+            Invoke-WinarchyHealth -Action scan
+            $text = Get-Content (Join-Path (Get-WinarchyStateDir) 'health-review.md') -Raw
+            $text | Should -Match 'fix: shell panic src\\switcher\.rs:263:87'
+            $text | Should -Match '4 time\(s\)'
+        }
+    }
+
+    It 'schedules the scan at logon and daily' {
+        InModuleScope Winarchy {
+            $task = Get-WinarchyAutostartComponents | Where-Object Key -eq 'health'
+            $xml = [xml](New-WinarchyTaskXml -Component $task -User 'DOMAIN\user')
+            $xml.Task.Triggers.LogonTrigger.Delay | Should -Be 'PT3M'
+            $xml.Task.Triggers.CalendarTrigger.ScheduleByDay.DaysInterval | Should -Be '1'
         }
     }
 }

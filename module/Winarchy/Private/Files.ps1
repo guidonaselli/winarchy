@@ -25,12 +25,13 @@ function Start-WinarchyFiles {
 }
 
 function Get-WinarchyFilesRuntime {
-    # un fallo de Appx es terminante aun con SilentlyContinue y cortaría la migración
-    try {
-        Get-AppxPackage -Name 'Microsoft.WindowsAppRuntime.2*' -ErrorAction Stop |
-            Where-Object { "$($_.Architecture)" -eq 'X64' -and [version]$_.Version -ge [version]'2.4' }
+    # el registro responde lo mismo que Get-AppxPackage sin cargar su módulo (~200 ms)
+    param([string]$Repository = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages')
+    foreach ($package in Get-ChildItem -Path $Repository -ErrorAction SilentlyContinue) {
+        if ($package.PSChildName -match '^Microsoft\.WindowsAppRuntime\.2[^_]*_([\d.]+)_x64_' -and [version]$matches[1] -ge [version]'2.4') {
+            [pscustomobject]@{ Version = $matches[1] }
+        }
     }
-    catch { Write-WinarchyWarn "Could not query the Windows App Runtime: $($_.Exception.Message)" }
 }
 
 function Install-WinarchyFilesBinary {
