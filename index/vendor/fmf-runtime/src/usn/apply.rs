@@ -1,15 +1,15 @@
 //! Reduce a journal batch to per-object final operations and apply them to the link-row index.
 //!
-//! Reason flags are aggregated per FRN first (a rename storm touching one file collapses to one final state), then ops run in first-touch order so that `mkdir a; touch a\b` resolves parents.
+//! Reason flags are aggregated per FRN first (a rename storm touching one file collapses to one final state), then folders are placed parents first, files follow and folder deletions come last, so that every parent exists when it is named and none dies before its children left.
 //! Hard-link changes reconcile an authoritative complete set; one event name is never mistaken for the object's only path.
 
 use std::collections::HashMap;
 
 use fmf_core::usn::reasons::{ChangeKind, ChangeReasons};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::records::UsnRecord;
-use crate::index::{Frn, LinkReconcileStats, RawEntry, VolumeIndex};
+use crate::index::{Frn, IndexMutationError, LinkReconcileStats, RawEntry, VolumeIndex};
 
 /// One searchable directory link returned by a complete live metadata read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,6 +176,32 @@ pub struct BatchStats {
     pub rescan_required: bool,
 }
 
+impl BatchStats {
+    fn remove(&mut self, idx: &mut VolumeIndex, key: Frn) {
+        let removed = idx.entries_by_frn(key).count() as u32;
+        idx.delete_frn(key);
+        self.deleted += removed;
+        self.ignored += u32::from(removed == 0);
+    }
+
+    /// Whether the folder has its place; one still ahead in the journal is not a fault.
+    fn placed(&mut self, placed: Result<bool, IndexMutationError>) -> bool {
+        match placed {
+            Ok(true) => return true,
+            Ok(false) => self.ignored += 1,
+            Err(error) => self.reject(error),
+        }
+        false
+    }
+
+    fn reject(&mut self, error: IndexMutationError) {
+        tracing::warn!(%error, "journal record refused");
+        self.index_rejections += 1;
+        self.ignored += 1;
+        self.rescan_required = true;
+    }
+}
+
 struct Agg {
     reasons: ChangeReasons,
     /// Index into the batch of the latest record for this FRN (carries the final name/parent/attributes).
@@ -198,12 +224,14 @@ struct Agg {
 /// Even if a future caller broke that, every planned decision is re-validated by the mutation itself (`upsert_*` / `reconcile_*` return `IndexMutationError`),
 /// which rejects the batch and rescans rather than applying a stale one.
 pub(crate) struct BatchPlan {
-    /// Distinct objects in first-touch order (parents before their children).
+    /// Distinct objects in the order they are applied: folders parents first, then the rest in first-touch order, folder deletions last.
     order: Vec<Frn>,
     /// Per-object collapsed reason flags and record positions.
     agg: FxHashMap<Frn, Agg>,
     /// Authoritative link sets read for link-affecting file events.
     link_snapshots: FxHashMap<Frn, LinkSnapshot>,
+    /// Where each created or renamed folder is on the volume now.
+    folder_snapshots: FxHashMap<Frn, LinkSnapshot>,
     /// Prefetched size/mtime.
     /// A missing key is exactly what [`MetadataSource::stat`] reports as `None`: no answer available.
     stat_snapshots: FxHashMap<Frn, (u64, i64)>,
@@ -258,6 +286,7 @@ pub(crate) fn plan_batch(
     }
 
     let mut link_snapshots = FxHashMap::default();
+    let mut folder_snapshots = FxHashMap::default();
     let mut preflight_failures = 0u32;
     for key in &order {
         let a = &agg[key];
@@ -268,6 +297,8 @@ pub(crate) fn plan_batch(
         if last.is_dir() {
             if a.reasons.changes_hard_links() {
                 preflight_failures += 1;
+            } else if a.reasons.kind() == ChangeKind::Upsert {
+                folder_snapshots.insert(*key, fetch.links(last.frn));
             }
             continue;
         }
@@ -305,13 +336,66 @@ pub(crate) fn plan_batch(
         }
     }
 
+    let order = apply_order(&order, &agg, records, &folder_snapshots);
     BatchPlan {
         order,
         agg,
         link_snapshots,
+        folder_snapshots,
         stat_snapshots,
         preflight_failures,
     }
+}
+
+/// The places a folder may take, best first: where the volume says it is now, then where its last record left it.
+fn folder_places<'a>(
+    last: &'a UsnRecord,
+    snapshot: Option<&'a LinkSnapshot>,
+) -> impl Iterator<Item = (Frn, &'a [u16])> {
+    let on_disk = match snapshot {
+        Some(LinkSnapshot::Present(links)) => links.first(),
+        _ => None,
+    };
+    on_disk
+        .map(|link| (Frn(link.parent_frn), link.name.as_slice()))
+        .into_iter()
+        .chain([(Frn(last.parent_frn), last.name.as_slice())])
+}
+
+fn apply_order(
+    touched: &[Frn],
+    agg: &FxHashMap<Frn, Agg>,
+    records: &[UsnRecord],
+    folders: &FxHashMap<Frn, LinkSnapshot>,
+) -> Vec<Frn> {
+    let mut order = Vec::with_capacity(touched.len());
+    let mut seen = FxHashSet::default();
+    let mut stack = Vec::new();
+    for &key in touched.iter().filter(|key| folders.contains_key(key)) {
+        stack.push((key, false));
+        while let Some((folder, parents_done)) = stack.pop() {
+            if parents_done {
+                order.push(folder);
+            } else if seen.insert(folder) {
+                stack.push((folder, true));
+                stack.extend(
+                    folder_places(&records[agg[&folder].last], folders.get(&folder))
+                        .filter(|(parent, _)| folders.contains_key(parent))
+                        .map(|(parent, _)| (parent, false)),
+                );
+            }
+        }
+    }
+    let (dead_folders, rest): (Vec<Frn>, Vec<Frn>) = touched
+        .iter()
+        .filter(|key| !seen.contains(key))
+        .partition(|key| {
+            let a = &agg[key];
+            a.reasons.kind() == ChangeKind::Delete && records[a.last].is_dir()
+        });
+    order.extend(rest);
+    order.extend(dead_folders);
+    order
 }
 
 /// Mutation phase: apply a [`BatchPlan`] under the index write lock.
@@ -325,6 +409,7 @@ pub(crate) fn apply_planned(
         order,
         agg,
         mut link_snapshots,
+        folder_snapshots,
         stat_snapshots,
         preflight_failures,
     } = plan;
@@ -352,7 +437,7 @@ pub(crate) fn apply_planned(
                         .entry_by_frn(key)
                         .map(|id| (idx.size(id), idx.mtime(id)));
                     let (size, mtime) = fetched.or(carried).unwrap_or((0, 0));
-                    let entries: Vec<_> = links
+                    let mut entries: Vec<_> = links
                         .iter()
                         .map(|link| RawEntry {
                             parent_frn: Frn(link.parent_frn),
@@ -366,17 +451,21 @@ pub(crate) fn apply_planned(
                             mtime,
                         })
                         .collect();
-                    let Ok(LinkReconcileStats {
+                    let LinkReconcileStats {
                         added,
                         removed,
                         retained,
                         metadata_changed,
-                    }) = idx.reconcile_file_links_usn(key, &entries)
-                    else {
-                        stats.index_rejections += 1;
-                        stats.ignored += 1;
-                        stats.rescan_required = true;
-                        continue;
+                    } = match reconcile_known_links(idx, key, &mut entries) {
+                        Ok(Some(reconciled)) => reconciled,
+                        Ok(None) => {
+                            stats.remove(idx, key);
+                            continue;
+                        }
+                        Err(error) => {
+                            stats.reject(error);
+                            continue;
+                        }
                     };
                     stats.created_or_renamed += added;
                     stats.deleted += removed;
@@ -388,13 +477,7 @@ pub(crate) fn apply_planned(
                     continue;
                 }
                 LinkSnapshot::Gone => {
-                    let removed = idx.entries_by_frn(key).count() as u32;
-                    idx.delete_frn(key);
-                    if removed == 0 {
-                        stats.ignored += 1;
-                    } else {
-                        stats.deleted += removed;
-                    }
+                    stats.remove(idx, key);
                     continue;
                 }
                 LinkSnapshot::Failed | LinkSnapshot::Present(_) => {}
@@ -402,28 +485,21 @@ pub(crate) fn apply_planned(
         }
 
         match a.reasons.kind() {
-            ChangeKind::Delete => {
-                let removed = idx.entries_by_frn(key).count() as u32;
-                idx.delete_frn(key);
-                if removed == 0 {
-                    stats.ignored += 1;
-                } else {
-                    stats.deleted += removed;
-                }
-            }
+            ChangeKind::Delete => stats.remove(idx, key),
             ChangeKind::Upsert => {
                 let existing = idx.entry_by_frn(key);
                 if let Some(old) = existing
                     && idx.is_dir(old)
                     && last.is_dir()
                 {
-                    if idx
-                        .rename_dir_frn_in_place(key, &last.name, Frn(last.parent_frn))
-                        .is_err()
-                    {
-                        stats.index_rejections += 1;
-                        stats.ignored += 1;
-                        stats.rescan_required = true;
+                    let snapshot = folder_snapshots.get(&key);
+                    let placed = place_folder(last, snapshot, |parent, name| {
+                        if idx.entry_by_link(key, parent, name).is_none() {
+                            idx.rename_dir_frn_in_place(key, name, parent)?;
+                        }
+                        Ok(())
+                    });
+                    if !stats.placed(placed) {
                         continue;
                     }
                     idx.update_object_attrs_frn(
@@ -478,14 +554,23 @@ pub(crate) fn apply_planned(
                         idx.upsert_link_usn(&entry)
                     }
                 } else if last.is_dir() {
-                    idx.upsert_usn(&entry)
+                    let placed = place_folder(last, folder_snapshots.get(&key), |parent, name| {
+                        let entry = RawEntry {
+                            parent_frn: parent,
+                            name_utf16: name,
+                            ..entry
+                        };
+                        idx.upsert_usn(&entry).map(drop)
+                    });
+                    if stats.placed(placed) {
+                        stats.created_or_renamed += 1;
+                    }
+                    continue;
                 } else {
                     idx.upsert_link_usn(&entry)
                 };
-                if upserted.is_err() {
-                    stats.index_rejections += 1;
-                    stats.ignored += 1;
-                    stats.rescan_required = true;
+                if let Err(error) = upserted {
+                    stats.reject(error);
                     continue;
                 }
                 stats.created_or_renamed += 1;
@@ -505,11 +590,51 @@ pub(crate) fn apply_planned(
         }
     }
 
-    if idx.merge_new_into_permutations(first_new).is_err() {
+    if let Err(error) = idx.merge_new_into_permutations(first_new) {
+        tracing::warn!(%error, "journal batch refused");
         stats.index_rejections += 1;
         stats.rescan_required = true;
     }
     stats
+}
+
+/// Reconcile the links whose folder is indexed; `None` when there is none.
+///
+/// The links were read from the volume as it is now, so they may name a folder created further on in the journal.
+/// The record that put the file there is further on too, and brings the link back.
+fn reconcile_known_links(
+    idx: &mut VolumeIndex,
+    key: Frn,
+    links: &mut Vec<RawEntry<'_>>,
+) -> Result<Option<LinkReconcileStats>, IndexMutationError> {
+    while !links.is_empty() {
+        match idx.reconcile_file_links_usn(key, links) {
+            Err(IndexMutationError::UnresolvedParent { parent, .. }) => {
+                links.retain(|link| link.parent_frn != parent);
+            }
+            outcome => return outcome.map(Some),
+        }
+    }
+    Ok(None)
+}
+
+/// Put a folder in the first place that can take it; `false` when it moved on, or is gone, and a later record says so.
+fn place_folder(
+    last: &UsnRecord,
+    snapshot: Option<&LinkSnapshot>,
+    mut put: impl FnMut(Frn, &[u16]) -> Result<(), IndexMutationError>,
+) -> Result<bool, IndexMutationError> {
+    for (parent, name) in folder_places(last, snapshot) {
+        match put(parent, name) {
+            Ok(()) => return Ok(true),
+            Err(
+                IndexMutationError::UnresolvedParent { .. }
+                | IndexMutationError::ParentCycle { .. },
+            ) if matches!(snapshot, Some(LinkSnapshot::Present(_) | LinkSnapshot::Gone)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(false)
 }
 
 fn apply_metadata_change(
@@ -625,6 +750,108 @@ mod tests {
         builder.finish_strict().unwrap()
     }
 
+    fn link(parent_frn: u64, name: &str) -> Vec<LinkInfo> {
+        vec![LinkInfo {
+            parent_frn,
+            name: u16s(name),
+        }]
+    }
+
+    /// The disk is read as it is now: a file already moved into a folder whose creation is in the next batch.
+    #[test]
+    fn a_file_seen_ahead_of_its_folder_waits_for_it_instead_of_a_rescan() {
+        let mut idx = strict_base_index();
+        let (note, folder) = (frn(1, 11), frn(1, 30));
+        let disk = MetadataSource::map_with_links(
+            HashMap::new(),
+            HashMap::from([
+                (note, link(folder, "moved.txt")),
+                (folder, link(frn(1, 5), "new")),
+            ]),
+        );
+        let first = [rec(11, 10, reason::RENAME_NEW_NAME, 0x20, "other.txt")];
+        let stats = apply_batch(&mut idx, &first, &disk);
+        assert!(!stats.rescan_required, "{stats:?}");
+        assert!(idx.entry_by_frn(Frn(note)).is_none());
+
+        let second = [
+            rec(30, 5, reason::FILE_CREATE, 0x10, "new"),
+            rec(11, 30, reason::RENAME_NEW_NAME, 0x20, "moved.txt"),
+        ];
+        let stats = apply_batch(&mut idx, &second, &disk);
+        assert!(!stats.rescan_required, "{stats:?}");
+        assert_eq!(path_of(&idx, 11), "C:\\new\\moved.txt");
+    }
+
+    /// Records touch the file, then an inner folder, then the outer one it was moved into; the old home dies in between.
+    #[test]
+    fn a_batch_places_folders_before_what_they_hold_and_deletes_folders_last() {
+        let mut idx = strict_base_index();
+        let (note, inner, outer) = (frn(1, 11), frn(1, 31), frn(1, 30));
+        let disk = MetadataSource::map_with_links(
+            HashMap::new(),
+            HashMap::from([
+                (note, link(inner, "note.txt")),
+                (inner, link(outer, "inner")),
+                (outer, link(frn(1, 5), "outer")),
+            ]),
+        );
+        let records = [
+            rec(10, 5, reason::FILE_DELETE, 0x10, "docs"),
+            rec(11, 10, reason::RENAME_OLD_NAME, 0x20, "note.txt"),
+            rec(31, 5, reason::FILE_CREATE, 0x10, "inner"),
+            rec(30, 5, reason::FILE_CREATE, 0x10, "outer"),
+            rec(31, 30, reason::RENAME_NEW_NAME, 0x10, "inner"),
+            rec(11, 31, reason::RENAME_NEW_NAME, 0x20, "note.txt"),
+        ];
+        let stats = apply_batch(&mut idx, &records, &disk);
+        assert!(!stats.rescan_required, "{stats:?}");
+        assert_eq!(path_of(&idx, 11), "C:\\outer\\inner\\note.txt");
+        assert!(idx.entry_by_frn(Frn(frn(1, 10))).is_none());
+    }
+
+    /// After a scan the journal is replayed from before it: records name parents that died meanwhile.
+    #[test]
+    fn a_folder_goes_where_the_disk_has_it_and_a_dead_one_is_skipped() {
+        let mut idx = strict_base_index();
+        let (kept, dead, gone_parent) = (frn(1, 30), frn(1, 31), frn(1, 99));
+        let mut disk = MetadataSource::map_with_links(
+            HashMap::new(),
+            HashMap::from([
+                (kept, link(frn(1, 10), "kept")),
+                (frn(1, 40), link(kept, "inside.txt")),
+            ]),
+        );
+        if let MetadataSourceKind::Map { links, .. } = &mut disk.kind {
+            links.insert(dead, LinkSnapshot::Gone);
+        }
+        let records = [
+            rec_full(kept, gone_parent, reason::FILE_CREATE, 0x10, "tmp"),
+            rec_full(dead, gone_parent, reason::FILE_CREATE, 0x10, "dead"),
+            rec(40, 30, reason::FILE_CREATE, 0x20, "inside.txt"),
+        ];
+        let stats = apply_batch(&mut idx, &records, &disk);
+        assert!(!stats.rescan_required, "{stats:?}");
+        assert_eq!(path_of(&idx, 40), "C:\\docs\\kept\\inside.txt");
+        assert!(idx.entry_by_frn(Frn(dead)).is_none());
+
+        // seen ahead: docs is already inside kept, whose own move out is still to come
+        let disk = MetadataSource::map_with_links(
+            HashMap::new(),
+            HashMap::from([(frn(1, 10), link(kept, "docs"))]),
+        );
+        let records = [rec_full(
+            frn(1, 10),
+            frn(1, 5),
+            reason::RENAME_NEW_NAME,
+            0x10,
+            "docs2",
+        )];
+        let stats = apply_batch(&mut idx, &records, &disk);
+        assert!(!stats.rescan_required, "{stats:?}");
+        assert_eq!(path_of(&idx, 40), "C:\\docs2\\kept\\inside.txt");
+    }
+
     #[test]
     fn rejected_link_reconciliation_counts_the_failure_and_preserves_rows() {
         let mut idx = strict_base_index();
@@ -643,14 +870,14 @@ mod tests {
             HashMap::from([(
                 object,
                 vec![LinkInfo {
-                    parent_frn: frn(1, 999),
+                    parent_frn: object,
                     name: u16s("moved.txt"),
                 }],
             )]),
         );
         let records = [rec_full(
             object,
-            frn(1, 999),
+            object,
             reason::HARD_LINK_CHANGE,
             0x20,
             "moved.txt",

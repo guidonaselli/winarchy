@@ -14,3 +14,6 @@ Only `fmf-contract`, `fmf-core` and `fmf-runtime` are here. Benches, binaries, t
 8. `fmf-runtime/src/engine/worker.rs`: a batch planned while the service stops is dropped, not applied with the metadata it could not read.
 9. The golden test data was moved to `tests/golden`.
 10. `fmf-core/src/ondisk/ntfs.rs`: two redundant `get()` calls removed, which clippy 1.100 rejects.
+11. `fmf-runtime/src/usn/apply.rs`: folders are placed where the disk has them now, parents first, and folder deletes come last; a file seen ahead of its folder waits for it. Before, a busy volume refused the batch and was read whole again, over and over. The log now says why a batch is refused.
+12. `fmf-runtime/src/index/builder.rs`: a folder whose parent the first read never saw is kept under the root with its contents; it used to be dropped with everything inside.
+13. `fmf-runtime/tests/live_volume.rs`: the real engine follows a busy throwaway volume and must end up equal to the disk.
