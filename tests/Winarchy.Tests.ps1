@@ -2440,7 +2440,7 @@ Describe 'Menu actions on the window in front' {
             $source = Join-Path $TestDrive 'case.ahk'
             Set-Content $source ("#Requires AutoHotkey v2.0`n#NoTrayIcon`n#Warn All, StdOut`nout := '$out'`nOnError((e, *) => (FileAppend('error: ' e.Message ' ' e.Extra ' line ' e.Line '``n', out), ExitApp(1)))`nSay(line) {`n    global out`n    FileAppend(line '``n', out)`n}`n$Body`nExitApp()`n" + (($Functions | ForEach-Object { Get-AhkFunction $_ }) -join "`n"))
             $process = Start-Process $script:AhkExe -ArgumentList '/ErrorStdOut', "`"$source`"" -PassThru -RedirectStandardOutput (Join-Path $TestDrive 'ahk.log')
-            if (-not $process.WaitForExit(20000)) { $process.Kill(); throw 'AutoHotkey did not finish' }
+            if (-not $process.WaitForExit(40000)) { $process.Kill(); throw 'AutoHotkey did not finish' }
             Get-Content $out
         }
     }
@@ -2540,7 +2540,11 @@ Sleep(4300)
 Say('--')
 ApplyMode(0, 1, ['first']), ApplyMode(0, 1, ['last']), FileSetTime(A_Now, json)
 Sleep(4900)
-"@ | Should -Be @('"k" old', 'save', '--', '"k" first', '"k" last', 'save', '"k" last', 'save')
+Say('--'), FileSetTime(DateAdd(A_Now, -60, 'Seconds'), json)
+ApplyMode(0, 1, ['slow'])
+Sleep(4500), FileSetTime(A_Now, json)
+Sleep(7000)
+"@ | Should -Be @('"k" old', 'save', '--', '"k" first', '"k" last', 'save', '"k" last', 'save', '--', '"k" slow', 'save', '"k" slow', 'save')
     }
 
     It 'opens the Winarchy menu from the tray icon, never the native one' {
@@ -6802,7 +6806,7 @@ Describe 'Layout apply report' {
 }
 
 Describe 'Dynamic accent marker' {
-    It 'stays pending while komorebi.json cannot be published' {
+    It 'stays pending while komorebi.json cannot be published, and only publishing drops the file for the next start' {
         InModuleScope Winarchy -Parameters @{ Root = $script:Root; Work = (Join-Path $TestDrive 'accent') } {
             param($Root, $Work)
             New-Item -ItemType Directory -Path (Join-Path $Work 'state') -Force | Out-Null
@@ -6822,9 +6826,17 @@ Describe 'Dynamic accent marker' {
                 Mock Set-WinarchyFlowTheme {}
                 Mock Invoke-WinarchyReload {}
                 Mock Update-WinarchyLockScreen {}
+                $next = Join-Path $Work 'config\komorebi\komorebi.next.json'
+                New-Item -ItemType File -Path $next -Force | Out-Null
                 Set-WinarchyTheme -Name 'auto-accent' -LightRefresh
                 Get-Content (Join-Path $Work 'state\dynamic-accent') -Raw | Should -Be 'pending'
                 Should -Invoke Invoke-WinarchyReload -Times 1 -Exactly
+                Test-Path $next | Should -BeTrue
+
+                Mock Add-WinarchyWindowRulesToKomorebiJson { $Json }
+                Set-WinarchyTheme -Name 'auto-accent' -LightRefresh
+                Get-Content (Join-Path $Work 'state\dynamic-accent') -Raw | Should -Be '#123456'
+                Test-Path $next | Should -BeFalse
             }
             finally { $env:USERPROFILE = $oldProfile }
         }

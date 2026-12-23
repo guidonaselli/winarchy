@@ -1052,8 +1052,6 @@ function Set-WinarchyTheme {
             $destDir = Split-Path $t.Output -Parent
             if (-not (Test-Path $destDir)) { New-Item -ItemType Directory -Path $destDir -Force | Out-Null }
             Move-Item -Path $t.Staged -Destination $t.Output -Force
-            # Move-Item conserva la hora del staging: un `mode save` del medio parecería más nuevo y traería el tema anterior
-            if ($t.Output -like '*\komorebi.json') { Remove-Item (Join-Path $destDir 'komorebi.next.json') -Force -ErrorAction SilentlyContinue }
         }
         Write-WinarchyPlacementIndex
 
@@ -1070,6 +1068,10 @@ function Set-WinarchyTheme {
 
         # 6. Persistencia + recarga de servicios
         Set-Content -Path $currentFile -Value $Name -Encoding UTF8 -NoNewline
+        # recién acá: un `mode save` anterior a esta línea todavía rinde el tema viejo, y por fecha ganaría en el próximo arranque
+        $targets | Where-Object { $_['Staged'] -and $_.Output -like '*\komorebi.json' } | ForEach-Object {
+            Remove-Item (Join-Path (Split-Path $_.Output) 'komorebi.next.json') -Force -ErrorAction SilentlyContinue
+        }
         # marker del watcher AccentWatch (AHK): existe = theme dinámico activo + hex aplicado
         if ($dynamicAccent -and $liveAccent) {
             # sin komorebi.json publicado el accent queda pendiente y AccentWatch lo reintenta

@@ -580,6 +580,7 @@ ApplyMode(m, w, commands, again := true) {
 }
 
 ; komorebi relee komorebi.json ~2 s después de escrito y pisa el modo elegido en el medio: si se escribió alrededor de esa elección, se repite.
+; shortcut: un `winarchy layout apply` a mano dentro de los 10 s de la elección también se pisa; distinguirlo si alguien lo usa así
 RepeatMode(m, w, commands, at) {
     try {
         written := FileGetTime(RepoRoot '\config\komorebi\komorebi.json')
