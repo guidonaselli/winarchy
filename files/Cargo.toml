@@ -28,3 +28,8 @@ windows = { version = "=0.62.2", features = [
     "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_Variant", "Win32_System_Ole", "Win32_Graphics_Gdi", "Win32_System_SystemServices", "Win32_System_Registry", "Win32_System_Pipes", "Win32_UI_Shell_PropertiesSystem", "Win32_System_Com_StructuredStorage", "Win32_System_Console", "Win32_System_IO", "Win32_Security",
     "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls",
 ] }
+
+[lints.clippy]
+manual_checked_ops = "allow"
+too_many_arguments = "allow"
+type_complexity = "allow"

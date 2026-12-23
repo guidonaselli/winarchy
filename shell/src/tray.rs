@@ -169,7 +169,7 @@ impl BalloonQueue {
 fn utf16_field(data: &[u8], start: usize, len: usize) -> String {
     let units = data.get(start..start.saturating_add(len))
         .unwrap_or_default()
-        .chunks_exact(2)
+        .as_chunks::<2>().0.iter()
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
         .take_while(|u| *u != 0)
         .collect::<Vec<_>>();
@@ -474,7 +474,7 @@ fn ingest_packet(packet: Packet) -> bool {
                 .map(|icon| ((flags & NIF_MESSAGE != 0).then_some(icon.callback), (message == NIM_SETVERSION).then_some(icon.version)))
         } else { None };
         if changed { REVISION.fetch_add(1, Ordering::Relaxed); }
-        (changed, balloon, metadata.map(|m| m.0).flatten(), metadata.map(|m| m.1).flatten())
+        (changed, balloon, metadata.and_then(|m| m.0), metadata.and_then(|m| m.1))
     };
     if callback_update.is_some() {
         BALLOONS.lock().unwrap().update_callback(hwnd, uid, guid, callback, version);
@@ -632,7 +632,7 @@ const PIPE_BUFFER: u32 = 1 << 20;
 const RETRY_MS: u64 = 3000;
 
 fn hook_dll() -> Option<std::path::PathBuf> {
-    ["ProgramW6432", "ProgramFiles"].iter().filter_map(|v| std::env::var_os(v)).map(|p| std::path::Path::new(&p).join("YASB").join("lib").join("YASBTrayHook.dll")).find(|p| p.is_file())
+    ["ProgramW6432", "ProgramFiles"].iter().filter_map(std::env::var_os).map(|p| std::path::Path::new(&p).join("YASB").join("lib").join("YASBTrayHook.dll")).find(|p| p.is_file())
 }
 
 // Arranca el host si la DLL está y nadie más (YASB) tiene el mutex. `on_change` corre en el hilo del pipe.

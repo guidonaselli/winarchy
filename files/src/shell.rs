@@ -264,7 +264,7 @@ fn perform_transfer(
 // Creates a folder or an empty file; in a protected folder the shell operation asks for elevation, like Explorer does.
 #[cfg(windows)]
 pub fn create_item(path: &Path, directory: bool) -> Result<(), String> {
-    let created = if directory { std::fs::create_dir(path).map(|()| ()) } else { std::fs::File::create_new(path).map(|_| ()) };
+    let created = if directory { std::fs::create_dir(path) } else { std::fs::File::create_new(path).map(|_| ()) };
     match created {
         Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => new_item_elevated(path, directory).map_err(|_| error.to_string()),
         other => other.map_err(|error| error.to_string()),
@@ -653,7 +653,7 @@ pub fn apply_window_icon(colors: Option<[[u8; 3]; 3]>, wait_for_window: bool) {
                 let wanted = GetSystemMetrics(*metric) as usize;
                 let size = ICON_SIZES.into_iter().find(|&candidate| candidate >= wanted).unwrap_or(48);
                 let pixels = icon_pixels(size, *tints);
-                let mask = vec![0u8; (size + 15) / 16 * 2 * size];
+                let mask = vec![0u8; size.div_ceil(16) * 2 * size];
                 if let Ok(icon) = CreateIcon(None, size as i32, size as i32, 1, 32, mask.as_ptr(), pixels.as_ptr()) {
                     let previous = SendMessageW(window, WM_SETICON, Some(WPARAM(*kind as usize)), Some(LPARAM(icon.0 as isize)));
                     if previous.0 != 0 {
@@ -860,7 +860,7 @@ pub fn eject(path: &Path) -> Result<(), String> {
             let info = CMINVOKECOMMANDINFO {
                 cbSize: std::mem::size_of::<CMINVOKECOMMANDINFO>() as u32,
                 hwnd: GetForegroundWindow(),
-                lpVerb: PCSTR(b"eject\0".as_ptr()),
+                lpVerb: PCSTR(c"eject".as_ptr().cast()),
                 nShow: 1,
                 ..Default::default()
             };
@@ -937,7 +937,7 @@ impl Ghost {
             let bitmap = CreateDIBSection(Some(context), &info, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
             SelectObject(context, bitmap.into());
             let pixels = std::slice::from_raw_parts_mut(bits as *mut u8, (width * height * 4) as usize);
-            for pixel in pixels.chunks_exact_mut(4) {
+            for pixel in pixels.as_chunks_mut::<4>().0 {
                 pixel.copy_from_slice(&[fill[2], fill[1], fill[0], 255]);
             }
             SelectObject(context, font.into());

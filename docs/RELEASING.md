@@ -26,7 +26,7 @@ estar publicados antes de probar la instalación y antes de mover `release`.
 2. **Bump** de `ModuleVersion` en `Winarchy.psd1` (semver: MAJOR.MINOR.PATCH) y
    `Get-FileHash -Algorithm SHA256` de cada binario en `[shell]`, `[assistant]`, `[uwphost]` y
    `[files]` de `versions.lock.toml`. Commit en `main`.
-3. **Checks en verde**: `.\tests\Invoke-WinarchyChecks.ps1` (parseo + Pester). Es lo mismo
+3. **Checks en verde**: `.\tests\Invoke-WinarchyChecks.ps1` (parseo + Pester + clippy y tests de cada crate). Es lo mismo
    que corre CI; una release no sale con el gate en rojo.
 4. **Tag**: `git tag -a vX.Y.Z -m "winarchy vX.Y.Z"` y `git push origin vX.Y.Z`.
 5. **Pre-release** con los cuatro assets: `gh release create vX.Y.Z --prerelease

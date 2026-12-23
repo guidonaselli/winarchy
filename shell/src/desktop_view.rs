@@ -261,13 +261,13 @@ impl ICommDlgBrowser_Impl for Browser_Impl {
             match default_command(count, has_folder, path) {
                 DefaultCommand::Ignore => Ok(()),
                 DefaultCommand::OpenInFiles(path) => launch_files(&self.root, &path, self.hwnd)
-                    .or_else(|error| {
+                    .map_err(|error| {
                         show_message(
                             self.hwnd,
                             &format!("Could not open this folder in Winarchy Files: {error}"),
                             "Winarchy",
                         );
-                        Err(Error::from_hresult(E_FAIL))
+                        Error::from_hresult(E_FAIL)
                     }),
                 DefaultCommand::ShellDefault => Err(Error::from_hresult(S_FALSE)),
                 DefaultCommand::UnsupportedSelection => {

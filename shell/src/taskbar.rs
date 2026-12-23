@@ -82,7 +82,7 @@ pub fn group(windows: &[isize]) -> Option<Entry> {
     let found = windows.iter().filter_map(|w| entries.as_ref()?.get(w)).collect::<Vec<_>>();
     let progress = found.iter().rev().max_by_key(|e| e.kind)?;
     let overlay = found.iter().find_map(|e| e.overlay.clone());
-    (progress.kind != Kind::None || overlay.is_some()).then(|| Entry { kind: progress.kind, fraction: progress.fraction, overlay })
+    (progress.kind != Kind::None || overlay.is_some()).then_some(Entry { kind: progress.kind, fraction: progress.fraction, overlay })
 }
 
 /// Avisa una vez a cada ventana que ya puede informar progreso, como hace Explorer al crear su botón.

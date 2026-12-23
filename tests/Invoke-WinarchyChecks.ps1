@@ -1,8 +1,8 @@
-# Invoke-WinarchyChecks.ps1 — gate único de Winarchy: sintaxis PowerShell + Pester.
+# Invoke-WinarchyChecks.ps1 — gate único de Winarchy: sintaxis PowerShell + Pester + clippy y tests de cada crate.
 # Lo corren igual el desarrollador (antes de commitear) y CI.
 
 [CmdletBinding()]
-param([switch]$SyntaxOnly)
+param([switch]$SyntaxOnly, [switch]$SkipRust)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
@@ -36,4 +36,20 @@ try { Invoke-Pester -Configuration $config }
 finally {
     Remove-Item $env:WINARCHY_TEST_LOG, "$env:WINARCHY_TEST_LOG.1" -ErrorAction SilentlyContinue
     $env:WINARCHY_TEST_LOG = $priorLog
+}
+
+if ($SkipRust) { return }
+
+foreach ($crate in 'shell', 'assistant', 'files', 'uwphost') {
+    Write-Host "Checking $crate..." -ForegroundColor Cyan
+    # cargo lee .cargo/config.toml desde el directorio actual, no desde --manifest-path.
+    Push-Location (Join-Path $root $crate)
+    try {
+        cargo clippy --quiet --locked -- -D warnings
+        if ($LASTEXITCODE -ne 0) { throw "clippy failed in $crate." }
+        cargo test --quiet --locked
+        if ($LASTEXITCODE -ne 0) { throw "cargo test failed in $crate." }
+    }
+    finally { Pop-Location }
+    Write-Host "  [OK] $crate" -ForegroundColor Green
 }

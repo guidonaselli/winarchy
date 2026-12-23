@@ -671,7 +671,7 @@ unsafe fn decode(
         )
         .map_err(|_| ())?;
     let background = [(color.0 >> 16) as u8, (color.0 >> 8) as u8, color.0 as u8];
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         composite_bgra(pixel, background);
     }
     let tile_brush = if position == WallpaperPosition::Tile {
@@ -1102,9 +1102,7 @@ pub fn refresh() {
     let path = unsafe { wallpaper_path().ok() }.filter(|path| !path.as_os_str().is_empty());
     let hwnd = STATE.with(|state| {
         let mut state = state.borrow_mut();
-        let Some(state) = state.as_mut() else {
-            return None;
-        };
+        let state = state.as_mut()?;
         if !wallpaper_refresh_due(
             state.force_refresh,
             state.stamp == path,

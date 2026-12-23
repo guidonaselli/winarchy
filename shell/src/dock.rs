@@ -1137,7 +1137,7 @@ fn lnk_order(blob: &[u8]) -> Vec<String> {
     for skew in 0..2 {
         let mut cur = String::new();
         let mut start = 0;
-        let units = blob.get(skew..).unwrap_or(&[]).chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]]));
+        let units = blob.get(skew..).unwrap_or(&[]).as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]]));
         for (i, u) in units.chain(std::iter::once(0)).enumerate() {
             match char::from_u32(u as u32).filter(|c| !c.is_control()) {
                 Some(c) => {
@@ -1705,7 +1705,7 @@ fn render() {
         // el botón de bandeja vive en el cluster: el foco de teclado se dibuja sobre su chevron
         crate::cluster::set_key_focus(with(|d| d.key_target == Some(KeyTarget::Tray)));
     }
-    let (xs, bar_disp, glide_busy) = with(|d| glide_view(d));
+    let (xs, bar_disp, glide_busy) = with(glide_view);
     if glide_busy && !with(|d| d.anim_on) {
         unsafe { start_anim(hwnd) };
     }
@@ -3186,6 +3186,10 @@ mod scratch_tests {
         assert!(fresh.iter().any(|pixel| *pixel != 0));
     }
 }
+
+#[cfg(test)]
+#[path = "dock_geometry_tests.rs"]
+mod geometry_tests;
 
 #[cfg(test)]
 #[path = "dock_overflow_tests.rs"]

@@ -12,7 +12,7 @@ the approach first.
 
 ## Before opening a pull request
 
-- Run `.\tests\Invoke-WinarchyChecks.ps1` (needs PowerShell 7 and Pester 5+). CI runs the
+- Run `.\tests\Invoke-WinarchyChecks.ps1` (needs PowerShell 7, Pester 5+ and Rust; `-SkipRust` if you changed no Rust). CI runs the
   same thing.
 - Read the invariants in [AGENTS.md](AGENTS.md). The short version: AutoHotkey owns every
   global hotkey, komorebi never runs elevated, and generated configs are edited through

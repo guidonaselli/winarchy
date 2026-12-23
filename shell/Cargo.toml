@@ -20,6 +20,12 @@ windows = { version = "0.58", features = [
 [dev-dependencies]
 windows = { version = "0.58", features = ["Win32_System_StationsAndDesktops"] }
 
+[lints.clippy]
+manual_checked_ops = "allow"
+missing_transmute_annotations = "allow"
+too_many_arguments = "allow"
+type_complexity = "allow"
+
 [profile.release]
 # Un hilo caído deja la barra viva pero muda: mejor morir y que el watchdog relance.
 panic = "abort"

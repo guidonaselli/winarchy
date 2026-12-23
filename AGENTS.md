@@ -82,7 +82,7 @@ AutoHotkey v2 (único dueño de hotkeys) + Flow Launcher + theme engine + CLI `w
 
 ## Workflow
 - Planning con lmd (`lmd/`, local y no versionado). Cambios no triviales: proposal primero; el `tasks.md` de cada change es el único registro de avance (`lmd status`).
-- Antes de commitear: `.\tests\Invoke-WinarchyChecks.ps1` (parseo de todo el PowerShell + Pester).
+- Antes de commitear: `.\tests\Invoke-WinarchyChecks.ps1` (parseo de todo el PowerShell + Pester, y clippy sin warnings + `cargo test` de cada crate; `-SkipRust` si el cambio no toca Rust).
   Lo mismo corre en CI (`.github/workflows/ci.yml`). Requiere Pester 5+.
 - `bin\winarchy.cmd` debe quedar en CRLF (`.gitattributes` lo fuerza): con LF, cmd.exe no
   parsea los bloques `if (...) else (...)`.

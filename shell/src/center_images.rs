@@ -144,5 +144,5 @@ pub unsafe fn load_file(path: &str, w: i32, h: i32) -> Option<Vec<u32>> {
     converter.Initialize(&scaler, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
     let mut bytes = vec![0u8; (w * h * 4) as usize];
     converter.CopyPixels(std::ptr::null(), w as u32 * 4, &mut bytes).ok()?;
-    Some(bytes.chunks_exact(4).map(|p| u32::from_le_bytes([p[0], p[1], p[2], p[3]])).collect())
+    Some(bytes.as_chunks::<4>().0.iter().map(|p| u32::from_le_bytes([p[0], p[1], p[2], p[3]])).collect())
 }

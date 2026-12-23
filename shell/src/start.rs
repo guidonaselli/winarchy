@@ -898,7 +898,7 @@ unsafe fn item_menu(position: usize, at: (i32, i32)) {
     with(|m| m.in_menu = true);
     let (theme, scale) = with(|m| (m.theme.clone(), m.scale)).unwrap_or_default();
     let labels: Vec<String> = entries.iter().map(|(label, _)| label.clone()).collect();
-    let picked = crate::menu::pick(&labels, at, crate::menu::Anchor::TopLeft, &theme, scale).and_then(|i| entries.get(i as usize).map(|(_, pick)| *pick));
+    let picked = crate::menu::pick(&labels, at, crate::menu::Anchor::TopLeft, &theme, scale).and_then(|i| entries.get(i).map(|(_, pick)| *pick));
     if let Some(hw) = with(|m| m.hwnd) {
         let _ = SetForegroundWindow(hw);
     }

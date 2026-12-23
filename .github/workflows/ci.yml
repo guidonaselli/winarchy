@@ -25,7 +25,7 @@ jobs:
 
       - name: Syntax + tests
         shell: pwsh
-        run: .\tests\Invoke-WinarchyChecks.ps1
+        run: .\tests\Invoke-WinarchyChecks.ps1 -SkipRust
 
   shell:
     runs-on: windows-latest
@@ -34,6 +34,9 @@ jobs:
         working-directory: shell
     steps:
       - uses: actions/checkout@v7
+
+      - name: Clippy
+        run: cargo clippy --locked -- -D warnings
 
       - name: Tests
         run: cargo test --locked
@@ -55,6 +58,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Clippy
+        run: cargo clippy --locked -- -D warnings
+
       - name: Tests
         run: cargo test --locked
 
@@ -75,6 +81,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Clippy
+        run: cargo clippy --locked -- -D warnings
+
       - name: Tests
         run: cargo test --locked
 
@@ -94,6 +103,9 @@ jobs:
         working-directory: uwphost
     steps:
       - uses: actions/checkout@v7
+
+      - name: Clippy
+        run: cargo clippy --locked -- -D warnings
 
       - name: Tests
         run: cargo test --locked

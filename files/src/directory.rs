@@ -111,7 +111,7 @@ pub fn recent(limit: usize) -> Vec<Entry> {
         .filter(|link| link.path().extension().is_some_and(|extension| extension.eq_ignore_ascii_case("lnk")))
         .filter_map(|link| Some((link.metadata().ok()?.modified().ok()?, link.path())))
         .collect();
-    links.sort_by(|a, b| b.0.cmp(&a.0));
+    links.sort_by_key(|link| std::cmp::Reverse(link.0));
     links.into_iter().filter_map(|(_, link)| entry_at(&crate::shell::link_target(&link)?)).filter(|entry| !entry.is_directory).take(limit).collect()
 }
 
@@ -131,7 +131,7 @@ pub fn recycle_bin() -> Vec<(Entry, PathBuf)> {
             items.push((entry, original));
         }
     }
-    items.sort_by(|a, b| b.0.modified.cmp(&a.0.modified));
+    items.sort_by_key(|item| std::cmp::Reverse(item.0.modified));
     items
 }
 
@@ -144,7 +144,7 @@ fn parse_recycle_info(bytes: &[u8]) -> Option<(PathBuf, std::time::SystemTime)> 
     let version = word(0, 8)?;
     let filetime = word(16, 8)?;
     let name_at = if version >= 2 { 28 } else { 24 };
-    let units: Vec<u16> = bytes.get(name_at..)?.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).take_while(|&unit| unit != 0).collect();
+    let units: Vec<u16> = bytes.get(name_at..)?.as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes([pair[0], pair[1]])).take_while(|&unit| unit != 0).collect();
     let deleted = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(filetime.checked_sub(116_444_736_000_000_000)? / 10_000_000);
     Some((PathBuf::from(String::from_utf16_lossy(&units)), deleted))
 }

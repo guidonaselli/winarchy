@@ -2251,7 +2251,7 @@ impl Component for Explorer {
 
     fn view(&self, _input: &PathBuf, context: &mut ViewContext<Self>) -> View {
         let place = self.path.file_name().map_or_else(|| self.path.display().to_string(), |name| name.to_string_lossy().into_owned());
-        context.window_title(&format!("{place} - Winarchy Files"));
+        context.window_title(format!("{place} - Winarchy Files"));
         let pane = if self.pane_hidden() { 0.0 } else { PANE_WIDTH };
         let limits = WindowConstraints { min_width: Some(self.chrome_width() + pane + MIN_LIST_WIDTH), ..Default::default() };
         let visuals = WindowVisuals::new().constraints(limits);
@@ -2342,7 +2342,6 @@ impl Component for Explorer {
                             }
                         }))
                         .content(build(entry))
-                        .into()
                 };
                 if per_row == 1 {
                     return build(&entries[0]);
@@ -2356,7 +2355,6 @@ impl Component for Explorer {
                             .map(|(slot, entry)| KeyedView::new(slot, build(entry)))
                             .collect::<Vec<_>>(),
                     )
-                    .into()
             },
         );
 
@@ -2407,7 +2405,6 @@ impl Component for Explorer {
                         .corner_radius(CornerRadius::new(CONTENT_RADIUS, CONTENT_RADIUS, 0.0, 0.0))
                         .background_optional(if active { theme.map(Theme::surface) } else { None })
                         .content(Grid::new().children((title, close.unwrap_or_else(|| StackPanel::new().into()))))
-                        .into()
                 })
                 .collect();
             tabs.push(
@@ -2416,8 +2413,7 @@ impl Component for Explorer {
                     .automation_name(tr("New tab"))
                     .on_click(context.message(Message::NewTab))
                     .content(icon(icons::Icon::Plus, ICON_SIZE_SMALL, theme))
-                    .tooltip(tr("New tab"))
-                    .into(),
+                    .tooltip(tr("New tab")),
             );
             // the title bar centers its content, so the strip takes the full width left of the caption buttons to stay at the left edge
             Grid::new().width((self.window_width - CAPTION_BUTTONS_WIDTH).max(0.0)).children((StackPanel::new().orientation(Orientation::Horizontal).horizontal_alignment(HorizontalAlignment::Left).keyed_children(tabs.into_iter().enumerate().map(|(index, view)| KeyedView::new(index, view)).collect::<Vec<_>>()),))
@@ -2472,7 +2468,6 @@ impl Component for Explorer {
                     if in_bin { View::from(StackPanel::new()) } else { self.resize_handle(context, Column::Size, 2) },
                     self.resize_handle(context, Column::Modified, 3),
                 ))
-                .into()
         } else {
             StackPanel::new().into()
         };
@@ -2622,7 +2617,6 @@ impl Component for Explorer {
                         .background_optional(self.theme.as_ref().map(Theme::background))
                         .on_pointer_pressed(context.callback(|_: PointerEventInfo| Message::EditAddress)),
                 ))
-                .into()
         };
         let top = StackPanel::new().spacing(BAR_GAP).children((
             Grid::new()
@@ -2708,8 +2702,7 @@ impl Component for Explorer {
                             .on_click(context.message(Message::Eject(path)))
                             .content(icon(icons::Icon::Eject, ICON_SIZE, theme))
                             .tooltip(tr("Eject").to_owned()),
-                    )
-                    .into(),
+                    ),
                 None => Border::new().grid_column(2).into(),
             };
             Border::new()
@@ -2900,7 +2893,7 @@ impl Component for Explorer {
             let key = if matches!(erase, Erase::Everything) { 4usize } else { 3 };
             items.push(KeyedView::new(key, self.erase_dialog(erase, context)));
         }
-        Grid::new().background_optional(background).keyed_children(items).into()
+        Grid::new().background_optional(background).keyed_children(items)
     }
 }
 
@@ -2983,7 +2976,7 @@ impl Explorer {
         let backwards = matches!(key, keys::Key::MoveUp | keys::Key::MoveLeft | keys::Key::Home);
         let current = self.cursor.as_ref().and_then(|cursor| visible.iter().position(|entry| entry.path == *cursor)).or_else(|| {
             let mut chosen = visible.iter().enumerate().filter(|(_, entry)| self.selected.contains(&entry.path)).map(|(index, _)| index);
-            if backwards { chosen.next() } else { chosen.last() }
+            if backwards { chosen.next() } else { chosen.next_back() }
         });
         let target = match (key, current) {
             (keys::Key::Home, _) => 0,
@@ -3107,7 +3100,7 @@ impl Explorer {
             .background_optional(self.theme.as_ref().map(Theme::surface))
             .height(height)
             .content(ScrollViewer::new().content(StackPanel::new().keyed_children(items)));
-        Grid::new().children((backdrop, card)).into()
+        Grid::new().children((backdrop, card))
     }
 
     fn watch_keys(&self, receiver: keys::Receiver, context: &ComponentContext<Self>) {
@@ -3282,7 +3275,6 @@ impl Explorer {
                     .horizontal_alignment(HorizontalAlignment::Center)
                     .background_optional(if self.hovered_handle == Some(column) || self.drag.is_some() { self.theme.as_ref().map(Theme::muted) } else { None }),
             )
-            .into()
     }
 
     fn sort_button(
@@ -3413,9 +3405,8 @@ impl Explorer {
                 .on_pointer_entered(context.callback(|info: PointerEventInfo| Message::BarAnchor(info.window_x - info.x, info.window_y - info.y)))
                 .content(match tooltip {
                     Some(hint) => button.tooltip(hint),
-                    None => button.into(),
+                    None => button,
                 })
-                .into()
         };
         let dropdown = |glyph: icons::Icon, label: &str, kind: MenuKind| -> View {
             anchored(
@@ -3425,8 +3416,7 @@ impl Explorer {
                     .orientation(Orientation::Horizontal)
                     .spacing(ROW_GAP)
                     .vertical_alignment(VerticalAlignment::Center)
-                    .children((icon(glyph, ICON_SIZE, theme), text(label, theme.map(Theme::foreground)), icon(icons::Icon::CaretDown, ICON_SIZE_SMALL, theme)))
-                    .into(),
+                    .children((icon(glyph, ICON_SIZE, theme), text(label, theme.map(Theme::foreground)), icon(icons::Icon::CaretDown, ICON_SIZE_SMALL, theme))),
                 None,
             )
         };
@@ -3460,8 +3450,7 @@ impl Explorer {
                             .orientation(Orientation::Horizontal)
                             .spacing(ROW_GAP)
                             .children((icon_state(glyph, ICON_SIZE, theme, command.enabled), text(tr(shown), theme.map(if command.enabled { Theme::foreground } else { Theme::muted })))),
-                    )
-                    .into(),
+                    ),
             )
         };
         let narrow = self.window_width < NARROW_BAR_BELOW;
@@ -3482,7 +3471,7 @@ impl Explorer {
         }
         left.push(("Sort rule", separator()));
         left.push(("Sort", dropdown(icons::Icon::SortAscending, tr("Sort"), MenuKind::Sort)));
-        let more = (!in_bin).then(|| ("More", anchored(MenuKind::More, &tr("More"), icon(icons::Icon::DotsThree, ICON_SIZE, theme).into(), Some(tr("More").to_owned()))));
+        let more = (!in_bin).then(|| ("More", anchored(MenuKind::More, tr("More"), icon(icons::Icon::DotsThree, ICON_SIZE, theme), Some(tr("More").to_owned()))));
         let details = Border::new()
             .corner_radius(CornerRadius::uniform(CARD_RADIUS))
             .background_optional(if self.hide_pane { None } else { theme.and_then(Theme::selection) })
@@ -3498,7 +3487,6 @@ impl Explorer {
                             .orientation(Orientation::Horizontal)
                             .spacing(ROW_GAP)
                             .children((icon(icons::Icon::SidebarSimple, ICON_SIZE, theme), text(tr("Details"), theme.map(Theme::foreground))))
-                            .into()
                     })
                     .tooltip(tr("Preview pane")),
             );
@@ -3506,7 +3494,7 @@ impl Explorer {
         let right = StackPanel::new()
             .grid_column(1)
             .orientation(Orientation::Horizontal)
-            .keyed_children(more.into_iter().chain(Some(("Details", View::from(details)))).map(|(key, view)| KeyedView::new(key, view)).collect::<Vec<_>>());
+            .keyed_children(more.into_iter().chain(Some(("Details", details))).map(|(key, view)| KeyedView::new(key, view)).collect::<Vec<_>>());
         Grid::new()
             .columns([GridLength::STAR, GridLength::Auto])
             .children((
@@ -3517,7 +3505,6 @@ impl Explorer {
                     .keyed_children(left.into_iter().map(|(key, view)| KeyedView::new(key, view)).collect::<Vec<_>>()),
                 right,
             ))
-            .into()
     }
 
     // Runs ahead of every message, so tabs and pins are picked up on the one that follows their change.
@@ -3920,7 +3907,7 @@ impl Explorer {
                 wrapped_text(&format!("{target}\n{}", tr("This cannot be undone.")), theme.map(Theme::foreground), DIALOG_LINES),
                 buttons,
             )));
-        Grid::new().children((backdrop, card)).into()
+        Grid::new().children((backdrop, card))
     }
 
     fn delete_complete(
@@ -4346,9 +4333,8 @@ fn row(
                             .margin(Thickness::new(0.0, 0.0, ROW_TRAILING, 0.0)),
                     ),
                 ))
-                .into()
         } else {
-            grid.columns([GridLength::Auto, GridLength::STAR]).children((check, button)).into()
+            grid.columns([GridLength::Auto, GridLength::STAR]).children((check, button))
         }
     } else {
         grid.columns([
@@ -4381,7 +4367,6 @@ fn row(
                     .margin(Thickness::new(0.0, 0.0, ROW_TRAILING, 0.0)),
             ),
         ))
-        .into()
     };
     // a Grid has no corner radius, so the highlight lives on a rounded Border around it
     Border::new()
@@ -4390,7 +4375,6 @@ fn row(
         .padding(Thickness::new(ROW_INSET, 0.0, 0.0, 0.0))
         .background_optional(selection_background(is_selected, theme))
         .content(content)
-        .into()
 }
 
 // Tiles show the name with its size beside the icon; the grid stacks a larger icon over the name.
@@ -4414,7 +4398,7 @@ fn tile(
         None => icon(directory::icon(entry), if layout == Layout::Grid { GRID_ICON_SIZE } else { ICON_SIZE }, theme),
     };
     let content: View = if layout == Layout::Grid {
-        StackPanel::new().spacing(TIGHT_GAP).width(GRID_CELL_WIDTH - 2.0 * CARD_MARGIN - BUTTON_CONTENT_INSET).horizontal_alignment(HorizontalAlignment::Center).children((icon, name.text_wrapping(TextWrapping::Wrap).max_lines(2).horizontal_alignment(HorizontalAlignment::Center))).into()
+        StackPanel::new().spacing(TIGHT_GAP).width(GRID_CELL_WIDTH - 2.0 * CARD_MARGIN - BUTTON_CONTENT_INSET).horizontal_alignment(HorizontalAlignment::Center).children((icon, name.text_wrapping(TextWrapping::Wrap).max_lines(2).horizontal_alignment(HorizontalAlignment::Center)))
     } else {
         let detail = if entry.is_directory { tr("Folder").to_owned() } else { directory::format_size(entry) };
         let lines = vec![KeyedView::new(0usize, name), KeyedView::new(1usize, caption(&detail, theme.map(Theme::muted)))];
@@ -4425,7 +4409,6 @@ fn tile(
                 icon,
                 StackPanel::new().vertical_alignment(VerticalAlignment::Center).keyed_children(lines),
             ))
-            .into()
     };
     let width = if layout == Layout::Grid { GRID_CELL_WIDTH } else { TILE_CELL_WIDTH };
     let card = if is_selected { theme.and_then(Theme::selection) } else { theme.map(Theme::background) };
@@ -4446,7 +4429,6 @@ fn tile(
                 open_button(entry, sender, 1, HorizontalAlignment::Left, entry.name.clone(), false, content),
             ))
         })
-        .into()
 }
 
 fn is_single_name(name: &str) -> bool {
@@ -4482,7 +4464,7 @@ fn shortcut_of(label: &str) -> Option<&'static str> {
 
 // A disabled control dims its icon too, since images ignore the button's disabled state.
 fn icon_state(glyph: icons::Icon, size: f64, theme: Option<&Theme>, enabled: bool) -> View {
-    Border::new().opacity(if enabled { 1.0 } else { ICON_DISABLED_OPACITY }).content(icon(glyph, size, theme)).into()
+    Border::new().opacity(if enabled { 1.0 } else { ICON_DISABLED_OPACITY }).content(icon(glyph, size, theme))
 }
 
 // opens the submenu of the less common actions on an item
