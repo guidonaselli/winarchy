@@ -572,8 +572,7 @@ pub fn start_relay(state_dir: &Path) {
                 let newest = all.last().map_or(0, |t| t.arrival);
                 if let Some(seen) = last {
                     for toast in all.into_iter().filter(|t| t.arrival > seen) {
-                        let target = open_toast(&toast);
-                        crate::tray::submit_toast(toast.title, toast.text, TOAST_TIMEOUT_MS, target);
+                        crate::tray::submit_toast(toast, TOAST_TIMEOUT_MS);
                     }
                 }
                 last = Some(newest.max(last.unwrap_or(0)));

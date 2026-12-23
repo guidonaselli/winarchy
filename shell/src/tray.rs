@@ -523,11 +523,12 @@ fn enqueue_balloon(balloon: BalloonRequest) {
 }
 
 // Toast de Windows sin ícono de bandeja dueño: no hay ventana a la que devolver eventos (callback 0).
-// `open` es lo que abre el clic (ruta o shell:AppsFolder\AUMID); la tabla se limpia al terminar el toast.
-pub fn submit_toast(title: String, text: String, timeout_ms: u32, open: Option<String>) {
+// La tabla guarda lo que abre el clic (enlace, ruta o shell:AppsFolder\AUMID); se limpia al terminar el toast.
+pub fn submit_toast(toast: crate::wpn::Toast, timeout_ms: u32) {
     let sequence = NEXT_BALLOON_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    if let Some(open) = open {
-        toast_targets().lock().unwrap().insert(sequence, open);
+    let (title, text) = (toast.title.clone(), toast.text.clone());
+    if let Some(open) = crate::wpn::open_toast(&toast) {
+        toast_targets().lock().unwrap().insert(sequence, (open, toast));
     }
     enqueue_balloon(BalloonRequest {
         hwnd: 0, uid: 0, guid: [0; 16], callback: 0, version: 4,
@@ -536,8 +537,10 @@ pub fn submit_toast(title: String, text: String, timeout_ms: u32, open: Option<S
     });
 }
 
-fn toast_targets() -> &'static std::sync::Mutex<std::collections::HashMap<u64, String>> {
-    static T: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<u64, String>>> = std::sync::OnceLock::new();
+type ToastTargets = std::sync::Mutex<std::collections::HashMap<u64, (String, crate::wpn::Toast)>>;
+
+fn toast_targets() -> &'static ToastTargets {
+    static T: std::sync::OnceLock<ToastTargets> = std::sync::OnceLock::new();
     T.get_or_init(Default::default)
 }
 
@@ -550,7 +553,11 @@ pub fn notify_balloon_owner(balloon: &BalloonRequest, event: u32) {
                 let mut t = toast_targets().lock().unwrap();
                 if event == 0x402 { None } else { t.remove(&balloon.sequence).filter(|_| event == 0x405) }
             };
-            if let Some(open) = target { crate::dock_menu::launch(&open, ""); }
+            // abierto es atendido: sale del panel, y vuelve si no abre
+            if let Some((open, toast)) = target {
+                crate::wpn::dismiss(&[toast.key()]);
+                crate::dock_menu::launch_or(&open, "", Box::new(move || crate::wpn::restore(toast)));
+            }
         }
         return;
     }
