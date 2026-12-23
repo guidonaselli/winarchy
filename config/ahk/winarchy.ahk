@@ -1,7 +1,6 @@
 ; ============================================================================
 ; winarchy.ahk — único dueño de hotkeys globales de Winarchy (AHK v2)
-; Esquema SUPER estilo Omarchy → despacha a komorebic / Flow / Terminal / winarchy
-; Absorbe el viejo win-space-launcher.ahk (Win+Space → Flow Launcher).
+; Esquema SUPER estilo Omarchy → despacha a komorebic / la shell / Terminal / winarchy
 ; ============================================================================
 #Requires AutoHotkey v2.0
 #SingleInstance Force
@@ -162,7 +161,7 @@ WinPressed() {
 ~LWin::Send('{Blind}{vkE8}')    ; traga el key-up de Win sola sin afectar combos
 #HotIf
 
-; Sin Explorer no existe el menú Inicio de Windows: Win sola abre el launcher (Flow).
+; Sin Explorer no existe el menú Inicio de Windows: Win sola abre el de la shell, y sin ella Flow.
 SessionShellActive() {
     global ShellSessionMarker, ShellLogonIdentity
     try return ShellSessionMarker && FileExist(ShellSessionMarker) && Trim(FileRead(ShellSessionMarker)) = ShellLogonIdentity
@@ -324,7 +323,7 @@ AltTabActivate(hwnd) {
         return
     if !DllCall('user32\IsWindowVisible', 'ptr', hwnd) {
         if (pid := GetShellPid())
-            DllCall('user32\AllowSetForegroundWindow', 'uint', pid)
+            LetForeground(pid)
         ShellIsland('window.focus', ',"params":{"hwnd":' hwnd '}')
         return
     }
@@ -802,7 +801,13 @@ LogFlowPlacement(hwnd) {
     }
 }
 
-ToggleFlow() {
+; con borde redimensionable es una app maximizada, no un juego
+FullscreenInFront() {
+    try return CoversMonitor(front := WinExist('A')) && !(WinGetStyle(front) & 0x40000)
+    return false
+}
+
+ToggleFlow(*) {
     ; Reusa el hotkey nativo de Flow (Alt+Space) para mostrar/ocultar su ventana ya
     ; existente, en vez de relanzar el exe.
     global FlowWindow
@@ -810,8 +815,7 @@ ToggleFlow() {
     if !FileExist(flow)
         return 0
     ; no se abre sobre un juego o video a pantalla completa; si ya está abierto, sí se puede cerrar
-    ; con borde redimensionable es una app maximizada, no un juego
-    if !WinExist(FlowWindow) && CoversMonitor(front := WinExist('A')) && !(WinGetStyle(front) & 0x40000) {
+    if !WinExist(FlowWindow) && FullscreenInFront() {
         WLog('flow skipped: fullscreen window in front')
         return 0
     }
@@ -1050,7 +1054,7 @@ SetTimer(MenuWatch, 150)
 
 ; Sin Explorer un TrayTip no se ve: con la shell viva el aviso sale en la isla.
 Notice(text) {
-    json := StrReplace(StrReplace(SubStr(RegExReplace(text, '[\x00-\x1F]+', ' '), 1, 120), '\', '\\'), '"', '\"')
+    json := JsonText(SubStr(text, 1, 120))
     if GetShellPid() && ShellIsland('island.present', ',"params":{"title":"Winarchy","detail":"' json '","ttl_ms":6000}')
         SetTimer(DismissNotice, -7000)
     else
@@ -1689,7 +1693,7 @@ HealMonitors() {
 WinarchyText(text) {
     global WinarchyLocale
     static es := Map(
-        'System tray', 'Bandeja del sistema', 'Apps', 'Aplicaciones', 'Themes', 'Temas', 'Appearance', 'Apariencia',
+        'System tray', 'Bandeja del sistema', 'Apps', 'Aplicaciones', 'Files', 'Archivos', 'Themes', 'Temas', 'Appearance', 'Apariencia',
         'Capture', 'Capturas', 'Tiling', 'Mosaico', 'Bar', 'Barra', 'Coding agent', 'Agente de código',
         'Keybindings', 'Atajos de teclado', 'Reload stack', 'Recargar entorno',
         'Stay awake', 'Mantener activo', 'On', 'Activado', 'Off', 'Desactivado', 'Doctor', 'Diagnóstico',
@@ -1719,7 +1723,7 @@ WinarchyText(text) {
         'Menus', 'Menús', 'Webapps', 'Aplicaciones web', 'Clipboard', 'Portapapeles', 'Windows', 'Ventanas',
         'Mouse', 'Mouse', 'Focus', 'Foco', 'Move window', 'Mover ventana', 'Stacks', 'Pilas', 'Resize', 'Redimensionar',
         'Workspaces', 'Espacios de trabajo', 'Monitors', 'Monitores', 'System settings', 'Configuración del sistema',
-        'terminal', 'Terminal', 'launcher (Flow)', 'Lanzador (Flow)', 'search files (Everything)', 'Buscar archivos (Everything)',
+        'terminal', 'Terminal', 'launcher', 'Lanzador', 'Enter again', 'Enter otra vez', 'search files (Everything)', 'Buscar archivos (Everything)',
         'browser', 'Navegador', 'file explorer', 'Explorador de archivos', 'music (Spotify / YT Music)', 'Música (Spotify / YT Music)',
         'Obsidian', 'Obsidian', 'calculator', 'Calculadora', 'coding agent', 'Agente de código', 'Winarchy menu', 'Menú de Winarchy',
         'system / power menu', 'Menú del sistema y energía', 'this keybindings list', 'Esta lista de atajos de teclado',
@@ -1799,30 +1803,32 @@ OnOff(flag) => WinarchyText(FileExist(flag) ? 'On' : 'Off')
 
 WinarchyMenuItems() {
     global AwakeFlag
-    items := [
-        {text:'Appearance',                               sub: WinarchyAppearanceItems()},
-        {text:'Capture',                                  sub: WinarchyCaptureItems()},
-        {text:'Tiling',                                   sub: WinarchyTilingItems()},
-        {text:'Bar',                                      sub: WinarchyBarItems()},
+    own := [
         {text:'Coding agent',  hint:'SUPER+Ctrl+Shift+A', action:(*)=>Winarchy('agent launch')},
         {text:'Keybindings',   hint:'SUPER+K',            action:(*)=>ToggleKeyOverlay()},
         {text:'Reload stack',  hint:'SUPER+Shift+R',      action:(*)=>Winarchy('reload')},
         {text:WinarchyText('Stay awake') ' · ' OnOff(AwakeFlag), hint:'SUPER+Ctrl+I', action:(*)=>ToggleStayAwake()},
         {text:'Doctor',                                   action:(*)=>WinarchyTerminal('doctor')},
-        {text:'Update',                                   sub: WinarchyUpdateItems()},
-        {text:'Windows tools',                            sub: WinarchyToolItems()},
-        {text:'System',        hint:'SUPER+Esc',          sub: WinarchySysItems()},
-        {text:'Quit Winarchy',                            action:(*)=>QuitStack()} ]
+        {text:'Quit Winarchy', danger: true,              action:(*)=>QuitStack()} ]
     ; sin shell viva o sin dock no hay bandeja que abrir
     if GetShellPid() && FileExist(StateDir '\bar-dock')
-        items.InsertAt(1, {text:'System tray', action:(*)=>ShellIsland('dock.tray')})
+        own.InsertAt(1, {text:'System tray', action:(*)=>ShellIsland('dock.tray')})
+    items := [
+        {text:'Appearance',    icon: 0xE790,              sub: WinarchyAppearanceItems()},
+        {text:'Capture',       icon: 0xE722,              sub: WinarchyCaptureItems()},
+        {text:'Tiling',        icon: 0xECA5,              sub: WinarchyTilingItems()},
+        {text:'Bar',           icon: 0xE90E,              sub: WinarchyBarItems()},
+        {text:'Winarchy',      icon: 0xE756,              sub: own},
+        {text:'Windows tools', icon: 0xE90F,              sub: WinarchyToolItems()},
+        {text:'Update',        icon: 0xE895,              sub: WinarchyUpdateItems()},
+        {text:'System',        icon: 0xE7E8, hint:'SUPER+Esc', sub: WinarchySysItems()} ]
     return items
 }
 
 WinarchyUpdateItems() {
     items := [
-        {text:'Apps',     action:(*)=>WinarchyTerminal('update')},
-        {text:'Update Winarchy', action:(*)=>WinarchyTerminal('update --self')} ]
+        {text:'Apps',            danger: true, action:(*)=>WinarchyTerminal('update')},
+        {text:'Update Winarchy', danger: true, action:(*)=>WinarchyTerminal('update --self')} ]
     try items[2].hint := Trim(FileRead(StateDir '\update-available.flag', 'UTF-8'), ' `t`r`n') ' ' WinarchyText('available')
     return items
 }
@@ -1831,7 +1837,7 @@ WinarchyMenuItemsWithUser() {
     items := WinarchyLocalize(WinarchyMenuItems())
     if IsSet(WinarchyUserMenu) && WinarchyUserMenu is Array {
         for entry in WinarchyUserMenu
-            items.InsertAt(items.Length, entry)     ; before Quit, which closes the list
+            items.InsertAt(items.Length, entry)     ; antes de Sistema, que cierra la lista
     }
     return items
 }
@@ -2027,9 +2033,9 @@ WinarchySysItems() {
         {text:'Lock',            action:(*)=>LockWorkstation()},
         {text:'Sleep',           action:(*)=>SleepSystem()},
         {text:'Switch user',     action:(*)=>SwitchUserSystem()},
-        {text:'Sign out',        action:(*)=>SignOutSystem()},
-        {text:'Restart',         action:(*)=>RestartSystem()},
-        {text:'Shut down',       action:(*)=>ShutdownSystem()},
+        {text:'Sign out',        danger: true, action:(*)=>SignOutSystem()},
+        {text:'Restart',         danger: true, action:(*)=>RestartSystem()},
+        {text:'Shut down',       danger: true, action:(*)=>ShutdownSystem()},
         {text:'Project',         sub: ProjectItems()},
         {text:'Settings',        action:(*)=>OpenSettings('ms-settings:')} ]
     if DllCall('powrprof\IsPwrHibernateAllowed', 'uchar')
@@ -2039,26 +2045,210 @@ WinarchySysItems() {
     return items
 }
 
+; Lanzador: el menú completo de la shell; sin ella, Flow.
+ShowLauncher(*) {
+    if WinExist(FlowWindow) || (FullscreenInFront() && !PalActive())
+        return ToggleFlow()
+    if !PalClosed('all')
+        OpenMainMenu(WindowTarget(), , 'all')
+}
+
+ShowFileSearch(*) {
+    if WinExist(FlowWindow) || (FullscreenInFront() && !PalActive())
+        return ToggleFlowScoped('f ')
+    if !PalClosed('files')
+        OpenMainMenu(WindowTarget(), , 'files')
+}
+
 ShowMainMenu(*) {
     if !PalClosed('menu')
         OpenMainMenu(WindowTarget())
 }
 
+ShowSystemMenu(*) {
+    if !PalClosed('system')
+        OpenMainMenu(WindowTarget(), , 'system')
+}
+
 ; inside: abrir ya dentro de «This window», después de elegir otra ventana.
-OpenMainMenu(target, inside := false, *) {
-    items := WinarchyMenuItemsWithUser()
-    if target {
-        window := WindowItems(target)
-        ; antes de dibujar, para que ninguna fila se mueva bajo el cursor (~50 ms)
-        if target.kind != 'elevated'
-            ShowWindowState(window, WindowStateNow(target.hwnd))
-        items.InsertAt(1, {text: WinarchyText('This window'), hint: WindowLabel(target), labelW: 140, sub: window})
+OpenMainMenu(target, inside := false, mode := 'menu', *) {
+    static fallbacks := Map('all', ToggleFlow, 'files', ToggleFlowScoped.Bind('f '), 'system', OpenSystemPalette)
+    fallback := fallbacks.Has(mode) ? fallbacks[mode] : OpenPalette.Bind(target, inside)
+    if !GetShellPid()
+        return fallback()
+    items := WinarchyMenuItemsWithUser(), path := []
+    if mode = 'system'
+        path := [items.Length - 1 + (target ? 1 : 0)]
+    if mode = 'all' || mode = 'files' {
+        items.InsertAt(1, {text: WinarchyText('Apps'), icon: 0xE71D, sub: [], late: 'apps'})
+        items.InsertAt(2, {text: WinarchyText('Files'), icon: 0xE8B7, sub: [], late: 'files'})
     }
+    if mode = 'files'
+        path := [target ? 2 : 1]
+    if target {
+        window := {text: WinarchyText('This window'), hint: RegExReplace(target.exe, 'i)\.exe$'), icon: 0xE737, sub: [], build: WindowRows.Bind(target), late: 'window'}
+        if inside
+            window.sub := WindowRows(target), window.DeleteProp('late'), path := [0]
+        items.InsertAt(1, window)
+    }
+    OpenShellMenu(mode, items, path, fallback)
+}
+
+WindowRows(target) {
+    rows := WindowItems(target)
+    if target.kind != 'elevated'
+        ShowWindowState(rows, WindowStateNow(target.hwnd))
+    return rows
+}
+
+OpenPalette(target, inside, *) {
+    items := WinarchyMenuItemsWithUser()
+    ; las filas se arman antes de dibujar, para que ninguna se mueva bajo el cursor (~50 ms)
+    if target
+        items.InsertAt(1, {text: WinarchyText('This window'), hint: WindowLabel(target), labelW: 140, sub: WindowRows(target)})
     PalOpen('menu', items, 'Winarchy')
     if inside {
         Pal.sel := 1
         PalEnter()
     }
+}
+
+OpenSystemPalette(*) {
+    PalOpen('system', WinarchyLocalize(WinarchySysItems()), WinarchyText('System'))
+}
+
+; --- Menú de la shell -----------------------------------------------------------
+; Ella dibuja y busca; acá quedan las acciones. Contesta con el número de apertura y la posición de lo elegido.
+MenuOpening := ''
+OnMessage(0x8000 + 24, MenuShown)
+OnMessage(0x8000 + 25, MenuRun)
+
+OpenShellMenu(mode, items, path, fallback) {
+    global MenuOpening
+    turn := Random(1, 0x7FFFFFFF)
+    opening := {turn: turn, actions: [], late: [], make: Map(), shown: false, fallback: fallback}
+    rows := MenuJson(items, opening)
+    LetForeground(GetShellPid())
+    MenuOpening := opening
+    held := MenuHeld ? GetKeyVK(MenuHeld) : 0
+    sent := ShellIsland('menu.open', ',"params":{"turn":' turn ',"until":' (A_TickCount + 300) ',"held":' held ',"mode":"' mode '","path":[' (path.Length ? path[1] : '') '],"items":' rows '}')
+    ; la shell descarta un pedido con más de 300 ms: lo que sobra es para que su aviso llegue
+    SetTimer(MenuFallback.Bind(turn), sent ? -450 : -1)
+}
+
+MenuFallback(turn) {
+    global MenuOpening
+    if !IsObject(MenuOpening) || MenuOpening.turn != turn || MenuOpening.shown
+        return
+    fallback := MenuOpening.fallback
+    MenuOpening := ''
+    WLog('shell menu did not open; using the fallback')
+    fallback()
+}
+
+MenuShown(wParam, turn, *) {
+    global MenuOpening
+    if !IsObject(MenuOpening) || MenuOpening.turn != turn
+        return
+    MenuOpening.shown := true
+    if wParam
+        SetTimer(MenuFill.Bind(MenuOpening), -1)
+    else
+        MenuOpening := ''
+}
+
+; Lo que cuesta averiguar llega con el menú ya abierto; cada tanda puede traer otro submenú pendiente.
+MenuFill(opening) {
+    MakePreviews(opening.make)
+    while opening.late.Length {
+        it := opening.late.RemoveAt(1)
+        rows := MenuJson(it.build.Call(), opening, it.icon)
+        if opening != MenuOpening
+            return
+        fill := (list) => ShellIsland('menu.fill', ',"params":{"turn":' opening.turn ',"id":"' it.id '","items":' list '}')
+        if !fill(rows)
+            fill('[]')
+    }
+}
+
+; Las vistas que faltan o quedaron viejas se generan mientras el menú está abierto; una que falla no se repite en cada apertura.
+MakePreviews(commands) {
+    static tried := Map()
+    for command in commands
+        if !tried.Has(command) || A_TickCount - tried[command] > 600000 {
+            tried[command] := A_TickCount
+            try Winarchy(command, false)
+            catch Error as err
+                WLog('previews: ' err.Message)
+        }
+}
+
+MenuRun(wParam, turn, *) {
+    global MenuOpening
+    opening := MenuOpening
+    if !IsObject(opening) || opening.turn != turn || (wParam >> 1) >= opening.actions.Length
+        return WLog('menu: ignored a choice from another opening')
+    it := opening.actions[(wParam >> 1) + 1]
+    if MenuHas(it, 'danger') && !(wParam & 1)
+        return WLog('menu: ignored an unconfirmed ' it.text)
+    MenuOpening := ''
+    SetTimer(it.action, -1)
+}
+
+MenuHas(it, name) {
+    return it.HasOwnProp(name) && it.%name%
+}
+
+MenuJson(items, opening, icon := 0) {
+    rows := ''
+    for it in items {
+        ic := MenuHas(it, 'icon') ? it.icon : icon
+        row := '{"text":"' JsonText(it.text) '"'
+        if MenuHas(it, 'header')
+            row .= ',"header":true'
+        else {
+            row .= ',"ic":' ic
+            if MenuHas(it, 'current')
+                row .= ',"current":true'
+            if MenuHas(it, 'hint') && !(MenuHas(it, 'current') && it.hint = WinarchyText('Active'))
+                row .= ',"hint":"' JsonText(it.hint) '"'
+            if it.HasOwnProp('sub') {
+                row .= ',"kids":' MenuJson(it.sub, opening, ic)
+                if MenuHas(it, 'late') {
+                    row .= ',"late":"' it.late '"'
+                    if MenuHas(it, 'build')
+                        opening.late.Push({id: it.late, build: it.build, icon: ic})
+                }
+            } else {
+                opening.actions.Push(it)
+                if MenuHas(it, 'pic') {
+                    row .= ',"pic":"' JsonText(it.pic) '"'
+                    if PickerPreviewStale(it.source, it.pic)
+                        opening.make[it.make] := true
+                }
+                row .= ',"run":' (opening.actions.Length - 1) (MenuHas(it, 'danger') ? ',"danger":true' : '')
+            }
+        }
+        rows .= (rows = '' ? '' : ',') row '}'
+    }
+    return '[' rows ']'
+}
+
+JsonText(text) {
+    text := StrReplace(StrReplace(text, '\', '\\'), '"', '\"')
+    return RegExReplace(text, '[\x00-\x1F]+', ' ')
+}
+
+; Mantener la tecla no repite la apertura, y la shell ignora su repetición hasta que se suelta.
+MenuHeld := ''
+MenuKey(key, show) {
+    global MenuHeld
+    MenuHeld := key
+    try show()
+    finally MenuHeld := ''
+    KeyWait(key)
+    if IsObject(MenuOpening)
+        ShellIsland('menu.release')
 }
 
 ; --- Menu: actions on the window in front --------------------------------------
@@ -2171,7 +2361,7 @@ WindowLabel(target, max := 38) {
 WindowItems(target) {
     global StateDir
     ; la lista se arma recién al entrar: consultar komorebi no demora abrir el menú
-    items := [{text: WindowLabel(target), hint: WinarchyText('change'), labelW: 420, sub: [], build: OtherWindows.Bind(target), crumb: WinarchyText('Open windows')}]
+    items := [{text: WindowLabel(target), hint: WinarchyText('change'), labelW: 420, sub: [], build: OtherWindows.Bind(target), late: 'windows', crumb: WinarchyText('Open windows')}]
     if target.kind = 'elevated' {
         items.Push({header: true, text: WinarchyText('Runs as administrator: Winarchy cannot move it')})
         return items
@@ -2185,7 +2375,7 @@ WindowItems(target) {
     for option in [['tile', 'Tile'], ['float', 'Float'], ['ignore', 'Leave alone']] {
         marked := option[1] = current
         by := marked && !now.user && now.layer ? (now.layer = 'asc' ? WinarchyText('community') : 'Winarchy') : ''
-        choices.Push({text: (marked ? Chr(0x25CF) ' ' : '    ') WinarchyText(option[2]), hint: by, action: WindowChoose.Bind(target, option[1], now.inherited, current)})
+        choices.Push({text: WinarchyText(option[2]), hint: by, current: marked, action: WindowChoose.Bind(target, option[1], now.inherited, current)})
     }
     items.Push({text: WinarchyText('When it opens'), sub: choices})
     origin := GameOrigin(target.exe)
@@ -2345,27 +2535,37 @@ WindowForgetPlace(target) {
     Winarchy('layout forget "' target.exe '"')
 }
 
-ShowSystemMenu(*) {
-    if !PalClosed('system')
-        PalOpen('system', WinarchyLocalize(WinarchySysItems()), WinarchyText('System'))
-}
-
 RunDialog() {
     ; shell32 ordinal 61 = RunFileDlg: no depende de Explorer
     DllCall(DllCall('GetProcAddress', 'ptr', DllCall('GetModuleHandle', 'str', 'shell32', 'ptr'), 'ptr', 61, 'ptr'), 'ptr', 0, 'ptr', 0, 'ptr', 0, 'ptr', 0, 'ptr', 0, 'uint', 0)
 }
 
+; Windows solo deja ceder el primer plano a quien mandó la última entrada: un atajo tragado por el hook no alcanza.
+LetForeground(pid) {
+    Send('{Blind}{vkE8}')
+    DllCall('user32\AllowSetForegroundWindow', 'uint', pid)
+}
+
 ShellIsland(cmd, extra := '') {
     global sessionId
     pipeName := '\\.\pipe\winarchy-shell-' sessionId
-    if !DllCall('WaitNamedPipeW', 'str', pipeName, 'uint', 250, 'int')
-        return false
-    pipe := DllCall('CreateFileW', 'str', pipeName, 'uint', 0x40000000, 'uint', 0, 'ptr', 0, 'uint', 3, 'uint', 0, 'ptr', 0, 'ptr')
+    pipe := -1
+    loop 3 {   ; otro cliente puede ganar el turno entre la espera y la apertura
+        if !DllCall('WaitNamedPipeW', 'str', pipeName, 'uint', 250, 'int')
+            return false
+        pipe := DllCall('CreateFileW', 'str', pipeName, 'uint', 0x40000000, 'uint', 0, 'ptr', 0, 'uint', 3, 'uint', 0, 'ptr', 0, 'ptr')
+        if pipe != -1
+            break
+    }
     if pipe = -1
         return false
+    ; PIPE_NOWAIT: con el proceso de la shell suspendido, escribir esperaría para siempre y se llevaría los atajos
+    DllCall('SetNamedPipeHandleState', 'ptr', pipe, 'uint*', 1, 'ptr', 0, 'ptr', 0)
     try {
         payload := '{"v":1,"id":1,"cmd":"' cmd '"' extra '}' Chr(10)
         byteCount := StrPut(payload, 'UTF-8') - 1
+        if byteCount > 0x10000               ; la shell corta ahí
+            return false
         data := Buffer(byteCount + 1)
         StrPut(payload, data, 'UTF-8')
         written := 0
@@ -2383,7 +2583,7 @@ DockPin(n) {
 ; Win abre el Inicio propio de la shell; sin shell que responda queda Flow como lanzador.
 OpenStart() {
     if (pid := GetShellPid()) {
-        DllCall('user32\AllowSetForegroundWindow', 'uint', pid)
+        LetForeground(pid)
         if ShellIsland('start.toggle')
             return
     }
@@ -2392,14 +2592,14 @@ OpenStart() {
 
 OpenNotifications() {
     if (pid := GetShellPid()) {
-        DllCall('user32\AllowSetForegroundWindow', 'uint', pid)
+        LetForeground(pid)
         ShellIsland('notifications.recent')
     }
 }
 
 FocusDock() {
     if (pid := GetShellPid()) {
-        DllCall('user32\AllowSetForegroundWindow', 'uint', pid)
+        LetForeground(pid)
         ShellIsland('dock.focus')
     }
 }
@@ -2596,7 +2796,7 @@ PalOpen(mode, items, title) {
     pv := {boxes: boxes, pic: pic, note: note, path: '', mtime: '', made: Map(), panelW: panelW, panelH: panelH, w0: w, h: h, extra: 0, left: wl, right: wr, shown: false}
     Pal := {gui: g, mode: mode, colors: c, labelW: labelW, hintW: hintW, pad: pad, pv: pv, items: items, title: title, stack: [], list: [],
         sel: 0, top: 1, rows: rows, rowH: rowH, y0: y0, x0: pad - 8, x1: pad + labelW + hintW + 8,
-        edit: ed, crumb: crumb, count: count, mouse: CursorPoint()}
+        edit: ed, crumb: crumb, count: count, mouse: CursorPoint(), armed: 0, pressed: 0}
     ed.OnEvent('Change', (*) => PalRefresh())
     g.OnEvent('Close', (*) => PalClose())
     PalRefresh()
@@ -2607,6 +2807,7 @@ PalOpen(mode, items, title) {
     pv.shown := true
     ed.Focus()
     OnMessage(0x200, PalMouseMove)       ; WM_MOUSEMOVE
+    OnMessage(0x201, PalPress)           ; WM_LBUTTONDOWN
     OnMessage(0x202, PalClick)           ; WM_LBUTTONUP
     OnMessage(0x20A, PalWheel)           ; WM_MOUSEWHEEL
     OnMessage(0x101, PalKeyUp)           ; WM_KEYUP
@@ -2625,6 +2826,7 @@ PalClose() {
     SetTimer(PalWatch, 0)
     SetTimer(PalPreview, 0)
     OnMessage(0x200, PalMouseMove, 0)
+    OnMessage(0x201, PalPress, 0)
     OnMessage(0x202, PalClick, 0)
     OnMessage(0x20A, PalWheel, 0)
     OnMessage(0x101, PalKeyUp, 0)
@@ -2691,7 +2893,7 @@ PalRefresh(sel := 0) {
             list.Push(it.HasOwnProp('header') ? {text: it.text, hint: '', header: true} : {text: it.text, hint: PalHint(it), item: it})
     } else
         PalFlatten(Pal.items, '', q, list)
-    Pal.list := list
+    Pal.list := list, Pal.armed := 0
     Pal.top := 1
     Pal.sel := 0
     for i, e in list
@@ -2718,6 +2920,8 @@ PalRefresh(sel := 0) {
 
 PalDraw() {
     c := Pal.colors, n := Pal.rows.Length, len := Pal.list.Length
+    if Pal.armed != Pal.sel
+        Pal.armed := 0
     if Pal.sel {
         if (Pal.sel < Pal.top)
             Pal.top := Pal.sel
@@ -2746,8 +2950,8 @@ PalDraw() {
         }
         r.label.SetFont((head ? 'bold' : 'norm') ' c' (on ? c.bg : head ? c.ac : e.HasOwnProp('empty') ? c.dim : c.fg))
         r.hint.SetFont('c' (on ? c.bg : c.fg))
-        r.label.Text := ' ' e.text
-        r.hint.Text := e.hint ' '
+        r.label.Text := (e.HasOwnProp('item') && e.item.HasOwnProp('current') && e.item.current ? Chr(0x25CF) : '') ' ' e.text
+        r.hint.Text := (on && Pal.armed ? WinarchyText('Enter again') : e.hint) ' '
     }
     PalPreview()
 }
@@ -2879,6 +3083,13 @@ PalMove(d) {
     PalDraw()
 }
 
+; Al soltar: si cerrara al apretar, la repetición de la tecla caería en la ventana de atrás.
+PalOnRelease(key, act) {
+    KeyWait(key)
+    if PalActive()
+        act()
+}
+
 PalEnter() {
     if !Pal.sel || !Pal.list[Pal.sel].HasOwnProp('item')
         return
@@ -2890,6 +3101,11 @@ PalEnter() {
         Pal.items := it.sub, Pal.title := it.HasOwnProp('crumb') ? it.crumb : it.text
         Pal.edit.Value := ''
         PalRefresh()
+        return
+    }
+    if MenuHas(it, 'danger') && Pal.armed != Pal.sel {
+        Pal.armed := Pal.sel
+        PalDraw()
         return
     }
     PalClose()
@@ -2945,8 +3161,14 @@ PalMouseMove(wParam, lParam, msg, hwnd) {
     }
 }
 
+PalPress(wParam, lParam, msg, hwnd) {
+    if IsObject(Pal)
+        Pal.pressed := PalIndexAtCursor(hwnd)
+}
+
+; Vale solo si se apretó y se soltó sobre la misma fila.
 PalClick(wParam, lParam, msg, hwnd) {
-    if (i := PalIndexAtCursor(hwnd)) {
+    if (i := PalIndexAtCursor(hwnd)) && i = Pal.pressed {
         Pal.sel := i
         PalDraw()
         PalEnter()
@@ -2968,9 +3190,9 @@ Tab::PalMove(1)
 +Tab::PalMove(-1)
 PgUp::PalMove(-Pal.rows.Length)
 PgDn::PalMove(Pal.rows.Length)
-Enter::PalEnter()
-NumpadEnter::PalEnter()
-Esc::PalEscape()
+Enter::PalOnRelease('Enter', PalEnter)
+NumpadEnter::PalOnRelease('NumpadEnter', PalEnter)
+Esc::PalOnRelease('Esc', PalEscape)
 #HotIf PalActive() && Pal.edit.Value = ''
 Backspace::PalBack()
 NumpadHome::
@@ -3144,8 +3366,8 @@ AccentWatch() {
 
 ; --- Apps ---------------------------------------------------------------------
 #Enter::Wezterm()                                ; terminal
-#Space::ToggleFlow()                             ; launcher (Flow)
-#s::ToggleFlowScoped('f ')                       ; search files (Everything)
+#Space::MenuKey('Space', ShowLauncher)           ; launcher
+#s::MenuKey('s', ShowFileSearch)                 ; search files (Everything)
 #+Enter::Run(DefaultBrowser())                   ; browser
 #+b::Run(DefaultBrowser())
 #+f::OpenFiles()                                 ; file explorer
@@ -3158,8 +3380,8 @@ AccentWatch() {
 #^+a::Winarchy('agent launch')                   ; coding agent
 
 ; --- Menus ----------------------------------------------------------------------
-#!Space::ShowMainMenu()                          ; Winarchy menu
-#Esc::ShowSystemMenu()                           ; system / power menu
+#!Space::MenuKey('Space', ShowMainMenu)          ; Winarchy menu
+#Esc::MenuKey('Esc', ShowSystemMenu)             ; system / power menu
 ^+Esc::TaskManager()                             ; task manager (Argus when installed)
 #k::ToggleKeyOverlay()                           ; this keybindings list
 #i::ShellIsland('island.expand')                 ; native shell: expand the island

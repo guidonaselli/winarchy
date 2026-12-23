@@ -2,7 +2,7 @@ use super::*;
 use crate::center_images::{load_file, Source};
 use crate::center_view::{transition, Id};
 use crate::center_model::Section;
-use crate::dock::blend;
+use crate::surface::write_bmp;
 use crate::wpn::{Photo, UNIX_TO_FILETIME};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -52,22 +52,6 @@ fn picture(data: &Data, mut ui: Ui, size: (i32, i32), scale: f32, theme: &Theme)
     };
     render(&mut buf, &scene, data, &ui, &Motion::default(), &Look { size, theme, scale }, &files);
     buf
-}
-
-fn write_bmp(path: &std::path::Path, buf: &[u32], (w, h): (i32, i32), backdrop: u32) {
-    let mut file = Vec::with_capacity(54 + buf.len() * 4);
-    file.extend_from_slice(b"BM");
-    for v in [54 + (w * h * 4), 0, 54, 40, w, -h] {
-        file.extend_from_slice(&v.to_le_bytes());
-    }
-    file.extend_from_slice(&[1, 0, 32, 0]);
-    file.extend_from_slice(&[0; 24]);
-    for p in buf {
-        let mut under = 0xFF00_0000 | backdrop;
-        blend(&mut under, *p);
-        file.extend_from_slice(&under.to_le_bytes());
-    }
-    std::fs::write(path, file).unwrap();
 }
 
 #[test]

@@ -150,7 +150,7 @@ installing Winarchy in coexistence mode added 5 processes and about 63 MB of res
 |---|---|
 | Hyprland | komorebi |
 | Waybar | Winarchy shell (Island + dock), YASB optional |
-| Walker | Flow Launcher |
+| Walker | The shell's own menu, with files through Everything; Flow Launcher as a fallback |
 | compositor keybindings | AutoHotkey v2 |
 | `omarchy-theme-set` / `omarchy-update` | `winarchy theme set` / `winarchy update` |
 

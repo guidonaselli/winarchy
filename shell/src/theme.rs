@@ -179,7 +179,7 @@ impl Theme {
     }
 
     // `muted` es texto secundario y varios themes traen un color8 que se pierde contra el fondo.
-    fn with_readable_muted(mut self) -> Theme {
+    pub(crate) fn with_readable_muted(mut self) -> Theme {
         let (r, g, b) = readable(rgb(&self.muted), &[rgb(&self.background)], 4.5);
         self.muted = format!("#{r:02x}{g:02x}{b:02x}");
         self

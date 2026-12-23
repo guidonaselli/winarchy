@@ -33,6 +33,8 @@ struct Cache {
     slots: HashMap<Request, Slot>,
     queue: Vec<Request>,
     loading: bool,
+    // a quién avisar: el último que pidió, aunque el hilo haya arrancado por otro
+    ready: Option<fn()>,
 }
 
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Default::default);
@@ -66,13 +68,14 @@ pub fn want(wanted: HashSet<Request>, ready: fn()) {
             cache.queue.push(request);
         }
     }
+    cache.ready = Some(ready);
     // un solo hilo, que termina cuando no queda nada pendiente
     if !cache.queue.is_empty() && !std::mem::replace(&mut cache.loading, true) {
-        std::thread::spawn(move || unsafe { load_queued(ready) });
+        std::thread::spawn(|| unsafe { load_queued() });
     }
 }
 
-unsafe fn load_queued(ready: fn()) {
+unsafe fn load_queued() {
     let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     loop {
         let request = {
@@ -89,11 +92,17 @@ unsafe fn load_queued(ready: fn()) {
             Source::App(app) => crate::dock::fetch_icon(&crate::wpn::open_target(app), *w).map(|icon| crate::start::scale_icon(&icon, *w)),
         };
         let loaded = found.is_some();
-        if let Some(slot) = CACHE.lock().unwrap().slots.get_mut(&request) {
-            *slot = found.map_or(Slot::Failed, |pixels| Slot::Ready(Arc::new(pixels)));
-        }
+        let ready = {
+            let mut cache = CACHE.lock().unwrap();
+            if let Some(slot) = cache.slots.get_mut(&request) {
+                *slot = found.map_or(Slot::Failed, |pixels| Slot::Ready(Arc::new(pixels)));
+            }
+            cache.ready
+        };
         if loaded && !PENDING.swap(true, Ordering::AcqRel) {
-            ready();
+            if let Some(ready) = ready {
+                ready();
+            }
         }
     }
     CoUninitialize();

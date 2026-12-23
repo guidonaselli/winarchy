@@ -55,7 +55,32 @@ fn switcher_from(params: &Value) -> Option<(Vec<isize>, usize)> {
     Some((wins, index))
 }
 
+fn turn_from(params: &Value) -> Option<u32> {
+    params.get("turn")?.as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0 && *n <= i32::MAX as u32)
+}
+
+fn entries_from(params: &mut Value, key: &str) -> Option<Vec<crate::launcher_model::Entry>> {
+    serde_json::from_value(params.get_mut(key)?.take()).ok()
+}
+
+fn opening_from(mut params: Value) -> Option<crate::launcher::Opening> {
+    let turn = turn_from(&params)?;
+    let mode = params.get("mode")?.as_str()?.to_string();
+    let path = params.get("path").map_or(Some(Vec::new()), |p| serde_json::from_value(p.clone()).ok())?;
+    let kids = entries_from(&mut params, "items").filter(|k| !k.is_empty())?;
+    let until = params.get("until").and_then(Value::as_u64).unwrap_or(0);
+    let held = params.get("held").and_then(Value::as_u64).and_then(|k| u16::try_from(k).ok()).unwrap_or(0);
+    Some(crate::launcher::Opening { turn, until, held, mode, path, root: crate::launcher_model::Entry { kids, ..Default::default() } })
+}
+
+fn fill_from(mut params: Value) -> Option<(u32, String, Vec<crate::launcher_model::Entry>)> {
+    let id = params.get("id")?.as_str().filter(|id| !id.is_empty())?.to_string();
+    Some((turn_from(&params)?, id, entries_from(&mut params, "items")?))
+}
+
 const MAX_TEXT: usize = 120;
+// entra entero en el búfer: quien escribe no espera a que la shell lea
+const MAX_REQUEST: usize = 64 * 1024;
 
 // Solo campos estructurados y acotados: el cliente nunca dibuja UI arbitraria.
 fn island_from(params: &Value) -> Result<Island, &'static str> {
@@ -97,6 +122,9 @@ pub enum Command {
     Notifications,
     DockFocus,
     DockPin(usize),
+    MenuOpen,
+    MenuFill,
+    MenuRelease,
     SwitcherShow,
     SwitcherHide,
     FocusWindow(isize),
@@ -113,25 +141,26 @@ pub fn serve(session_id: u32, dispatch: impl Fn(Command) + Send + 'static) {
             return;
         }
         let sa = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0, bInheritHandle: false.into() };
+        // una sola instancia para siempre: recrearla deja un instante sin tubería, y un pedido que cae ahí se pierde
+        let h = CreateNamedPipeW(
+            PCWSTR(name.as_ptr()),
+            FILE_FLAGS_AND_ATTRIBUTES(PIPE_ACCESS_DUPLEX.0),
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            1,
+            4096,
+            MAX_REQUEST as u32,
+            0,
+            Some(&sa),
+        );
+        if h.is_invalid() {
+            return;
+        }
         loop {
-            let h = CreateNamedPipeW(
-                PCWSTR(name.as_ptr()),
-                FILE_FLAGS_AND_ATTRIBUTES(PIPE_ACCESS_DUPLEX.0),
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                1,
-                4096,
-                4096,
-                0,
-                Some(&sa),
-            );
-            if h.is_invalid() {
-                return;
-            }
-            if ConnectNamedPipe(h, None).is_ok() || GetLastError() == ERROR_PIPE_CONNECTED {
+            // ERROR_NO_DATA: el cliente ya escribió y se fue, pero lo suyo se puede leer
+            if ConnectNamedPipe(h, None).is_ok() || matches!(GetLastError(), ERROR_PIPE_CONNECTED | ERROR_NO_DATA) {
                 session(h, &dispatch);
             }
             let _ = DisconnectNamedPipe(h);
-            let _ = CloseHandle(h);
         }
     });
 }
@@ -154,7 +183,7 @@ unsafe fn session(h: HANDLE, dispatch: &impl Fn(Command)) {
                 return;
             }
         }
-        if pending.len() > 64 * 1024 {
+        if pending.len() > MAX_REQUEST {
             return;
         }
     }
@@ -216,6 +245,26 @@ fn handle(line: &[u8], dispatch: &impl Fn(Command)) -> Value {
         }
         "start.toggle" => {
             dispatch(Command::Start);
+            ok(json!({}))
+        }
+        "menu.open" => match opening_from(req.params) {
+            Some(opening) => {
+                *crate::launcher::OPENING.lock().unwrap() = Some(opening);
+                dispatch(Command::MenuOpen);
+                ok(json!({}))
+            }
+            None => json!({"v": VERSION, "id": req.id, "ok": false, "error": "bad menu"}),
+        },
+        "menu.fill" => match fill_from(req.params) {
+            Some(rows) => {
+                crate::launcher::FILLS.lock().unwrap().push(rows);
+                dispatch(Command::MenuFill);
+                ok(json!({}))
+            }
+            None => json!({"v": VERSION, "id": req.id, "ok": false, "error": "bad menu"}),
+        },
+        "menu.release" => {
+            dispatch(Command::MenuRelease);
             ok(json!({}))
         }
         "switcher.show" => match switcher_from(&req.params) {
@@ -304,6 +353,51 @@ mod tests {
         });
         assert_eq!(called.get(), 1);
         assert_eq!(response, json!({"v": 1, "id": 7, "ok": true}));
+    }
+
+    #[test]
+    fn a_menu_is_accepted_only_when_it_is_complete() {
+        let good = json!({"turn": 7, "until": 90, "held": 27, "mode": "system", "path": [1], "items": [
+            {"text": "Lock", "run": 0},
+            {"text": "System", "kids": [{"text": "Say \"hi\" \\ 🚀", "run": 1, "danger": true}]},
+        ]});
+        let open = opening_from(good.clone()).unwrap();
+        assert_eq!((open.turn, open.until, open.held, open.mode.as_str(), open.path), (7, 90, 27, "system", vec![1]));
+        assert_eq!(open.root.kids[1].kids[0].text, "Say \"hi\" \\ 🚀");
+        assert!(open.root.kids[1].kids[0].danger);
+        for (field, bad) in [("turn", json!("7")), ("mode", json!(3)), ("items", json!([])), ("items", json!([{"text": 5}])), ("path", json!("x"))] {
+            let mut params = good.clone();
+            params[field] = bad;
+            assert!(opening_from(params).is_none(), "{field}");
+        }
+        assert!(fill_from(json!({"turn": 7, "id": "window", "items": []})).is_some_and(|f| f.2.is_empty()));
+        assert!(fill_from(json!({"turn": 7, "id": "", "items": []})).is_none());
+        assert!(fill_from(json!({"turn": 7, "id": "window"})).is_none());
+    }
+
+    #[test]
+    fn no_request_is_lost_when_clients_come_one_right_after_the_other() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let id = 0x8000_0000 | std::process::id();
+        serve(id, move |command| {
+            if matches!(command, Command::MenuFill) {
+                let _ = tx.send(());
+            }
+        });
+        let line = format!("{{\"v\":1,\"id\":1,\"cmd\":\"menu.fill\",\"params\":{{\"turn\":1,\"id\":\"x\",\"items\":[{{\"text\":\"{}\"}}]}}}}\n", "a".repeat(60_000));
+        let name: Vec<u16> = pipe_name(id).encode_utf16().chain([0]).collect();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        for i in 0..300 {
+            let found = unsafe { windows::Win32::System::Pipes::WaitNamedPipeW(PCWSTR(name.as_ptr()), 1000) };
+            assert!(found.as_bool(), "client {i}: the pipe is gone");
+            let mut pipe = std::fs::OpenOptions::new().write(true).access_mode(0x4000_0000).open(pipe_name(id)).unwrap();
+            pipe.write_all(line.as_bytes()).unwrap();
+        }
+        for i in 0..300 {
+            assert!(rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok(), "only {i} arrived");
+        }
+        crate::launcher::FILLS.lock().unwrap().clear();
     }
 
     #[test]

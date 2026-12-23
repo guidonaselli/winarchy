@@ -29,6 +29,7 @@ Winarchy tiene que sentirse **otra cosa** que Windows de fábrica: una sola supe
 | Bandeja | Flyout de 6 columnas con íconos reales | `tray_flyout.rs` |
 | Toast | Aviso con franja de acento, clic abre la app; con el panel de notificaciones abierto no aparece (un globo de bandeja espera) | `tray_notifications.rs` |
 | Panel de notificaciones | Lateral derecho flotante: secciones por momento, chips por app, pilas (más de 3 por app y sección), fila elegida con texto completo y acciones | `center.rs`, `center_model.rs`, `center_view.rs`, `center_paint.rs` |
+| Menú general | `SUPER+Space`: columna con búsqueda, carpetas que se abren en el lugar y doble Enter para lo peligroso; velo del 40 % sobre el monitor. Ancho 360, o 600 si una fila no entra; fila 40, cabecera 44, hasta 12 filas. Aparece de una, sin animar: solo se anima el cambio de ancho (140 ms). Un submenú con vistas previas (temas, fondos) parte el ancho: lista de 268 e imagen de 304×171 a la derecha | `launcher.rs`, `launcher_model.rs` |
 | Switcher | Alt+Tab con miniaturas | `switcher.rs` |
 
 ## Movimiento

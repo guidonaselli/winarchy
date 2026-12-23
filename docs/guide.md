@@ -28,7 +28,7 @@ Your own customization goes in `config/pwsh/user.ps1` (gitignored), loaded last 
 Winarchy treats gaming as a real requirement, not an afterthought.
 
 - registered games are never tiled
-- SUPER hotkeys stay live in games, except that `SUPER+Space` / `SUPER+S` do not open Flow over a
+- SUPER hotkeys stay live in games, except that `SUPER+Space` / `SUPER+S` do not open over a
   fullscreen game or video (Flow's own `Alt+Space` still does)
 - manual overrides are available when needed
 
@@ -48,7 +48,7 @@ own additions; games that come from the shipped catalog stay registered.
 Every workspace is in one of three modes, like Omarchy 4.5: **tiling** (BSP), **scrolling**
 (a strip of columns) or **floating** (windows stay where you put them, as in plain Windows).
 `SUPER+Shift+L` cycles the focused workspace forward and `SUPER+Alt+Shift+L` back; the
-`SUPER+Alt+Space` layout menu picks one directly. Each workspace keeps its own mode. In the
+`SUPER+Alt+Space` → Tiling → Layout picks one directly. Each workspace keeps its own mode. In the
 Winarchy Island, clicking the focused workspace cycles it too and a right click opens the layout menu.
 
 The mode is saved to `config/windows.toml` (machine data, gitignored) a moment after you

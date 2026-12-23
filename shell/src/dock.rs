@@ -1979,6 +1979,20 @@ unsafe fn fetch_window_icon(source: &str) -> Option<Icon> {
     icon
 }
 
+// Ícono de un tipo de archivo, sin mirar el disco.
+pub(crate) unsafe fn kind_icon(name: &str, attributes: windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES) -> Option<Icon> {
+    use windows::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_USEFILEATTRIBUTES};
+    let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut info = SHFILEINFOW::default();
+    SHGetFileInfoW(PCWSTR(wide.as_ptr()), attributes, Some(&mut info), std::mem::size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_USEFILEATTRIBUTES);
+    if info.hIcon.is_invalid() {
+        return None;
+    }
+    let icon = icon_from_handle(info.hIcon.0 as usize);
+    let _ = DestroyIcon(info.hIcon);
+    icon
+}
+
 pub(crate) unsafe fn fetch_icon(source: &str, size: i32) -> Option<Icon> {
     if source.starts_with("window:") {
         return fetch_window_icon(source);
@@ -3002,6 +3016,11 @@ unsafe fn dock_msg(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         }
         WM_ACTIVATE if wp.0 & 0xffff == 0 && KEY_SESSION.get().is_some_and(|(owner, _, _)| owner == h.0 as isize) && !crate::dock_menu::is_open() => {
             end_keyboard(false);
+            LRESULT(0)
+        }
+        // Alt+F4 con el dock en foco: suelta el teclado; destruirlo lo sacaría hasta reiniciar la shell
+        WM_CLOSE => {
+            end_keyboard(true);
             LRESULT(0)
         }
         // Inicio rechaza el input sintético y solo se cierra cuando otra ventana se activa, como con la taskbar nativa:
