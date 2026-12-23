@@ -69,3 +69,12 @@ fn scaling_keeps_color_and_premultiplies_alpha() {
     assert_eq!(scaled(&vec![0; 4], (1, 1), 3).len(), 9);
     assert!(scaled(&vec![0; 4], (1, 1), 3).iter().all(|p| *p == 0));
 }
+
+#[test]
+fn a_stuck_button_does_not_close_the_flyout_but_a_new_press_does() {
+    let (left, right) = (1, 2);
+    assert!(!newly_pressed(right, right));
+    assert!(newly_pressed(right, right | left));
+    assert!(newly_pressed(0, left));
+    assert!(!newly_pressed(left, 0));
+}
