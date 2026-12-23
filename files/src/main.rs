@@ -345,7 +345,8 @@ enum Undo {
     MakeDir(PathBuf),
     RemoveFile(PathBuf),
     MakeFile(PathBuf),
-    Rename { from: PathBuf, to: PathBuf },
+    // (current, original) pairs; all of them go back or none does.
+    Rename(Vec<(PathBuf, PathBuf)>),
     // (copy, original) pairs, so removing a copy can be redone by copying the original again.
     Recycle(Vec<(PathBuf, PathBuf)>),
     Copy(Vec<(PathBuf, PathBuf)>),
@@ -359,10 +360,7 @@ impl Undo {
             Undo::MakeDir(path) => Undo::RemoveDir(path.clone()),
             Undo::RemoveFile(path) => Undo::MakeFile(path.clone()),
             Undo::MakeFile(path) => Undo::RemoveFile(path.clone()),
-            Undo::Rename { from, to } => Undo::Rename {
-                from: to.clone(),
-                to: from.clone(),
-            },
+            Undo::Rename(items) => Undo::Rename(items.iter().map(|(current, original)| (original.clone(), current.clone())).collect()),
             Undo::Recycle(items) => Undo::Copy(
                 items
                     .iter()
@@ -386,13 +384,22 @@ impl Undo {
         })
     }
 
+    // The (new, original) paths of the operation this one reverses.
+    fn moved(&self) -> Vec<(PathBuf, PathBuf)> {
+        match self {
+            Undo::Rename(items) => items.clone(),
+            Undo::Move(items) => items.iter().filter_map(|(current, parent)| Some((current.clone(), parent.join(current.file_name()?)))).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     fn run(self) -> Result<bool, String> {
         match self {
             Undo::RemoveDir(path) => fs::remove_dir(path).map(|()| true).map_err(|e| e.to_string()),
             Undo::MakeDir(path) => fs::create_dir(path).map(|()| true).map_err(|e| e.to_string()),
             Undo::RemoveFile(path) => fs::remove_file(path).map(|()| true).map_err(|e| e.to_string()),
             Undo::MakeFile(path) => fs::File::create_new(path).map(|_| true).map_err(|e| e.to_string()),
-            Undo::Rename { from, to } => shell::rename(&from, &to).map(|()| true).map_err(|e| e.to_string()),
+            Undo::Rename(items) => rename_all(&items).map(|()| true),
             Undo::Recycle(items) => {
                 shell::recycle(&items.into_iter().map(|(copy, _)| copy).collect::<Vec<_>>())
             }
@@ -451,6 +458,69 @@ impl Prompt {
             Prompt::Search => Message::IndexSearch,
         }
     }
+}
+
+fn numbered_names<'a>(items: impl Iterator<Item = (&'a Path, bool)>, stem: &str) -> Vec<(PathBuf, PathBuf)> {
+    items
+        .enumerate()
+        .map(|(index, (path, is_directory))| {
+            let extension = if is_directory { String::new() } else { path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default() };
+            (path.to_owned(), path.with_file_name(format!("{stem} ({}){extension}", index + 1)))
+        })
+        .collect()
+}
+
+// Pairs are (new, original); what is inside a renamed folder goes with it.
+fn rebase(path: &Path, pairs: &[(PathBuf, PathBuf)]) -> Option<PathBuf> {
+    pairs.iter().find_map(|(new, original)| {
+        let rest = path.strip_prefix(original).ok()?;
+        Some(if rest.as_os_str().is_empty() { new.clone() } else { new.join(rest) })
+    })
+}
+
+fn follow(saved: &mut settings::Settings, pairs: &[(PathBuf, PathBuf)]) {
+    saved.tags = std::mem::take(&mut saved.tags).into_iter().map(|(path, tags)| (rebase(&path, pairs).unwrap_or(path), tags)).collect();
+    for path in saved.pinned.iter_mut().chain(&mut saved.favorites) {
+        if let Some(new) = rebase(path, pairs) {
+            *path = new;
+        }
+    }
+}
+
+// Orders the renames so each name is free when its turn comes; only a loop needs a temporary name.
+fn rename_steps(pairs: &[(PathBuf, PathBuf)]) -> Vec<(PathBuf, PathBuf)> {
+    let key = |path: &Path| path.as_os_str().to_ascii_lowercase();
+    let mut waiting: std::collections::HashMap<_, _> = pairs.iter().map(|pair| (key(&pair.0), pair.clone())).collect();
+    let mut steps = Vec::new();
+    for (from, _) in pairs {
+        let mut chain = Vec::new();
+        let mut next = waiting.remove(&key(from));
+        while let Some(pair) = next {
+            next = waiting.remove(&key(&pair.1));
+            chain.push(pair);
+        }
+        let looped = chain.len() > 1 && key(&chain[chain.len() - 1].1) == key(&chain[0].0);
+        let parked = if looped { chain.pop() } else { None }.map(|(from, to)| {
+            let parking = from.with_file_name(format!(".winarchy-rename-{}", std::process::id()));
+            steps.push((from, parking.clone()));
+            (parking, to)
+        });
+        steps.extend(chain.into_iter().rev());
+        steps.extend(parked);
+    }
+    steps
+}
+
+// Stops at the first failure and puts back what it had already renamed.
+fn rename_all(pairs: &[(PathBuf, PathBuf)]) -> Result<(), String> {
+    let steps = rename_steps(pairs);
+    for (done, (from, to)) in steps.iter().enumerate() {
+        if let Err(error) = shell::rename(from, to) {
+            let stuck: Vec<String> = steps[..done].iter().rev().filter(|(from, to)| shell::rename(to, from).is_err()).map(|(_, to)| to.display().to_string()).collect();
+            return Err(if stuck.is_empty() { error } else { format!("{error} ({})", stuck.join(", ")) });
+        }
+    }
+    Ok(())
 }
 
 fn undo_for_transfer(paths: &[PathBuf], destination: &Path, cut: bool) -> Option<Undo> {
@@ -556,6 +626,8 @@ enum Message {
     Clip(bool),
     Refresh,
     Focus(bool),
+    // Only sent while measuring: false once the list is laid out, true once it is on screen.
+    Settled(bool),
     PromptFocused,
     RestoreAll,
     ConfirmPurge,
@@ -594,7 +666,7 @@ enum Message {
     Selection(PathBuf, bool),
     SelectAll(bool),
     RenameSelected,
-    RenameComplete(PathBuf, String, Result<(), String>),
+    RenameComplete(PathBuf, String, Result<Vec<(PathBuf, PathBuf)>, String>),
     DeleteSelected,
     DeleteComplete(PathBuf, Result<bool, String>),
     TransferDestination(String),
@@ -1008,7 +1080,8 @@ impl Component for Explorer {
                         }
                     }
                 }
-                self.write_settings(self.pinned.clone(), self.favorites.clone());
+                let favorites = self.favorites.clone();
+                self.store(|saved| saved.favorites = favorites);
                 if self.view == Place::Favorites {
                     self.update(Message::OpenView(Place::Favorites), context);
                 }
@@ -1068,7 +1141,8 @@ impl Component for Explorer {
                     let target = (index as i32 + delta).clamp(0, self.pinned.len() as i32 - 1) as usize;
                     let moved = self.pinned.remove(index);
                     self.pinned.insert(target, moved);
-                    self.write_settings(self.pinned.clone(), self.favorites.clone());
+                    let pinned = self.pinned.clone();
+                    self.store(|saved| saved.pinned = pinned);
                 }
             }
             Message::TogglePin => {
@@ -1080,7 +1154,8 @@ impl Component for Explorer {
                     }
                     None => self.pinned.push(target),
                 }
-                self.write_settings(self.pinned.clone(), self.favorites.clone());
+                let pinned = self.pinned.clone();
+                self.store(|saved| saved.pinned = pinned);
             }
             Message::OpenSettings => {
                 self.save_settings();
@@ -1284,22 +1359,24 @@ impl Component for Explorer {
                     self.status = tr("Type at least one tag").to_owned();
                     return;
                 }
-                for path in &self.selected {
-                    if add {
-                        let current = self.tags.entry(path.clone()).or_default();
+                let chosen = self.selected.clone();
+                self.store(|saved| {
+                    for path in chosen {
+                        if !add {
+                            saved.tags.remove(&path);
+                            continue;
+                        }
+                        let current = saved.tags.entry(path).or_default();
                         for name in &names {
                             if !current.iter().any(|tag| tag.eq_ignore_ascii_case(name)) {
                                 current.push(name.clone());
                             }
                         }
-                    } else {
-                        self.tags.remove(path);
                     }
-                }
+                });
                 if add {
                     self.new_folder_name.clear();
                 }
-                self.save_settings();
                 self.refresh_status();
             }
             Message::Share => {
@@ -1505,7 +1582,7 @@ impl Component for Explorer {
                 });
             }
             Message::FolderSized(path, bytes, files) => {
-                self.status = format!("{}: {} · {files} {}", file_label(&path).unwrap_or_else(|| path.display().to_string()), directory::format_bytes(bytes), tr("files"));
+                self.status = format!("{}: {} · {files} {}", file_label(&path).unwrap_or_else(|| path.display().to_string()), directory::format_bytes(bytes), tr(if files == 1 { "file" } else { "files" }));
             }
             Message::RestoreSelected => {
                 let items = self.selected.iter().cloned().collect();
@@ -1599,6 +1676,7 @@ impl Component for Explorer {
                 match result {
                     Ok(true) => {
                         if let Some(inverse) = self.pending_inverse.take() {
+                            self.follow_moved(&inverse);
                             if self.redoing {
                                 self.undo.push(inverse);
                             } else {
@@ -1945,7 +2023,7 @@ impl Component for Explorer {
             Message::Go => self.navigate(shell::resolve_address(&self.address), context),
             Message::RowClick(path) => {
                 // Enter on a keyboard-driven menu also clicks the row that still holds focus; that click must not change the selection.
-                if self.menu.is_some() || self.menu_closed_at.is_some_and(|at| at.elapsed() < MENU_CLICK_GUARD) {
+                if self.menu.is_some() || self.menu_closed_at.is_some_and(|at| at.elapsed() < MENU_CLICK_GUARD) || keys::clicked_with_enter() {
                     return;
                 }
                 let now = std::time::Instant::now();
@@ -2060,7 +2138,8 @@ impl Component for Explorer {
                         }
                         let moved = self.pinned.remove(from);
                         self.pinned.insert(to, moved);
-                        self.write_settings(self.pinned.clone(), self.favorites.clone());
+                        let pinned = self.pinned.clone();
+                        self.store(|saved| saved.pinned = pinned);
                     }
                     return;
                 }
@@ -2097,7 +2176,8 @@ impl Component for Explorer {
                                     index += 1;
                                 }
                             }
-                            self.write_settings(self.pinned.clone(), self.favorites.clone());
+                            let pinned = self.pinned.clone();
+                            self.store(|saved| saved.pinned = pinned);
                         }
                     }
                 } else if let Some(target) = self.entries.iter().find(|entry| entry.is_directory && entry.name == name && !dragged.contains(&entry.path)) {
@@ -2115,7 +2195,8 @@ impl Component for Explorer {
                         self.pinned.push(path);
                     }
                 }
-                self.write_settings(self.pinned.clone(), self.favorites.clone());
+                let pinned = self.pinned.clone();
+                self.store(|saved| saved.pinned = pinned);
             }
             Message::DroppedOnSidebar(_) => {}
             // The shell menu blocks until it closes, so our own menu is dismissed and repainted first.
@@ -2203,6 +2284,9 @@ impl Component for Explorer {
                         self.request_thumbs(context);
                         self.refresh_status();
                         self.show_revealed(context);
+                        if mark("listed") {
+                            let _task = context.spawn_background(|_| Message::Settled(false));
+                        }
                         if let Some(notice) = self.notice.take() {
                             self.status = notice;
                         }
@@ -2214,6 +2298,15 @@ impl Component for Explorer {
                 }
             }
             Message::Loaded(_, _, _) => {}
+            Message::Settled(false) => {
+                let _task = context.spawn_background(|_| {
+                    shell::wait_frames(2);
+                    Message::Settled(true)
+                });
+            }
+            Message::Settled(true) => {
+                mark("ready");
+            }
             // the drag's own delayed refresh covers moves made by the target app; reloading mid-drag would cancel it
             Message::DirChanged(path, changed) => {
                 if !changed || path != self.path || self.recursive || self.view != Place::Folder {
@@ -3620,31 +3713,40 @@ impl Explorer {
         });
     }
 
-    // Pins are shared by every window, so only a pin change writes them; any other save keeps what is on disk.
-    fn save_settings(&self) {
-        let saved = settings::load();
-        self.write_settings(saved.pinned, saved.favorites);
+    fn save_settings(&mut self) {
+        self.store(|_| {});
     }
 
-    fn write_settings(&self, pinned: Vec<PathBuf>, favorites: Vec<PathBuf>) {
-        settings::save(&settings::Settings {
-            show_hidden: self.show_hidden,
-            hide_extensions: self.hide_extensions,
-            sort: self.sort.name().to_owned(),
-            descending: self.descending,
-            language: self.language.to_owned(),
-            layout: self.layout.name().to_owned(),
-            group: self.group.name().to_owned(),
-            tags: self.tags.clone(),
-            hide_pane: self.hide_pane,
-            places_list: self.places_list,
-            sidebar_width: self.sidebar_width,
-            terminal: self.terminal.clone(),
-            size_width: self.columns.size,
-            modified_width: self.columns.modified,
-            pinned,
-            favorites,
+    // Pins, favorites and tags belong to every window: only `edit` touches them, on top of what is on disk.
+    fn store(&mut self, edit: impl FnOnce(&mut settings::Settings)) {
+        let saved = settings::change(|saved| {
+            saved.show_hidden = self.show_hidden;
+            saved.hide_extensions = self.hide_extensions;
+            saved.sort = self.sort.name().to_owned();
+            saved.descending = self.descending;
+            saved.language = self.language.to_owned();
+            saved.layout = self.layout.name().to_owned();
+            saved.group = self.group.name().to_owned();
+            saved.hide_pane = self.hide_pane;
+            saved.places_list = self.places_list;
+            saved.sidebar_width = self.sidebar_width;
+            saved.terminal = self.terminal.clone();
+            saved.size_width = self.columns.size;
+            saved.modified_width = self.columns.modified;
+            edit(saved);
         });
+        match saved {
+            Ok(saved) => {
+                self.pinned = saved.pinned;
+                self.favorites = saved.favorites;
+                self.tags = saved.tags;
+            }
+            Err(error) => {
+                log(&format!("settings: {:?}", error.kind()));
+                self.status = tr("Settings could not be saved").to_owned();
+                self.has_error = true;
+            }
+        }
     }
 
     // The active key shows its direction; the label stays a static key so it can be translated.
@@ -3988,13 +4090,7 @@ impl Explorer {
         self.entries.clear();
         let undo = self.pending_undo.take();
         if let (Ok(true), Some(undo)) = (&result, undo) {
-            if let Undo::Move(items) = &undo {
-                let pairs: Vec<_> = items
-                    .iter()
-                    .filter_map(|(current, parent)| Some((current.clone(), parent.join(current.file_name()?))))
-                    .collect();
-                self.move_tags(&pairs);
-            }
+            self.follow_moved(&undo);
             self.record(undo);
         }
         match result {
@@ -4018,17 +4114,10 @@ impl Explorer {
         self.queue_load(self.path.clone(), context);
     }
 
-    // Pairs are (new path, original path); tags follow the item to its new path.
-    fn move_tags(&mut self, pairs: &[(PathBuf, PathBuf)]) {
-        let mut moved = false;
-        for (new, original) in pairs {
-            if let Some(tags) = self.tags.remove(original) {
-                self.tags.insert(new.clone(), tags);
-                moved = true;
-            }
-        }
-        if moved {
-            self.save_settings();
+    fn follow_moved(&mut self, undo: &Undo) {
+        let pairs = undo.moved();
+        if self.tags.keys().chain(&self.pinned).chain(&self.favorites).any(|path| rebase(path, &pairs).is_some()) {
+            self.store(|saved| follow(saved, &pairs));
         }
     }
 
@@ -4036,20 +4125,19 @@ impl Explorer {
         &mut self,
         parent: PathBuf,
         name: String,
-        result: Result<(), String>,
+        result: Result<Vec<(PathBuf, PathBuf)>, String>,
         context: &ComponentContext<Self>,
     ) {
+        if let Ok(moved) = &result {
+            let undo = Undo::Rename(moved.clone());
+            self.follow_moved(&undo);
+            self.record(undo);
+        }
         if parent != self.path {
             return;
         }
         match result {
-            Ok(()) => {
-                if let Some(undo) = self.pending_undo.take() {
-                    if let Undo::Rename { from, to } = &undo {
-                        self.move_tags(&[(from.clone(), to.clone())]);
-                    }
-                    self.record(undo);
-                }
+            Ok(_) => {
                 self.selected.clear();
                 self.new_folder_name.clear();
                 self.entries.clear();
@@ -4058,7 +4146,6 @@ impl Explorer {
                 self.queue_load(parent, context);
             }
             Err(error) => {
-                self.pending_undo = None;
                 self.new_folder_name = name;
                 self.status = format!("{}: {error}", tr("Rename failed"));
                 self.has_error = true;
@@ -4073,12 +4160,14 @@ impl Explorer {
         result: Result<(), String>,
         context: &ComponentContext<Self>,
     ) {
+        if result.is_ok() {
+            self.record(Undo::RemoveDir(parent.join(&name)));
+        }
         if parent != self.path {
             return;
         }
         match result {
             Ok(()) => {
-                self.record(Undo::RemoveDir(parent.join(&name)));
                 self.entries.clear();
                 self.selected.clear();
                 self.status = tr("Loading folder…").to_owned();
@@ -4130,19 +4219,15 @@ impl Explorer {
         }
 
         let name = name.to_owned();
-        self.pending_undo = Some(Undo::Rename {
-            from: target.clone(),
-            to: source.clone(),
-        });
         self.status = tr("Renaming…").to_owned();
         self.has_error = false;
         let _task = context.spawn_background(move |_| {
-            let result = shell::rename(&source, &target).map_err(|error| error.to_string());
+            let result = shell::rename(&source, &target).map(|()| vec![(target, source)]);
             Message::RenameComplete(parent, name, result)
         });
     }
 
-    // Explorer style: "name (1).ext", "name (2).ext"… in list order; not undoable.
+    // Explorer style: "name (1).ext", "name (2).ext"… in list order; each item stays in its own folder.
     fn rename_many(&mut self, context: &ComponentContext<Self>) {
         let stem = self.new_folder_name.trim().to_owned();
         if !is_single_name(&stem) {
@@ -4151,27 +4236,19 @@ impl Explorer {
             return;
         }
         let parent = self.path.clone();
-        let pairs: Vec<(PathBuf, PathBuf)> = self
-            .visible_entries()
-            .iter()
-            .filter(|entry| self.selected.contains(&entry.path))
-            .enumerate()
-            .map(|(index, entry)| {
-                let extension = if entry.is_directory { String::new() } else { entry.path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default() };
-                (entry.path.clone(), parent.join(format!("{stem} ({}){extension}", index + 1)))
-            })
-            .collect();
-        let sources: Vec<&PathBuf> = pairs.iter().map(|(from, _)| from).collect();
-        if let Some((_, taken)) = pairs.iter().find(|(_, to)| to.exists() && !sources.contains(&to)) {
+        let visible = self.visible_entries();
+        let chosen = visible.iter().filter(|entry| self.selected.contains(&entry.path)).map(|entry| (entry.path.as_path(), entry.is_directory));
+        let pairs = numbered_names(chosen, &stem);
+        let sources: std::collections::HashSet<_> = pairs.iter().map(|(from, _)| from.as_os_str().to_ascii_lowercase()).collect();
+        if let Some((_, taken)) = pairs.iter().find(|(_, to)| !sources.contains(&to.as_os_str().to_ascii_lowercase()) && to.exists()) {
             self.status = format!("{}: {}", tr("Cannot rename this item"), taken.display());
             self.has_error = true;
             return;
         }
-        self.pending_undo = None;
         self.status = tr("Renaming…").to_owned();
         self.has_error = false;
         let _task = context.spawn_background(move |_| {
-            let result = pairs.iter().try_for_each(|(from, to)| shell::rename(from, to));
+            let result = rename_all(&pairs).map(|()| pairs.into_iter().map(|(from, to)| (to, from)).collect());
             Message::RenameComplete(parent, stem, result)
         });
     }
@@ -4232,6 +4309,7 @@ fn open_button(entry: &Entry, sender: &LocalSender<Message>, column: i32, align:
     button
         .style(ButtonStyle::Subtle)
         .automation_name(name)
+        .automation_id(keys::ROW_ID)
         .on_click(sender.message(action))
         .content(content)
 }
@@ -4605,6 +4683,18 @@ fn log(text: &str) {
     }
 }
 
+// Startup timing for tools/bench.ps1; does nothing unless WINARCHY_FILES_MARKS names a file.
+fn mark(stage: &str) -> bool {
+    static FILE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    let Some(path) = FILE.get_or_init(|| std::env::var_os("WINARCHY_FILES_MARKS").map(PathBuf::from)) else { return false };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros());
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        use std::io::Write;
+        let _ = writeln!(file, "{stage} {now}");
+    }
+    true
+}
+
 fn append_log(path: &std::path::Path, text: &str) {
     use std::io::Write;
     if let Some(folder) = path.parent() {
@@ -4626,6 +4716,7 @@ fn main() {
     if let Some(code) = handler_command() {
         std::process::exit(code);
     }
+    mark("main");
     let target = launch_target();
     shell::set_app_id();
     let path = target
@@ -4695,7 +4786,68 @@ fn extension_length(name: &str, folder: bool) -> i32 {
 
 #[cfg(test)]
 mod rename_tests {
-    use super::extension_length;
+    use super::{Undo, extension_length, follow, numbered_names, rename_all, settings};
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn renaming_many_keeps_each_item_in_its_folder_and_can_be_undone() {
+        let root = std::env::temp_dir().join(format!("winarchy-rename-{}", std::process::id()));
+        let (one, two) = (root.join("a").join("x.txt"), root.join("b").join("y.txt"));
+        for file in [&one, &two] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, file.file_name().unwrap().as_encoded_bytes()).unwrap();
+        }
+        let items: [(&Path, bool); 2] = [(&one, false), (&two, false)];
+        let pairs = numbered_names(items.into_iter(), "foto");
+        rename_all(&pairs).unwrap();
+        assert_eq!(std::fs::read(root.join("a").join("foto (1).txt")).unwrap(), b"x.txt");
+        assert_eq!(std::fs::read(root.join("b").join("foto (2).txt")).unwrap(), b"y.txt");
+
+        assert_eq!(Undo::Rename(pairs).inverse().unwrap().run(), Ok(true));
+        assert!(one.exists() && two.exists());
+
+        // the second target is taken, so the first item has to go back to its name
+        std::fs::write(root.join("b").join("foto (2).txt"), "ajeno").unwrap();
+        assert!(rename_all(&numbered_names(items.into_iter(), "foto")).is_err());
+        assert!(one.exists() && two.exists() && !root.join("a").join("foto (1).txt").exists());
+        assert_eq!(std::fs::read(root.join("b").join("foto (2).txt")).unwrap(), b"ajeno");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn chosen_names_can_trade_places() {
+        let root = std::env::temp_dir().join(format!("winarchy-trade-{}", std::process::id()));
+        let cases: [(&[(&str, &str)], bool); 4] = [
+            (&[("a", "b"), ("b", "a")], true),
+            (&[("a", "b"), ("b", "c"), ("c", "a")], true),
+            (&[("a", "b"), ("b", "d")], true),
+            (&[("a", "B"), ("b", "a"), ("c", "taken")], false),
+        ];
+        for (pairs, works) in cases {
+            std::fs::create_dir_all(&root).unwrap();
+            for name in ["a", "b", "c", "taken"] {
+                std::fs::write(root.join(name), name).unwrap();
+            }
+            let paths: Vec<_> = pairs.iter().map(|(from, to)| (root.join(from), root.join(to))).collect();
+            assert_eq!(rename_all(&paths).is_ok(), works);
+            for (from, to) in pairs {
+                assert_eq!(std::fs::read_to_string(root.join(if works { to } else { from })).unwrap(), *from);
+            }
+            assert_eq!(std::fs::read_dir(&root).unwrap().count(), 4);
+            std::fs::remove_dir_all(&root).unwrap();
+        }
+    }
+
+    #[test]
+    fn tags_and_pins_follow_a_rename_and_what_is_inside_it() {
+        let path = PathBuf::from;
+        let mut saved = settings::Settings { pinned: vec![path("C:/a/in"), path("C:/ab")], ..Default::default() };
+        saved.tags.insert(path("C:/a"), vec!["1".into()]);
+        saved.tags.insert(path("C:/b"), vec!["2".into()]);
+        follow(&mut saved, &[(path("C:/b"), path("C:/a")), (path("C:/a"), path("C:/b"))]);
+        assert_eq!(saved.pinned, [path("C:/b/in"), path("C:/ab")]);
+        assert_eq!((&saved.tags[&path("C:/b")][0][..], &saved.tags[&path("C:/a")][0][..]), ("1", "2"));
+    }
 
     #[test]
     fn renaming_preselects_the_name_without_its_extension() {

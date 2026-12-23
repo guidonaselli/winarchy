@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, OnceLock, atomic::{AtomicBool, Ordering}, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, atomic::{AtomicBool, AtomicU64, Ordering}, mpsc};
 use std::time::Duration;
 use windows::Win32::{
     Foundation::{LPARAM, LRESULT, WPARAM},
@@ -8,7 +8,7 @@ use windows::Win32::{
     },
     UI::{
         Accessibility::{
-            CUIAutomation, IUIAutomation, IUIAutomationTextPattern, TextPatternRangeEndpoint_End, TextUnit_Character,
+            CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern, TextPatternRangeEndpoint_End, TextUnit_Character,
             UIA_TextPatternId, UIA_ComboBoxControlTypeId, UIA_CustomControlTypeId, UIA_EditControlTypeId,
             UIA_GroupControlTypeId, UIA_ListControlTypeId, UIA_ListItemControlTypeId, UIA_MenuControlTypeId,
             UIA_MenuItemControlTypeId, UIA_PaneControlTypeId, UIA_WindowControlTypeId, UIA_CONTROLTYPE_ID,
@@ -67,14 +67,33 @@ pub enum Key {
     Char(char),
 }
 
+impl Key {
+    // A key left down only repeats what is safe to run many times; everything else needs a new press.
+    fn repeats(self) -> bool {
+        matches!(self, Key::MoveUp | Key::MoveDown | Key::MoveLeft | Key::MoveRight | Key::NextTab | Key::PrevTab | Key::Char(_))
+    }
+}
+
 pub type Receiver = Arc<Mutex<mpsc::Receiver<Key>>>;
 
 static SENDER: OnceLock<mpsc::Sender<Key>> = OnceLock::new();
+// Names the buttons that are rows, whose Enter opens the selection.
+pub const ROW_ID: &str = "row";
+static ENTER_AT: AtomicU64 = AtomicU64::new(0);
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 
 // While the overlay menu is open its keys must pass whatever control holds focus.
 pub fn set_menu_open(open: bool) {
     MENU_OPEN.store(open, Ordering::Relaxed);
+}
+
+fn now() -> u64 {
+    unsafe { windows::Win32::System::SystemInformation::GetTickCount64() }
+}
+
+// XAML turns Enter on the row that holds focus into a click on it, which is not the row the person means after moving with the arrows.
+pub fn clicked_with_enter() -> bool {
+    now() - ENTER_AT.load(Ordering::Relaxed) < 150
 }
 
 pub fn ctrl_down() -> bool {
@@ -105,7 +124,11 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
         let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
         let alt = unsafe { GetKeyState(VK_MENU.0 as i32) } < 0;
         let key = if wparam.0 == 0x79 && shift { Some(Key::ContextMenu) } else { map_key(wparam.0 as u32, ctrl, shift, alt) };
-        if let (Some(key), Some(sender)) = (key, SENDER.get()) {
+        if wparam.0 == 0x0D {
+            ENTER_AT.store(now(), Ordering::Relaxed);
+        }
+        let held = lparam.0 & (1 << 30) != 0;
+        if let (Some(key), Some(sender)) = (key.filter(|key| !held || key.repeats()), SENDER.get()) {
             let _ = sender.send(key);
         }
     }
@@ -237,7 +260,7 @@ fn key_allowed(key: Key) -> bool {
     ];
     match key {
         Key::MoveUp | Key::MoveDown | Key::Open | Key::Cancel if MENU_OPEN.load(Ordering::Relaxed) => true,
-        Key::Open => neutral.contains(&kind),
+        Key::Open => neutral.contains(&kind) || focused(|element| unsafe { element.CurrentAutomationId() }).is_some_and(|id| id == ROW_ID),
         Key::Cancel => kind != UIA_EditControlTypeId,
         Key::FocusAddress | Key::FocusFilter | Key::Back | Key::Forward | Key::PinUp | Key::PinDown => true,
         Key::MoveUp | Key::MoveDown | Key::MoveLeft | Key::MoveRight | Key::Home | Key::End | Key::Char(_) => {
@@ -266,16 +289,26 @@ pub fn select_all_but(kept: i32) -> windows::core::Result<()> {
 
 // Any failure counts as "typing", so a shortcut never fires on a state that could not be read.
 fn focused_kind() -> Option<UIA_CONTROLTYPE_ID> {
+    focused(|element| unsafe { element.CurrentControlType() })
+}
+
+fn focused<T>(read: impl FnOnce(&IUIAutomationElement) -> windows::core::Result<T>) -> Option<T> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let automation = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
-        automation.GetFocusedElement().and_then(|element| element.CurrentControlType()).ok()
+        automation.GetFocusedElement().and_then(|element| read(&element)).ok()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_key_never_repeats_an_action() {
+        assert!([Key::MoveDown, Key::NextTab, Key::Char('a')].into_iter().all(Key::repeats));
+        assert!(![Key::Open, Key::Confirm, Key::Delete, Key::DeletePermanently, Key::Paste, Key::Undo, Key::NewTab, Key::CloseTab, Key::NewWindow].into_iter().any(Key::repeats));
+    }
 
     #[test]
     fn maps_shortcuts_and_ignores_the_rest() {

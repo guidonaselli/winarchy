@@ -47,6 +47,18 @@ pub fn execute(verb: &str, file: &str, parameters: Option<&str>) -> Result<(), S
 }
 
 #[cfg(windows)]
+pub fn wait_frames(count: usize) {
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmFlush() -> i32;
+    }
+    (0..count).for_each(|_| _ = unsafe { DwmFlush() });
+}
+
+#[cfg(not(windows))]
+pub fn wait_frames(_count: usize) {}
+
+#[cfg(windows)]
 pub fn rename(source: &Path, target: &Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
 
