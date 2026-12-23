@@ -94,6 +94,18 @@ function Get-WinarchyAutostartComponents {
         })
     }
 
+    # Registro de fallas: al iniciar sesión (sin competir con el arranque) y una vez por día.
+    if ($pwsh) {
+        $cli = Join-Path $root 'bin\winarchy.ps1'
+        $inner = "Start-Process -FilePath '$($pwsh.Replace("'", "''"))' -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','\`"$($cli.Replace("'", "''"))\`"','health','scan'"
+        $items.Add([pscustomobject]@{
+            Key = 'health'; TaskName = 'health'; LnkName = 'Winarchy health.lnk'
+            Exe = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+            Arguments = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -Command `"$inner`""
+            Delay = 'PT3M'; Daily = $true
+        })
+    }
+
     # ShareX resident en tray (-silent: sin ventana principal) para que la primera
     # captura del día no pague también el cold-start del exe, solo el hotkey → -Action.
     $sharexExe = Get-WinarchyShareXExe
@@ -166,6 +178,9 @@ function New-WinarchyTaskXml {
     $cmd = [System.Security.SecurityElement]::Escape($Component.Exe)
     $arg = [System.Security.SecurityElement]::Escape($Component.Arguments)
     $delay = if ($Component.Delay) { $Component.Delay } else { 'PT0S' }
+    $daily = if ($Component.PSObject.Properties['Daily']) {
+        '<CalendarTrigger><StartBoundary>2026-01-01T13:00:00</StartBoundary><ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay></CalendarTrigger>'
+    }
     @"
 <?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -177,7 +192,7 @@ function New-WinarchyTaskXml {
       <Enabled>true</Enabled>
       <UserId>$u</UserId>
       <Delay>$delay</Delay>
-    </LogonTrigger>
+    </LogonTrigger>$daily
   </Triggers>
   <Principals>
     <Principal id="Author">
@@ -260,7 +275,7 @@ function Unregister-WinarchyAutostart {
     <# Borra las Scheduled Tasks de Winarchy y los .lnk legacy de Startup. #>
     # Lista fija: Get-WinarchyAutostartComponents solo devuelve lo instalado, y la tarea de un
     # componente desinstalado seguiría lanzando algo que ya no existe.
-    foreach ($taskName in 'komorebi', 'yasb', 'shell', 'window-slots', 'net-icon', 'sharex', 'ahk') {
+    foreach ($taskName in 'komorebi', 'yasb', 'shell', 'window-slots', 'net-icon', 'health', 'sharex', 'ahk') {
         & schtasks.exe /Delete /TN (Get-WinarchyTaskFullName -TaskName $taskName) /F *> $null
     }
     Remove-WinarchyStartupShortcuts

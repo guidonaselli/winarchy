@@ -126,6 +126,7 @@ winarchy accent sync [--force] | status
 winarchy uwphost [status|on|off|retry]  # Store apps inside the session shell
 winarchy reload
 winarchy doctor
+winarchy health [scan|review]           # crashes and hangs by signature; review writes a proposal
 winarchy logs [n]
 ```
 

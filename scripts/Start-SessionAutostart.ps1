@@ -69,6 +69,7 @@ $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIde
 $running = @{}
 # solo cuenta lo de esta sesión: un servicio con el mismo nombre (p. ej. Everything en la sesión 0) no es el cliente del usuario
 foreach ($p in Get-Process -ErrorAction SilentlyContinue | Where-Object SessionId -eq $sessionId) { $running[$p.ProcessName.ToLowerInvariant()] = $true }
+$launched = 0
 foreach ($e in $entries) {
     $cmd = Split-Command $e.Command
     $exeName = [IO.Path]::GetFileNameWithoutExtension($cmd.File)
@@ -83,7 +84,8 @@ foreach ($e in $entries) {
         if ($cmd.Arguments) { $start.ArgumentList = $cmd.Arguments }
         Start-Process @start
         Write-Log "started: $($e.Name)"
+        # de a cuatro: arrancar todo junto satura el disco y esperar tras cada app demoraba a las últimas
+        if (++$launched % 4 -eq 0) { Start-Sleep -Milliseconds 400 }
     }
     catch { Write-Log "failed: $($e.Name): $($_.Exception.Message)" }
-    Start-Sleep -Milliseconds 400
 }
