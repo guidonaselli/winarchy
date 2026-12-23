@@ -32,6 +32,12 @@ public static class K {
         foreach (var k in keys) Send(k, false);
         for (int i = keys.Length - 1; i >= 0; i--) Send(keys[i], true);
     }
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e);
+    public static void Click(double x, double y, bool right) {
+        SetCursorPos((int)x, (int)y); Thread.Sleep(250);
+        mouse_event(right ? 8u : 2u, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(60); mouse_event(right ? 16u : 4u, 0, 0, 0, UIntPtr.Zero);
+    }
     public static string Class(IntPtr h) { var s = new StringBuilder(200); GetClassName(h, s, 200); return s.ToString(); }
     public static string Title(IntPtr h) { var s = new StringBuilder(200); GetWindowText(h, s, 200); return s.ToString(); }
     public static string Front() { return Class(GetForegroundWindow()); }
@@ -54,6 +60,14 @@ function Save-Screen($Name) {
     $bmp = New-Object Drawing.Bitmap $b.Width, $b.Height
     $g = [Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen(0, 0, 0, 0, $b.Size); $g.Dispose()
     $bmp.Save("C:\sandbox\$Name.png"); $bmp.Dispose()
+}
+function Click-Name($Class, $Pattern, [switch]$Right) {
+    $element = [Windows.Automation.AutomationElement]::FromHandle([K]::Find($Class, $null))
+    $all = @($element.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition))
+    $hit = $all | Where-Object { $_.Current.Name -match $Pattern } | Select-Object -First 1
+    if (-not $hit) { throw "no '$Pattern' in ${Class}: $(($all | ForEach-Object { $_.Current.Name }) -join ' | ')" }
+    $r = $hit.Current.BoundingRectangle
+    [K]::Click($r.X + $r.Width / 2, $r.Y + $r.Height / 2, $Right)
 }
 function Get-Names {
     $element = [Windows.Automation.AutomationElement]::FromHandle([K]::Find($menu, $null))
@@ -208,6 +222,17 @@ try {
     $until = (Get-Date).AddSeconds(3)
     do { Start-Sleep -Milliseconds 100; $labels = @($dock.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name }) } until ($labels -or (Get-Date) -gt $until)
     Assert-That 'a screen reader hears the dock in Spanish' ($labels -match 'Inicio') ($labels -join ' | ')
+    Click-Name WinarchyShellDock 'editor|PowerShell' -Right
+    Assert-That 'a right click on a cell opens its menu' ([K]::Wait('WinarchyShellDockMenu', $true, 1500) -ge 0) ([K]::Front())
+    Start-Sleep -Milliseconds 500; Save-Screen 6i-dock-menu
+    Click-Name WinarchyShellDockMenu 'Opciones de ventana'
+    $w = [K]::Wait($menu, $true, 2000); Start-Sleep -Milliseconds 400; Save-Screen 6j-window-options
+    Assert-That "Window options opens the menu inside that window ($([int]$w) ms)" ($w -ge 0 -and (Get-Names) -match ':powershell.*editor' -and (Get-Names) -match ':(Al abrirse|Corre como administrador)') ((Get-Names) -join ' | ')
+    Send-Key $esc; Send-Key $esc; Start-Sleep -Milliseconds 300
+    Set-Content C:\repo\state\window-menu.flag "$([long]$note) 4" -NoNewline
+    Assert-That 'a window whose handle belongs to another process opens nothing' ([K]::Wait($menu, $true, 1200) -lt 0 -and -not (Test-Path C:\repo\state\window-menu.flag)) ([K]::Front())
+    Set-Content C:\repo\state\window-menu.flag 'x' -NoNewline; Start-Sleep -Milliseconds 800
+    Assert-That 'nor does a damaged request' ([K]::Front() -ne $menu -and -not (Test-Path C:\repo\state\window-menu.flag)) ([K]::Front())
     Set-Content C:\repo\state\lang en -NoNewline
     Start-Sleep 3
     [void][K]::SetForegroundWindow($note); Start-Sleep -Milliseconds 400

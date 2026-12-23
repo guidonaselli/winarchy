@@ -34,10 +34,11 @@ NoticeFile := StateDir "\notice.txt"
 GamesTomls := [RepoRoot "\games.toml", RepoRoot "\games.user.toml"]
 WinarchyPs1 := RepoRoot "\bin\winarchy.ps1"
 PickerFlag := StateDir "\show-picker.flag"
+WindowFlag := StateDir "\window-menu.flag"
 DirCreate(StateDir)
 WinarchyLocale := ReadLocale()
 try FileDelete(AwakeFlag)   ; the execution state dies with this process, so a surviving flag would lie
-for flag in [PickerFlag, MenuFlag]   ; un pedido hecho con AHK caído no debe abrir nada al arrancar
+for flag in [PickerFlag, MenuFlag, WindowFlag]   ; un pedido hecho con AHK caído no debe abrir nada al arrancar
     try FileDelete(flag)
 try if Trim(FileRead(GameFlag), ' `t`r`n') = 'auto'
     FileDelete(GameFlag)
@@ -1063,7 +1064,7 @@ DismissNotice() {
 }
 
 MenuWatch() {
-    global MenuFlag, StartFlag, QuickFlag, NotifFlag, NoticeFile, PickerFlag
+    global MenuFlag, StartFlag, QuickFlag, NotifFlag, NoticeFile, PickerFlag, WindowFlag
     if FileExist(NoticeFile) {
         try {
             text := Trim(FileRead(NoticeFile, 'UTF-8'), ' `t`r`n')
@@ -1108,6 +1109,18 @@ MenuWatch() {
             return
         if (kind = 'theme' || kind = 'background')
             OpenPicker(kind)
+    }
+    if FileExist(WindowFlag) {
+        try {
+            asked := StrSplit(Trim(FileRead(WindowFlag), ' `t`r`n'), ' ')
+            FileDelete(WindowFlag)
+        } catch
+            return
+        info := asked.Length = 2 && IsInteger(asked[1]) ? WindowInfo(Integer(asked[1])) : ''
+        if info && info.pid = asked[2]
+            OpenMainMenu(info, true)
+        else
+            Notice(WinarchyText('That window has no options'))
     }
 }
 
@@ -1813,7 +1826,7 @@ WinarchyText(text) {
         'PC screen only', 'Solo pantalla de PC', 'Duplicate', 'Duplicar', 'Extend', 'Extender', 'Second screen only', 'Solo segunda pantalla',
         'This setting needs Explorer', 'Este ajuste necesita Explorer',
         'This window', 'Esta ventana', 'Runs as administrator: Winarchy cannot move it', 'Corre como administrador: Winarchy no puede moverla',
-        'change', 'cambiar', 'Open windows', 'Ventanas abiertas', 'Game launcher', 'Lanzador de juegos', 'komorebi does not handle this window', 'komorebi no gestiona esta ventana', 'your When it opens choice still wins', 'tu elección en Al abrirse sigue mandando', 'Float now', 'Flotar ahora', 'Tile now', 'Poner en mosaico', 'applies fully after komorebi restarts', 'se aplica del todo cuando komorebi se reinicie', 'When it opens', 'Al abrirse', 'Tile', 'En mosaico', 'Float', 'Flotante', 'Leave alone', 'No tocar',
+        'change', 'cambiar', 'Open windows', 'Ventanas abiertas', 'That window has no options', 'Esa ventana no tiene opciones', 'Game launcher', 'Lanzador de juegos', 'komorebi does not handle this window', 'komorebi no gestiona esta ventana', 'your When it opens choice still wins', 'tu elección en Al abrirse sigue mandando', 'Float now', 'Flotar ahora', 'Tile now', 'Poner en mosaico', 'applies fully after komorebi restarts', 'se aplica del todo cuando komorebi se reinicie', 'When it opens', 'Al abrirse', 'Tile', 'En mosaico', 'Float', 'Flotante', 'Leave alone', 'No tocar',
         'community', 'comunidad', 'Game from the Winarchy catalog', 'Juego del catálogo de Winarchy', 'This is a game', 'Es un juego', 'yes', 'sí', 'no', 'no',
         'Always open on this workspace', 'Abrir siempre en este workspace', 'Stop opening it on a fixed workspace', 'Dejar de abrirla en un workspace fijo', 'tiled', 'en mosaico', 'floating', 'flotante',
         'could not bring the window to the front; nothing changed', 'no pude traer la ventana al frente; no cambié nada',

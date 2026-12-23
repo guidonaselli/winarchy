@@ -966,7 +966,7 @@ Describe 'Theme and wallpaper pickers' {
         $ahk | Should -Match "(?m)^#\^t::OpenPicker\('theme'\)"
         $ahk | Should -Match "(?m)^#\^w::OpenPicker\('background'\)"
         $ahk | Should -Not -Match '(?m)^#\+\^Space::'
-        $ahk | Should -Match '(?m)^for flag in \[PickerFlag, MenuFlag\]'
+        $ahk | Should -Match '(?m)^for flag in \[PickerFlag, MenuFlag, WindowFlag\]'
         foreach ($label in 'Choose theme', 'Choose wallpaper', 'Active', 'Choose a theme first', 'Set the wallpaper in your own app', 'This theme has no wallpapers', 'Preparing preview', 'No preview') {
             $ahk | Should -Match ([regex]::Escape("'$label', '")) -Because "'$label' needs a Spanish label"
         }
