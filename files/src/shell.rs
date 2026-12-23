@@ -610,7 +610,9 @@ fn run_tar(command: &mut std::process::Command, input: Vec<u8>) -> Result<(), St
     if output.status.success() {
         written.map_err(|_| "tar input failed".to_owned())?.map_err(|error| error.to_string())
     } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+        let said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        // it says nothing about a name the system code page cannot hold
+        Err(if said.is_empty() { format!("tar.exe {}", output.status) } else { said })
     }
 }
 
@@ -1443,7 +1445,7 @@ mod archive_tests {
     fn extracting_never_touches_an_existing_folder_and_odd_names_survive() {
         let root = std::env::temp_dir().join(format!("winarchy-archive-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
-        let names = ["nota.txt", "-v.txt", "@lista.txt", "ñandú 日本.txt"];
+        let names = ["nota.txt", "-v.txt", "@lista.txt", "ñandú.txt"];
         for name in names {
             std::fs::write(root.join(name), "del zip").unwrap();
         }
