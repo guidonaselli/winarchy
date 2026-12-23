@@ -5172,6 +5172,12 @@ Describe 'Install-WinarchyFilesRuntime' {
             Set-Content (Join-Path $package 'windowsappruntimeinstall-x64.exe') 'x'
             Install-WinarchyFilesRuntime -Packages $packages
             Should -Invoke Start-Process -Times 1 -Exactly -ParameterFilter { $FilePath -like '*windowsappruntimeinstall-x64.exe' -and $ArgumentList -eq '--quiet' }
+            Mock Write-WinarchyWarn { }
+            Mock Start-Process { [pscustomobject]@{ ExitCode = 5 } }
+            Install-WinarchyFilesRuntime -Packages $packages
+            Mock Start-Process { throw 'blocked' }
+            { Install-WinarchyFilesRuntime -Packages $packages } | Should -Not -Throw
+            Should -Invoke Write-WinarchyWarn -Times 2 -Exactly
         }
     }
 }

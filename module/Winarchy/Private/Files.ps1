@@ -39,8 +39,11 @@ function Install-WinarchyFilesRuntime {
     param([string]$Packages = (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'))
     $setup = Get-ChildItem -Path (Join-Path $Packages 'Microsoft.WindowsAppRuntime.2_*\windowsappruntimeinstall-x64.exe') -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $setup) { return }
-    $process = Start-Process $setup.FullName -ArgumentList '--quiet' -WindowStyle Hidden -Wait -PassThru
-    if ($process.ExitCode -ne 0) { Write-WinarchyWarn "The Windows App Runtime installer exited $($process.ExitCode)." }
+    try {
+        $process = Start-Process $setup.FullName -ArgumentList '--quiet' -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop
+        if ($process.ExitCode -ne 0) { throw "it exited $($process.ExitCode)" }
+    }
+    catch { Write-WinarchyWarn "The Windows App Runtime installer failed: $($_.Exception.Message)" }
 }
 
 function Install-WinarchyFilesBinary {
