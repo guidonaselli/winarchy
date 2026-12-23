@@ -45,6 +45,10 @@ impl Theme {
         }
     }
 
+    pub fn stack_root() -> Option<std::path::PathBuf> {
+        Self::path()?.ancestors().nth(3).map(Into::into)
+    }
+
     // Records where the stack's theme lives, found by walking up from the build being installed.
     pub fn remember_location(installed: &std::path::Path, source: &std::path::Path) {
         let found = std::env::var_os("WINARCHY_FILES_THEME")

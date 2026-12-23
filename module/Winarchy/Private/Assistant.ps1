@@ -57,9 +57,8 @@ function Update-WinarchyAssistant {
 }
 
 function Get-WinarchyAssistantVoice {
-    <# Voz local de respaldo según el idioma del asistente (WINARCHY_LANG o el de pantalla de Windows; solo es/en). #>
-    $lang = if ($env:WINARCHY_LANG) { $env:WINARCHY_LANG } else { (Get-UICulture).TwoLetterISOLanguageName }
-    if ($lang -like 'es*') { 'es_AR-daniela-high' } else { 'en_US-lessac-high' }
+    <# Voz local de respaldo según el idioma del asistente. #>
+    if ((Get-WinarchyUiLanguage) -eq 'es') { 'es_AR-daniela-high' } else { 'en_US-lessac-high' }
 }
 
 function Get-WinarchyAssistantDir { Join-Path (Get-WinarchyStateDir) 'assistant' }
@@ -85,12 +84,29 @@ function Install-WinarchyAssistantRuntime {
     Write-WinarchyInfo "Installing speech packages ($($packages -join ', '))..."
     & $py -m pip install --quiet --disable-pip-version-check @packages
     if ($LASTEXITCODE -ne 0) { throw 'pip could not install the speech packages.' }
+    Install-WinarchyAssistantVoice
+}
+
+function Install-WinarchyAssistantVoice {
+    $dir = Get-WinarchyAssistantDir
     $voice = Get-WinarchyAssistantVoice
-    if (-not (Test-Path (Join-Path $dir "$voice.onnx"))) {
-        Write-WinarchyInfo "Downloading the voice ($voice)..."
-        & $py -m piper.download_voices $voice --data-dir $dir
-        if ($LASTEXITCODE -ne 0) { throw 'Could not download the voice.' }
+    if (Test-Path (Join-Path $dir "$voice.onnx")) { return }
+    Write-WinarchyInfo "Downloading the voice ($voice)..."
+    & (Join-Path $dir 'venv\Scripts\python.exe') -m piper.download_voices $voice --data-dir $dir
+    if ($LASTEXITCODE -ne 0) { throw 'Could not download the voice.' }
+}
+
+function Update-WinarchyAssistantLanguage {
+    <# Sin la voz del idioma nuevo el asistente queda mudo: se baja antes de reiniciarlo. #>
+    if (-not (Test-Path (Join-Path (Get-WinarchyStateDir) 'assistant.enabled'))) { return }
+    try {
+        Install-WinarchyAssistantVoice
+        if (-not (Test-WinarchyAssistantRunning)) { return }
+        if (Test-WinarchyElevated) { throw 'it cannot be restarted from an admin terminal' }
+        Stop-WinarchyAssistant
+        Start-WinarchyAssistant
     }
+    catch { Write-WinarchyWarn "The assistant keeps its previous language ($($_.Exception.Message)). Retry with: winarchy assistant on" }
 }
 
 function Get-WinarchyAssistantCommandKind {

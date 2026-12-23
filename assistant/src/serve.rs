@@ -129,10 +129,16 @@ fn display_locale(langid: u16) -> &'static str {
     if langid & 0x3ff == 0x0a { "es" } else { "en" }
 }
 
+fn chosen_lang(env: Option<&str>, saved: Option<&str>, langid: u16) -> &'static str {
+    let saved = saved.map(str::trim).filter(|s| matches!(*s, "es" | "en"));
+    lang_of(env.filter(|s| !s.is_empty()).or(saved).unwrap_or(display_locale(langid)))
+}
+
 fn config(root: &std::path::Path) -> Config {
     let var = |k: &str| std::env::var(k).ok();
     let state = root.join("state").join("assistant");
-    let lang = lang_of(&var("WINARCHY_LANG").unwrap_or_else(|| display_locale(unsafe { GetUserDefaultUILanguage() }).into()));
+    let saved = std::fs::read_to_string(root.join("state").join("lang")).ok();
+    let lang = chosen_lang(var("WINARCHY_LANG").as_deref(), saved.as_deref(), unsafe { GetUserDefaultUILanguage() });
     let (piper, edge) = if lang == "es" { ("es_AR-daniela-high", "es-UY-ValentinaNeural") } else { ("en_US-lessac-high", "en-US-AvaNeural") };
     // Los sidecars heredan el entorno: así comparten el idioma y la voz sin más plomería.
     std::env::set_var("WINARCHY_LANG", lang);
@@ -460,6 +466,14 @@ mod tests {
     fn display_language_is_spanish_for_any_spanish_region() {
         assert_eq!(super::display_locale(0x2c0a), "es");
         assert_eq!(super::display_locale(0x0409), "en");
+    }
+
+    #[test]
+    fn the_variable_wins_over_the_saved_language_and_that_over_windows() {
+        assert_eq!(super::chosen_lang(Some("en"), Some("es"), 0x0c0a), "en");
+        assert_eq!(super::chosen_lang(None, Some("es\r\n"), 0x0409), "es");
+        assert_eq!(super::chosen_lang(None, Some("auto"), 0x0409), "en");
+        assert_eq!(super::chosen_lang(Some(""), None, 0x0c0a), "es");
     }
 
     #[test]

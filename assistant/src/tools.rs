@@ -113,7 +113,8 @@ fn drain(r: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Strin
 }
 
 fn exec(c: &[String]) -> Result<(bool, String), String> {
-    let mut child = Command::new(&c[0]).args(&c[1..]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+    // el idioma de los sidecars no es una elección del usuario: heredado, `winarchy lang` lo tomaría como fijo
+    let mut child = Command::new(&c[0]).args(&c[1..]).env_remove("WINARCHY_LANG").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
     let (o, e) = (drain(child.stdout.take()), drain(child.stderr.take()));
     let t0 = Instant::now();
     let status = loop {

@@ -1,4 +1,4 @@
-# Runs in the sandbox: real keys against winarchy.ahk and the shell, without Flow, komorebi nor the CLI.
+﻿# Runs in the sandbox: real keys against winarchy.ahk and the shell, without Flow nor komorebi.
 $log = 'C:\sandbox\menu.log'
 $script:failed = 0
 function Write-Line($Text) { Add-Content $log $Text }
@@ -61,13 +61,16 @@ function Get-Names {
 }
 try {
     New-Item -ItemType Directory C:\repo\state\bin -Force | Out-Null
-    Copy-Item C:\src\config, C:\src\assets, C:\src\themes C:\repo -Recurse
+    Copy-Item C:\src\config, C:\src\assets, C:\src\themes, C:\src\module, C:\src\bin C:\repo -Recurse
+    $theme = 'C:\repo\config\shell\theme.json'
+    (Get-Content $theme -Raw) -replace '"dock_(hide|auto)": true', '"dock_$1": false' | Set-Content $theme   # a la vista, sea cual sea el modo de esta PC
     Set-Content C:\repo\state\current-theme gruvbox -NoNewline
     Copy-Item C:\sandbox\bin\winarchy-shell.exe C:\repo\state\bin
     Remove-Item C:\repo\config\ahk\user-menu.ahk -ErrorAction SilentlyContinue
     Set-Content C:\repo\state\bar native -NoNewline
     Set-Content C:\repo\state\bar-dock float -NoNewline
-    $env:WINARCHY_LANG = 'en'
+    Set-Content C:\repo\state\lang en -NoNewline
+    $env:PATH += ';C:\pwsh'
     $shell = Start-Process C:\repo\state\bin\winarchy-shell.exe -PassThru
     $null = $shell.Handle
     Start-Sleep 4
@@ -86,6 +89,9 @@ try {
     $ms = Open-Menu $win, $space
     Assert-That 'Win+Space opens the menu' ($ms -ge 0) ([K]::Front())
     Save-Screen 1-all
+    Start-Sleep 3
+    $kept = foreach ($c in 'WinarchyShellDock', 'WinarchyShellPill') { [K]::IsWindowVisible([K]::Find($c, $null)) }
+    Assert-That 'the dock and the island stay behind an open menu' ($kept -notcontains $false -and [K]::Front() -eq $menu) "$kept"
     $names = Get-Names
     Assert-That 'a screen reader finds Apps, This window and System' ((@($names -match ':(Apps|This window|System)')).Count -ge 3) ($names -join ' | ')
     Send-Text 'lock'
@@ -176,6 +182,34 @@ try {
     Save-Screen 6e-theme
     Assert-That 'the themes are listed beside their preview' ((Get-Names) -match ':gruvbox') ((Get-Names) -join ' | ')
     Send-Key $esc; Send-Key $esc; Send-Key $esc
+    [void][K]::SetForegroundWindow($note); Start-Sleep -Milliseconds 400
+
+    $null = Open-Menu $win, $alt, $space
+    Send-Text 'language'
+    Send-Key $enter
+    Start-Sleep -Milliseconds 300
+    Save-Screen 6f-language
+    Assert-That 'Language offers automatic, Spanish and English' (@((Get-Names) -match ':(Automatic|Español|English)').Count -eq 3) ((Get-Names) -join ' | ')
+    Send-Text 'espa'
+    Send-Key $enter
+    $w = [Diagnostics.Stopwatch]::StartNew()
+    while ((Get-Content C:\repo\state\lang -Raw -ErrorAction SilentlyContinue) -ne 'es' -and $w.ElapsedMilliseconds -lt 20000) { Start-Sleep -Milliseconds 100 }
+    Assert-That 'choosing Español saves it' ((Get-Content C:\repo\state\lang -Raw) -eq 'es') (Get-Content C:\repo\state\lang -Raw)
+    Start-Sleep 7
+    $start = Join-Path ([Environment]::GetFolderPath('StartMenu')) 'Programs\Winarchy'
+    Assert-That 'the shortcuts are renamed, none left in English' ((Test-Path "$start\Winarchy Elegir tema.lnk") -and -not (Test-Path "$start\Winarchy Choose theme.lnk")) ((Get-ChildItem $start).Name -join ' | ')
+    [void][K]::SetForegroundWindow($note); $null = [K]::Wait($editor, $true, 1000)
+    $null = Open-Menu $win, $alt, $space
+    Save-Screen 6g-spanish
+    Assert-That 'the menu and the shell speak Spanish without a restart' ((Get-Names) -match ':Apariencia' -and -not ((Get-Names) -match ':Appearance') -and -not $shell.HasExited) ((Get-Names) -join ' | ')
+    Send-Key $esc; Send-Key $esc
+    Save-Screen 6h-dock
+    $dock = [Windows.Automation.AutomationElement]::FromHandle([K]::Find('WinarchyShellDock', $null))
+    $until = (Get-Date).AddSeconds(3)
+    do { Start-Sleep -Milliseconds 100; $labels = @($dock.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name }) } until ($labels -or (Get-Date) -gt $until)
+    Assert-That 'a screen reader hears the dock in Spanish' ($labels -match 'Inicio') ($labels -join ' | ')
+    Set-Content C:\repo\state\lang en -NoNewline
+    Start-Sleep 3
     [void][K]::SetForegroundWindow($note); Start-Sleep -Milliseconds 400
 
     $times = @(foreach ($i in 1..40) {

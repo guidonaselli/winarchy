@@ -35,12 +35,7 @@ GamesTomls := [RepoRoot "\games.toml", RepoRoot "\games.user.toml"]
 WinarchyPs1 := RepoRoot "\bin\winarchy.ps1"
 PickerFlag := StateDir "\show-picker.flag"
 DirCreate(StateDir)
-WinarchyLocale := EnvGet('WINARCHY_LANG')
-if (WinarchyLocale = '') {
-    ; idioma de pantalla, no el formato regional; 0x0A es español
-    WinarchyLocale := (DllCall('GetUserDefaultUILanguage', 'UShort') & 0x3FF) = 0x0A ? 'es' : 'en'
-}
-WinarchyLocale := StrLower(WinarchyLocale)
+WinarchyLocale := ReadLocale()
 try FileDelete(AwakeFlag)   ; the execution state dies with this process, so a surviving flag would lie
 for flag in [PickerFlag, MenuFlag]   ; un pedido hecho con AHK caído no debe abrir nada al arrancar
     try FileDelete(flag)
@@ -1051,6 +1046,7 @@ FillNativeMenu(m, items) {
 ; watcher lo levanta y muestra el menú. Poll rápido porque es una acción de click,
 ; no algo ocioso de fondo.
 SetTimer(MenuWatch, 150)
+SetTimer(LanguageWatch, 1000)
 
 ; Sin Explorer un TrayTip no se ve: con la shell viva el aviso sale en la isla.
 Notice(text) {
@@ -1689,6 +1685,44 @@ HealMonitors() {
         Notice(WinarchyText('komorebi lost track of a monitor and could not be restarted. Run: winarchy doctor'))
 }
 
+; --- Language -------------------------------------------------------------------
+; idioma de pantalla, no el formato regional; 0x0A es español
+DisplayLocale() => (DllCall('GetUserDefaultUILanguage', 'UShort') & 0x3FF) = 0x0A ? 'es' : 'en'
+
+; `winarchy lang` es el único que escribe state\lang; ausente = automático.
+SavedLanguage() {
+    saved := ''
+    try saved := Trim(FileRead(StateDir '\lang'), ' `t`r`n')
+    return saved = 'es' || saved = 'en' ? saved : 'auto'
+}
+
+ReadLocale() {
+    locale := StrLower(EnvGet('WINARCHY_LANG'))
+    if (locale = '')
+        locale := SavedLanguage()
+    return locale = 'auto' ? DisplayLocale() : locale
+}
+
+LanguageWatch() {
+    global WinarchyLocale
+    locale := ReadLocale()
+    if (locale = WinarchyLocale)
+        return
+    WinarchyLocale := locale
+    SetupTray()
+}
+
+WinarchyLanguageItems() {
+    saved := SavedLanguage()
+    items := [
+        {text:WinarchyText('Automatic') ' (' (DisplayLocale() = 'es' ? 'Español' : 'English') ')', action:(*)=>Winarchy('lang auto')},
+        {text:'Español', action:(*)=>Winarchy('lang es')},
+        {text:'English', action:(*)=>Winarchy('lang en')} ]
+    active := items[saved = 'es' ? 2 : saved = 'en' ? 3 : 1]
+    active.current := true, active.hint := 'Active'
+    return items
+}
+
 ; --- Menu items (palette menu and tray share them) ---------------------------------
 WinarchyText(text) {
     global WinarchyLocale
@@ -1699,6 +1733,7 @@ WinarchyText(text) {
         'Stay awake', 'Mantener activo', 'On', 'Activado', 'Off', 'Desactivado', 'Doctor', 'Diagnóstico',
         'Update', 'Actualizar', 'Update Winarchy', 'Actualizar Winarchy', 'Explorer recovery did not finish; Winarchy services are still running.', 'La vuelta a Explorer no terminó; los servicios de Winarchy siguen activos.', 'Automatic Explorer recovery did not finish; retrying in 5 minutes.', 'La vuelta automática a Explorer no terminó; reintento en 5 minutos.', 'komorebi lost track of a monitor and was restarted; windows were regrouped.', 'komorebi perdió un monitor y se reinició; las ventanas se reagruparon.', 'komorebi lost track of a monitor and could not be restarted. Run: winarchy doctor', 'komorebi perdió un monitor y no se pudo reiniciar. Ejecutá: winarchy doctor', 'Files if installed, else Explorer', 'Files si está instalado; si no, el Explorador', 'move window', 'Mover ventana', 'next theme', 'Siguiente tema', 'open or focus dock app N', 'Abrir o enfocar la app N del dock', 'Run dialog (Win+R is retile)', 'Ejecutar (Win+R es reaplicar mosaico)', 'available', 'disponible', 'ShareX is not installed', 'ShareX no está instalado', 'Obsidian is not installed', 'Obsidian no está instalado', 'System', 'Sistema', 'Quit Winarchy', 'Cerrar Winarchy', 'Windows refused: another user is signed in or a shutdown is pending', 'Windows lo rechazó: hay otro usuario con sesión o un apagado pendiente',
         'Choose theme', 'Elegir tema', 'Choose wallpaper', 'Elegir fondo', 'Active', 'Activo', 'Choose a theme first', 'Primero elegí un tema', 'Set the wallpaper in your own app', 'El fondo se elige en tu app', 'This theme has no wallpapers', 'Este tema no incluye fondos', 'Preparing preview', 'Preparando la vista previa', 'No preview', 'Sin vista previa',
+        'Language', 'Idioma', 'Automatic', 'Automático', 'Español', 'Español', 'English', 'English',
         'Layout', 'Distribución', 'Stop tiling this workspace', 'Desactivar mosaico en este escritorio',
         'New windows: stack / tile', 'Nuevas ventanas: apilar / mosaico', 'Title bars', 'Barras de título',
         'Mouse follows focus', 'El mouse sigue el foco', 'Restore hidden windows', 'Restaurar ventanas ocultas',
@@ -1808,6 +1843,7 @@ WinarchyMenuItems() {
         {text:'Keybindings',   hint:'SUPER+K',            action:(*)=>ToggleKeyOverlay()},
         {text:'Reload stack',  hint:'SUPER+Shift+R',      action:(*)=>Winarchy('reload')},
         {text:WinarchyText('Stay awake') ' · ' OnOff(AwakeFlag), hint:'SUPER+Ctrl+I', action:(*)=>ToggleStayAwake()},
+        {text:'Language',                                 sub: WinarchyLanguageItems()},
         {text:'Doctor',                                   action:(*)=>WinarchyTerminal('doctor')},
         {text:'Quit Winarchy', danger: true,              action:(*)=>QuitStack()} ]
     ; sin shell viva o sin dock no hay bandeja que abrir

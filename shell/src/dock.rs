@@ -1464,7 +1464,7 @@ fn signature(d: &Dock) -> u64 {
     for i in &d.items {
         (&i.key, i.wins.len(), i.active, i.other_ws, i.wins.iter().any(|w| d.flashing.contains(w)), d.accessible_titles.get(&accessible_group(i))).hash(&mut h);
     }
-    (&d.key_target, d.hover, d.pressed, d.icons.len(), d.scale.to_bits(), d.mon, d.hidden, d.vis.to_bits(), d.peek, d.start_visible, d.hides()).hash(&mut h);
+    (&d.key_target, d.hover, d.pressed, d.icons.len(), d.scale.to_bits(), d.mon, d.hidden, d.vis.to_bits(), d.peek, d.start_visible, d.hides(), crate::i18n::lang() == crate::i18n::Lang::Es).hash(&mut h);
     (&d.theme.background, &d.theme.accent, &d.theme.position).hash(&mut h);
     d.bar_glide.map(|(x, w)| (x.to_bits(), w.to_bits())).hash(&mut h);
     for i in &d.items {
@@ -2091,7 +2091,8 @@ unsafe fn tick() {
     let (hwnd, hidden) = with(|d| (d.hwnd, d.hidden));
     let m0 = (r0.left, r0.top, r0.right, r0.bottom);
     let busy = matches!(SHQueryUserNotificationState(), Ok(s) if s == QUNS_BUSY || s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE);
-    let hide = apps::should_hide(dock_foreground(m0).as_ref(), m0, busy);
+    let menu = crate::launcher::showing();
+    let hide = if menu { hidden } else { apps::should_hide(dock_foreground(m0).as_ref(), m0, busy) };
     let scale = crate::mon_scale(&r0);
     let changed = with(|d| {
         let ch = d.mon != m0 || (d.scale - scale).abs() > 0.01;
@@ -2130,7 +2131,7 @@ unsafe fn tick() {
     if hide != hidden || changed {
         render();
     }
-    if !hide && !native_taskbar_visible(m0) {
+    if !hide && !menu && !native_taskbar_visible(m0) {
         let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 }

@@ -277,13 +277,23 @@ fn spanish() -> bool {
         Err(_) => match choice() {
             "es" => true,
             "en" => false,
-            _ => std::env::var("WINARCHY_LANG").map_or_else(|_| system_language_is_spanish(), |lang| lang.to_lowercase().starts_with("es")),
+            _ => *AUTO.get_or_init(|| {
+                let env = std::env::var("WINARCHY_LANG").ok();
+                let saved = crate::theme::Theme::stack_root().and_then(|root| std::fs::read_to_string(root.join("state/lang")).ok());
+                auto_is_spanish(env.as_deref(), saved.as_deref(), unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() })
+            }),
         },
     }
 }
 
-fn system_language_is_spanish() -> bool {
-    is_spanish(unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() })
+// "auto" follows the stack: `WINARCHY_LANG`, then `winarchy lang`, then the display language. Read once per run.
+static AUTO: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+fn auto_is_spanish(env: Option<&str>, saved: Option<&str>, langid: u16) -> bool {
+    match env.filter(|lang| !lang.is_empty()).or(saved.map(str::trim).filter(|lang| matches!(*lang, "es" | "en"))) {
+        Some(lang) => lang.to_lowercase().starts_with("es"),
+        None => is_spanish(langid),
+    }
 }
 
 // Display language, not the regional format; 0x0A is Spanish in the low 10 bits of a LANGID.
@@ -331,6 +341,14 @@ mod tests {
     fn display_language_is_spanish_for_any_spanish_region() {
         assert!(is_spanish(0x2c0a) && is_spanish(0x0c0a));
         assert!(!is_spanish(0x0409));
+    }
+
+    #[test]
+    fn auto_follows_the_variable_then_the_stack_then_windows() {
+        assert!(!auto_is_spanish(Some("en"), Some("es"), 0x0c0a));
+        assert!(auto_is_spanish(None, Some("es\r\n"), 0x0409));
+        assert!(!auto_is_spanish(None, Some("auto"), 0x0409));
+        assert!(auto_is_spanish(Some(""), None, 0x0c0a));
     }
 
     #[test]
