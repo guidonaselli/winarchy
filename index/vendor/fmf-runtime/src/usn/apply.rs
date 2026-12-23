@@ -600,8 +600,10 @@ fn place_folders(
     let mut pending = folders.to_vec();
     pending.retain(|key| {
         let known = idx.entry_by_frn(*key).is_some();
+        // a dead folder must not evict the live object that took its record
+        let dead = matches!(snapshots.get(key), Some(LinkSnapshot::Gone));
         let stale = !known
-            && !agg[key].reasons.creates()
+            && (dead || !agg[key].reasons.creates())
             && idx.entry_by_record(key.record()).is_some();
         stats.ignored += u32::from(stale);
         stats.stat_failures += u32::from(!known && !stale && !stat_snapshots.contains_key(key));
@@ -625,7 +627,8 @@ fn place_folders(
                 Ok(()) => stats.created_or_renamed += 1,
                 Err(
                     error @ (IndexMutationError::UnresolvedParent { .. }
-                    | IndexMutationError::ParentCycle { .. }),
+                    | IndexMutationError::ParentCycle { .. }
+                    | IndexMutationError::InvalidTopology { .. }),
                 ) => {
                     refused.push(error);
                     return true;
@@ -951,12 +954,13 @@ mod tests {
     /// Random trees, random batches, and a volume that is read any number of steps ahead of the journal, differently for each object.
     #[test]
     fn any_history_read_ahead_ends_equal_to_the_volume() {
+        const ROOT: u64 = (1 << 48) | 5;
         type Tree = std::collections::BTreeMap<u64, (u64, String, bool)>;
         fn event(key: u64, parent: u64, why: u32, attrs: u32, name: &str) -> UsnRecord {
-            rec_full(frn(1, key), frn(1, parent), why, attrs, name)
+            rec_full(key, parent, why, attrs, name)
         }
         fn inside(tree: &Tree, mut at: u64, of: u64) -> bool {
-            while at != 5 {
+            while at != ROOT {
                 if at == of {
                     return true;
                 }
@@ -966,7 +970,7 @@ mod tests {
         }
         fn full(tree: &Tree, at: u64) -> String {
             let (parent, name, _) = &tree[&at];
-            if *parent == 5 {
+            if *parent == ROOT {
                 format!("C:\\{name}")
             } else {
                 format!("{}\\{name}", full(tree, *parent))
@@ -984,8 +988,9 @@ mod tests {
             let mut tree = Tree::new();
             let mut history = vec![tree.clone()];
             let mut records = Vec::new();
+            let mut freed: Vec<u64> = Vec::new();
             for step in 0..60u64 {
-                let folders: Vec<u64> = std::iter::once(5)
+                let folders: Vec<u64> = std::iter::once(ROOT)
                     .chain(tree.iter().filter(|(_, v)| v.2).map(|(k, _)| *k))
                     .collect();
                 let parent = folders[below(folders.len())];
@@ -994,8 +999,13 @@ mod tests {
                 let (key, why) = match below(5) {
                     0 | 1 => {
                         let is_dir = below(3) > 0;
-                        tree.insert(100 + step, (parent, name, is_dir));
-                        (100 + step, reason::FILE_CREATE)
+                        // NTFS gives a freed record to the next object, one generation later
+                        let key = match freed.pop() {
+                            Some(old) if below(4) > 0 => old + (1 << 48),
+                            _ => frn(1, 100 + step),
+                        };
+                        tree.insert(key, (parent, name, is_dir));
+                        (key, reason::FILE_CREATE)
                     }
                     2 | 3 if !all.is_empty() => {
                         let key = all[below(all.len())];
@@ -1015,6 +1025,7 @@ mod tests {
                             continue;
                         }
                         let old = tree.remove(&key).unwrap();
+                        freed.push(key);
                         let attrs = if old.2 { 0x10 } else { 0x20 };
                         records.push(event(key, old.0, reason::FILE_DELETE, attrs, &old.1));
                         history.push(tree.clone());
@@ -1028,14 +1039,14 @@ mod tests {
                 history.push(tree.clone());
             }
 
-            let root = Frn(frn(1, 5));
+            let root = Frn(ROOT);
             let mut builder = VolumeIndexBuilder::new_strict("C:", root).unwrap();
             // half the runs start from a scan that saw more than where the journal is read from
             let scanned = below(2) * below(history.len());
             for (key, (parent, name, is_dir)) in &history[scanned] {
                 builder.push(RawEntry {
-                    parent_frn: Frn(frn(1, *parent)),
-                    frn: Frn(frn(1, *key)),
+                    parent_frn: Frn(*parent),
+                    frn: Frn(*key),
                     name_utf16: &u16s(name),
                     is_dir: *is_dir,
                     is_reparse: false,
@@ -1057,10 +1068,10 @@ mod tests {
                 for record in &records[done..end] {
                     now = (now + below(3)).min(records.len());
                     links.entry(record.frn).or_insert_with(|| {
-                        history[now].get(&(record.frn & 0xFFFF_FFFF_FFFF)).map_or(
+                        history[now].get(&record.frn).map_or(
                             LinkSnapshot::Gone,
                             |(parent, name, _)| {
-                                LinkSnapshot::Present(link(frn(1, *parent), name))
+                                LinkSnapshot::Present(link(*parent, name))
                             },
                         )
                     });
@@ -1074,7 +1085,7 @@ mod tests {
             }
             assert_eq!(idx.live_len(), tree.len() + 1, "seed {seed}");
             for key in tree.keys() {
-                assert_eq!(path_of(&idx, *key), full(&tree, *key), "seed {seed}");
+                assert_eq!(path_of(&idx, *key & 0xFFFF_FFFF_FFFF), full(&tree, *key), "seed {seed}");
             }
         }
         // only a scan and a record that contradict each other may ask for one
