@@ -15,7 +15,7 @@ function Test-Check([string]$CheckName, [scriptblock]$Test) {
 
 $lock = Import-WinarchyToml -Path (Join-Path $Root 'versions.lock.toml')
 $pins = winget pin list --accept-source-agreements | Out-String -Width 400
-foreach ($pin in (Get-WinarchyCoreVersions -Lock $lock).GetEnumerator() | Where-Object { $_.Key -ne 'AmN.yasb' }) {   # YASB es opcional
+foreach ($pin in (Get-WinarchyCoreVersions -Lock $lock).GetEnumerator() | Where-Object { $_.Key -notin 'AmN.yasb', 'voidtools.Everything' }) {   # opcionales
     $id = $pin.Key; $version = $pin.Value
     Test-Check "$id installed at $version" { (Get-WinGetPackage -Id $id -MatchOption Equals -Source winget).InstalledVersion -eq $version }
     Test-Check "$id pinned" { $pins -match [regex]::Escape($id) }
