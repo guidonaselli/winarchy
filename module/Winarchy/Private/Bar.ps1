@@ -35,7 +35,7 @@ function Set-WinarchyBarTransparent {
     elseif (Test-Path $path) { Remove-Item $path -Force }
 
     $theme = Get-WinarchyCurrentTheme
-    if ($theme) { Set-WinarchyTheme -Name $theme }
+    if ($theme) { Set-WinarchyTheme -Name $theme -KeepRunning }
     else { Write-WinarchyOk "Bar transparency: $(if ($wanted) { 'on' } else { 'off' })" }
 }
 
@@ -43,7 +43,7 @@ function Set-WinarchyBarPosition {
     param([Parameter(Mandatory)][ValidateSet('top', 'bottom')][string]$Position)
     Set-Content -Path (Get-WinarchyBarPositionPath) -Value $Position -Encoding UTF8 -NoNewline
     $theme = Get-WinarchyCurrentTheme
-    if ($theme) { Set-WinarchyTheme -Name $theme }
+    if ($theme) { Set-WinarchyTheme -Name $theme -KeepRunning }
     else { Write-WinarchyOk "Bar position: $Position (applies on the next `winarchy theme set`)." }
 }
 
@@ -73,7 +73,7 @@ function Set-WinarchyClusterMonitor {
     param([Parameter(Mandatory)][ValidatePattern('^(primary|off|[1-9]\d*)$')][string]$Value)
     Set-WinarchyFileAtomic -Path (Get-WinarchyClusterMonitorPath) -Value $Value
     $theme = Get-WinarchyCurrentTheme
-    if ($theme) { Set-WinarchyTheme -Name $theme }
+    if ($theme) { Set-WinarchyTheme -Name $theme -KeepRunning }
     else { Write-WinarchyOk "Cluster: $Value (applies on the next `winarchy theme set`)." }
 }
 
@@ -102,6 +102,6 @@ function Set-WinarchyBarDock {
     elseif (Test-Path $path) { Remove-Item $path -Force; if (Test-WinarchyTaskbarHidden) { Restore-WinarchyNativeTaskbar } }
     if ($Mode -ne 'off' -and (Get-WinarchyActiveBar) -ne 'native') { Write-WinarchyWarn 'The dock needs the native shell: run `winarchy bar use native`.' }
     $theme = Get-WinarchyCurrentTheme
-    if ($theme) { Set-WinarchyTheme -Name $theme }
+    if ($theme) { Set-WinarchyTheme -Name $theme -KeepRunning }
     else { Write-WinarchyOk "Dock: $Mode (applies on the next `winarchy theme set`)." }
 }

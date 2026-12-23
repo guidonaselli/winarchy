@@ -109,7 +109,25 @@ function Start-WinarchyKomorebi {
     }
     $exe = Get-WinarchyKomorebiExe
     if (-not $exe) { Write-WinarchyWarn 'komorebi.exe not found; tiling not started.'; return }
+    Use-WinarchyNextKomorebiConfig -Directory (Join-Path (Get-WinarchyRoot) 'config\komorebi')
     Start-Process $exe -ArgumentList '--log-level', 'warn' -WindowStyle Hidden
+}
+
+function Test-WinarchyAhk {
+    <# winarchy.ahk escribe su PID al arrancar: leerlo evita la línea de comando, que depende de WMI. #>
+    $path = Join-Path (Get-WinarchyStateDir) 'ahk.pid'
+    $ahkPid = if (Test-Path $path) { "$(Get-Content $path -Raw)".Trim() -as [int] }
+    [bool]($ahkPid -and (Get-Process -Id $ahkPid -ErrorAction SilentlyContinue)?.ProcessName -like 'AutoHotkey*')
+}
+
+function Use-WinarchyNextKomorebiConfig {
+    <# Publica lo que `mode save` dejó para este arranque, salvo que komorebi.json se haya escrito después. #>
+    param([Parameter(Mandatory)][string]$Directory)
+    $next = Get-Item -LiteralPath "$Directory\komorebi.next.json" -ErrorAction SilentlyContinue
+    if (-not $next) { return }
+    $current = Get-Item -LiteralPath "$Directory\komorebi.json" -ErrorAction SilentlyContinue
+    if ($current -and $current.LastWriteTimeUtc -gt $next.LastWriteTimeUtc) { Remove-Item -LiteralPath $next.FullName -Force }
+    else { Move-Item -LiteralPath $next.FullName -Destination "$Directory\komorebi.json" -Force }
 }
 
 function Write-WinarchyInfo { param([string]$Message) Write-Host "  $Message" }

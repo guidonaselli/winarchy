@@ -6,6 +6,7 @@ backups/
 
 # Archivos generados por el theme engine (se regeneran con `winarchy theme set`)
 config/komorebi/komorebi.json
+config/komorebi/komorebi.next.json
 config/yasb/styles.css
 config/yasb/config.yaml
 config/btop/winarchy.theme

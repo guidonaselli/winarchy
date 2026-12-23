@@ -108,9 +108,9 @@ function Get-WinarchyGames {
 
 function Update-WinarchyKomorebiRules {
     <# Re-renderiza komorebi.json (con las ignore-rules nuevas); el watcher de komorebi lo recarga solo.
-       -NoReload omite los pasos posteriores a la recarga; -SkipLiveView deja ganar a lo guardado sobre lo vivo.
+       -NextStart lo deja para el próximo arranque de komorebi, sin recargar el que corre; -SkipLiveView deja ganar a lo guardado sobre lo vivo.
        -PassThru dice si komorebi.json se escribió. #>
-    param([switch]$NoReload, [switch]$SkipLiveView, [switch]$PassThru)
+    param([switch]$NextStart, [switch]$SkipLiveView, [switch]$PassThru)
     $current = Get-WinarchyCurrentTheme
     if (-not $current) {
         Write-WinarchyWarn 'No active theme yet; the rules will apply with the first `winarchy theme set`.'
@@ -130,9 +130,9 @@ function Update-WinarchyKomorebiRules {
         return
     }
     $rendered | ConvertFrom-Json | Out-Null
-    Set-WinarchyFileAtomic -Path (Join-Path $root 'config\komorebi\komorebi.json') -Value $rendered
+    Set-WinarchyFileAtomic -Path (Join-Path $root "config\komorebi\komorebi$(if ($NextStart) { '.next' }).json") -Value $rendered
     Write-WinarchyPlacementIndex
-    if (-not $NoReload -and (Test-WinarchyProcess 'komorebi')) {
+    if (-not $NextStart -and (Test-WinarchyProcess 'komorebi')) {
         $config = Join-Path $root 'config\komorebi\komorebi.json'
         Restore-WinarchyFloatingApps -ConfigPath $config
         Write-WinarchyStaleIgnoreWarning -ConfigPath $config

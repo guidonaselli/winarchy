@@ -558,29 +558,47 @@ HorizontalNav(verb, dir) {
 
 ; layout vacío = BSP. Sin w actúa sobre el workspace enfocado de m, o del monitor bajo el cursor.
 SetWorkspaceMode(mode, layout := '', m := '', w := '') {
-    global KomorebicExe
     if (w = '')
         FocusedWorkspace(&m, &w, true, m)
-    k := '"' KomorebicExe '" '
-    if (mode = 'floating') {
-        RunBounded(k 'workspace-tiling ' m ' ' w ' disable', 2)
-    } else {
-        for cmd in ['workspace-layout ' m ' ' w ' ' (layout ? layout : mode = 'scrolling' ? 'scrolling' : 'bsp'), 'workspace-tiling ' m ' ' w ' enable', 'retile']
-            if !RunBounded(k cmd, 2)
-                return
-    }
+    ApplyMode(m, w, mode = 'floating' ? ['workspace-tiling ' m ' ' w ' disable']
+        : ['workspace-layout ' m ' ' w ' ' (layout ? layout : mode = 'scrolling' ? 'scrolling' : 'bsp'), 'workspace-tiling ' m ' ' w ' enable', 'retile'])
+}
+
+ApplyMode(m, w, commands, again := true) {
+    global KomorebicExe
+    static repeats := Map()
+    at := A_Now
+    if (again && repeats.Has(m ' ' w))
+        SetTimer(repeats[m ' ' w], 0)
+    for cmd in commands
+        if !RunBounded('"' KomorebicExe '" ' cmd, 2)
+            return WLog('komorebi did not answer: ' cmd)
     SetTimer(PersistWorkspaceModes, -600)   ; una ráfaga de ciclos guarda una sola vez
+    if !again
+        return
+    SetTimer(repeats[m ' ' w] := RepeatMode.Bind(m, w, commands, at), -4000)
+}
+
+; komorebi relee komorebi.json ~2 s después de escrito y pisa el modo elegido en el medio: si se escribió alrededor de esa elección, se repite.
+; shortcut: un `winarchy layout apply` a mano dentro de los 10 s de la elección también se pisa; distinguirlo si alguien lo usa así
+RepeatMode(m, w, commands, at) {
+    try {
+        written := FileGetTime(RepoRoot '\config\komorebi\komorebi.json')
+        if (DateDiff(A_Now, written, 'Seconds') < 3)
+            SetTimer(, -3000)   ; recién escrito: komorebi todavía no lo releyó
+        else if (DateDiff(written, at, 'Seconds') >= -3)
+            ApplyMode(m, w, commands, false)
+        else if (DateDiff(A_Now, at, 'Seconds') < 10)
+            SetTimer(, -3000)   ; un comando lento puede haber leído el modo anterior y escribir después
+    }
 }
 
 ; al reactivar no se pasa layout: el workspace conserva el que tenía
 ToggleWorkspaceTiling() {
-    global KomorebicExe
     try {
         if FocusedWorkspace(&m, &w, false).tile
             return SetWorkspaceMode('floating', , m, w)
-        k := '"' KomorebicExe '" '
-        if RunBounded(k 'workspace-tiling ' m ' ' w ' enable', 2) && RunBounded(k 'retile', 2)
-            SetTimer(PersistWorkspaceModes, -600)
+        ApplyMode(m, w, ['workspace-tiling ' m ' ' w ' enable', 'retile'])
     }
 }
 
@@ -1654,8 +1672,15 @@ ShellResponsive(pid) {
 ; komorebi can lose a monitor when a display powers off and on, and only a restart brings it
 ; back. No polling: WM_DISPLAYCHANGE, checked once komorebi had time to reconcile the burst.
 OnMessage(0x7E, (*) => (PalClosed('layout'), SetTimer(HealMonitors, -20000)))   ; el menú de layouts guarda un índice de monitor que puede cambiar
+; Explorer reiniciado (ocultar o mostrar la taskbar) cambia el área útil sin avisarle a komorebi: WM_SETTINGCHANGE con SPI_SETWORKAREA hace que la relea.
+OnMessage(DllCall('RegisterWindowMessage', 'str', 'TaskbarCreated', 'uint'), (*) => SetTimer(RefreshWorkArea, -3000))
 OnMessage(0x8000 + 21, (wParam, *) => CycleWorkspaceMode(1, wParam ? wParam - 1 : ''))   ; clic en el modo o en el workspace enfocado de la Isla
 OnMessage(0x8000 + 22, (wParam, *) => SetTimer(ShowLayoutMenu.Bind(wParam ? wParam - 1 : ''), -1))   ; clic derecho en la Isla
+
+RefreshWorkArea() {
+    if hidden := DllCall('FindWindow', 'str', 'komorebi-hidden', 'ptr', 0, 'ptr')
+        DllCall('SendMessageTimeout', 'ptr', hidden, 'uint', 0x1A, 'ptr', 0x2F, 'ptr', 0, 'uint', 2, 'uint', 1000, 'ptr*', 0)   ; Windows no deja encolar este mensaje
+}
 
 HealMonitors() {
     global GameModeActive, GameFlag, WinarchyPs1
@@ -1721,8 +1746,8 @@ WinarchyText(text) {
         'Choose theme', 'Elegir tema', 'Choose wallpaper', 'Elegir fondo', 'Active', 'Activo', 'Choose a theme first', 'Primero elegí un tema', 'Set the wallpaper in your own app', 'El fondo se elige en tu app', 'This theme has no wallpapers', 'Este tema no incluye fondos', 'Preparing preview', 'Preparando la vista previa', 'No preview', 'Sin vista previa',
         'Language', 'Idioma', 'Automatic', 'Automático', 'Español', 'Español', 'English', 'English',
         'Layout', 'Distribución', 'Stop tiling this workspace', 'Desactivar mosaico en este escritorio',
-        'New windows: stack / tile', 'Nuevas ventanas: apilar / mosaico', 'Title bars', 'Barras de título',
-        'Mouse follows focus', 'El mouse sigue el foco', 'Restore hidden windows', 'Restaurar ventanas ocultas',
+        'New windows: stack / tile', 'Nuevas ventanas: apilar / mosaico',
+        'Mouse follows focus', 'El mouse sigue el foco',
         'BSP', 'BSP', 'split in halves', 'dividir en mitades', 'Grid', 'Cuadrícula', 'even 2×2 grid', 'cuadrícula 2 × 2',
         'Columns', 'Columnas', 'side by side', 'lado a lado', 'Rows', 'Filas', 'stacked rows', 'filas apiladas',
         'Vertical stack', 'Pila vertical', 'main left', 'principal a la izquierda',
@@ -1946,9 +1971,7 @@ WinarchyTilingItems() {
         {text:'Layout',                              hint:'SUPER+Shift+L',  sub: WinarchyLayoutItems()},
         {text:'Stop tiling this workspace', hint:'SUPER+Shift+Z',  action:(*)=>ToggleWorkspaceTiling()},
         {text:'New windows: stack / tile',                         action:(*)=>Komorebic('toggle-window-container-behaviour')},
-        {text:'Title bars',                                        action:(*)=>Komorebic('toggle-title-bars')},
-        {text:'Mouse follows focus',                               action:(*)=>Komorebic('toggle-mouse-follows-focus')},
-        {text:'Restore hidden windows',                            action:(*)=>Komorebic('restore-windows')} ]
+        {text:'Mouse follows focus',                               action:(*)=>Komorebic('toggle-mouse-follows-focus')} ]
 }
 
 WinarchyLayoutItems(monitor := '') {

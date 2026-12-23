@@ -39,7 +39,7 @@ function Invoke-WinarchyDoctor {
 
     # --- Procesos core vivos -------------------------------------------------
     Add-Check 'komorebi running' (Test-WinarchyProcess 'komorebi') `
-        'tiling window manager' 'komorebic start'
+        'tiling window manager' 'winarchy reload'
     # Un solo proceso yasb: con >1 vivo, cada uno mantiene su suscripción al named pipe
     # de komorebi y las barras pelean el foco mandando FocusWorkspaceNumber(0) — el
     # sintoma es "salto al workspace 1" al minimizar o abrir un juego.
@@ -95,15 +95,7 @@ function Invoke-WinarchyDoctor {
         Add-Check 'komorebi sees every monitor' (Test-WinarchyMonitorHealth) `
             'one komorebi monitor per connected display' 'winarchy reload'
     }
-    # Primero por PID file (winarchy.ahk lo escribe al arrancar; CommandLine depende
-    # de WMI/CIM, que no está disponible en todos los entornos)
-    $ahkAlive = $false
-    $ahkPidFile = Join-Path $root 'state\ahk.pid'
-    if (Test-Path $ahkPidFile) {
-        $ahkPid = (Get-Content $ahkPidFile -Raw).Trim() -as [int]
-        $ahkProc = if ($ahkPid) { Get-Process -Id $ahkPid -ErrorAction SilentlyContinue } else { $null }
-        $ahkAlive = $ahkProc -and $ahkProc.ProcessName -like 'AutoHotkey*'
-    }
+    $ahkAlive = Test-WinarchyAhk
     if (-not $ahkAlive) {
         $ahkAlive = $null -ne (Get-Process -Name 'AutoHotkey*' -ErrorAction SilentlyContinue |
             Where-Object { $_.CommandLine -like '*winarchy.ahk*' })

@@ -91,6 +91,14 @@ foreach ($stale in @('game-mode.flag', 'game-mode-floated')) {
     }
 }
 
+# `mode save` deja los modos para este arranque; komorebi.json escrito después ya los trae
+$next = Get-Item "$env:KOMOREBI_CONFIG_HOME\komorebi.next.json" -ErrorAction SilentlyContinue
+if ($next) {
+    $current = Get-Item "$env:KOMOREBI_CONFIG_HOME\komorebi.json" -ErrorAction SilentlyContinue
+    if ($current -and $current.LastWriteTimeUtc -gt $next.LastWriteTimeUtc) { Remove-Item $next.FullName -Force -ErrorAction SilentlyContinue }
+    else { Move-Item $next.FullName "$env:KOMOREBI_CONFIG_HOME\komorebi.json" -Force -ErrorAction SilentlyContinue }
+}
+
 # Presupuesto total para que el shell asiente y komorebi quede arriba.
 $overallDeadline = (Get-Date).AddMinutes(5)
 
