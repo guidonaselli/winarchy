@@ -1282,7 +1282,7 @@ YasbWatch() {
         YasbRelaunches.RemoveAt(1)
     if (YasbRelaunches.Length >= 3) {
         YasbCooldown := A_TickCount + 600000   ; pausa 10 min y reintenta: una caída pasajera no deja la barra muerta hasta reiniciar AHK
-        TrayTip('The bar keeps crashing; pausing relaunches for 10 min. Run: winarchy doctor', 'Winarchy')
+        TrayTip(WinarchyText('The bar keeps crashing; pausing relaunches for 10 min. Run: winarchy doctor'), 'Winarchy')
         return
     }
     YasbRelaunches.Push(A_TickCount)
@@ -1515,7 +1515,7 @@ ShellWatch() {
             if ShellRelaunches.Length >= 3 && A_TickCount - pauseTip >= 300000 {
                 pauseTip := A_TickCount
                 WLog('shell watch: relaunch paused, the shell keeps crashing')
-                TrayTip('The shell keeps crashing; relaunch paused. Run: winarchy doctor', 'Winarchy')
+                TrayTip(WinarchyText('The shell keeps crashing; relaunch paused. Run: winarchy doctor'), 'Winarchy')
             }
         } else {
             if pid {
@@ -1524,7 +1524,7 @@ ShellWatch() {
                     if hadShellState
                         ShowTaskbars()
                     WLog('shell watch: hung shell pid ' pid ' could not be stopped')
-                    TrayTip('The shell is hung and could not be stopped; relaunch paused. Run: winarchy doctor', 'Winarchy')
+                    TrayTip(WinarchyText('The shell is hung and could not be stopped; relaunch paused. Run: winarchy doctor'), 'Winarchy')
                     return
                 }
             }
@@ -1740,6 +1740,7 @@ WinarchyLanguageItems() {
 WinarchyText(text) {
     global WinarchyLocale
     static es := Map(
+        'The bar keeps crashing; pausing relaunches for 10 min. Run: winarchy doctor', 'La barra se cierra una y otra vez; no se relanza por 10 minutos. Ejecutá: winarchy doctor', 'The shell keeps crashing; relaunch paused. Run: winarchy doctor', 'La shell se cierra una y otra vez; no se relanza más. Ejecutá: winarchy doctor', 'The shell is hung and could not be stopped; relaunch paused. Run: winarchy doctor', 'La shell se colgó y no se pudo cerrar; no se relanza. Ejecutá: winarchy doctor',
         'System tray', 'Bandeja del sistema', 'Apps', 'Aplicaciones', 'Files', 'Archivos', 'Themes', 'Temas', 'Appearance', 'Apariencia',
         'Capture', 'Capturas', 'Tiling', 'Mosaico', 'Bar', 'Barra', 'Coding agent', 'Agente de código',
         'Keybindings', 'Atajos de teclado', 'Reload stack', 'Recargar entorno',

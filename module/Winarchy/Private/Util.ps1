@@ -122,7 +122,7 @@ $script:WinarchyNotify = $false
 function Send-WinarchyNotice {
     param([string]$Message)
     if (-not $script:WinarchyNotify) { return }
-    try { Set-Content -Path (Join-Path (Get-WinarchyStateDir) 'notice.txt') -Value $Message -Encoding UTF8 -NoNewline }
+    try { Set-Content -Path (Join-Path (Get-WinarchyStateDir) 'notice.txt') -Value (Get-WinarchyNoticeText $Message) -Encoding UTF8 -NoNewline }
     catch { Write-WinarchyLog "notice not written: $_" }
 }
 

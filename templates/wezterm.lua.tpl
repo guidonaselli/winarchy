@@ -5,6 +5,19 @@ local act = wezterm.action
 
 local config = wezterm.config_builder()
 
+local lang_file = [==[{{computed.root}}/state/lang]==]
+local lang = os.getenv 'WINARCHY_LANG' or ''
+local saved = io.open(lang_file, 'r')
+if saved then
+  if lang == '' then lang = saved:read '*l' or '' end
+  saved:close()
+  wezterm.add_to_config_reload_watch_list(lang_file)
+end
+if lang == '' then lang = '{{computed.ui_language}}' end
+local function tr(en, es)
+  return lang:lower():match '^es' and es or en
+end
+
 config.color_scheme = nil
 config.colors = {
   background = '{{colors.background}}',
@@ -95,7 +108,7 @@ config.keys = {
   {
     key = 'r', mods = 'LEADER',
     action = act.PromptInputLine {
-      description = 'Tab name',
+      description = tr('Tab name', 'Nombre de la pestaña'),
       action = wezterm.action_callback(function(window, _, line)
         if line then window:active_tab():set_title(line) end
       end),
@@ -105,7 +118,7 @@ config.keys = {
   {
     key = 'C', mods = 'LEADER|SHIFT',
     action = act.PromptInputLine {
-      description = 'New workspace',
+      description = tr('New workspace', 'Espacio nuevo'),
       action = wezterm.action_callback(function(window, pane, line)
         if line and line ~= '' then
           window:perform_action(act.SwitchToWorkspace { name = line }, pane)
@@ -116,7 +129,7 @@ config.keys = {
   {
     key = 'R', mods = 'LEADER|SHIFT',
     action = act.PromptInputLine {
-      description = 'Rename workspace',
+      description = tr('Rename workspace', 'Cambiar el nombre del espacio'),
       action = wezterm.action_callback(function(_, _, line)
         if line and line ~= '' then
           wezterm.mux.rename_workspace(wezterm.mux.get_active_workspace(), line)

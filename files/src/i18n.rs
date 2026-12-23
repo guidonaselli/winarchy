@@ -256,6 +256,15 @@ const ES: &[(&str, &str)] = &[
     ("Hidden", "Oculto"),
     ("System", "Sistema"),
     ("Archive", "Archivar"),
+    ("No longer there", "Ya no está"),
+    ("The Recycle Bin does not take this kind of path", "La Papelera no admite este tipo de ruta"),
+    ("Windows could not complete the operation", "Windows no pudo completar la operación"),
+    ("Select at least one item", "Seleccioná al menos un elemento"),
+    ("The destination folder cannot be opened", "No se puede abrir la carpeta de destino"),
+    ("Not in the Recycle Bin", "No está en la Papelera"),
+    ("The clipboard is busy", "El portapapeles está ocupado"),
+    ("Drag failed", "No se pudo arrastrar"),
+    ("Settings could not be saved", "No se pudieron guardar los ajustes"),
 ];
 
 static CHOICE: AtomicU8 = AtomicU8::new(0);
@@ -352,6 +361,18 @@ mod tests {
         assert!(auto_is_spanish(None, Some("es\r\n"), 0x0409));
         assert!(!auto_is_spanish(None, Some("auto"), 0x0409));
         assert!(auto_is_spanish(Some(""), None, 0x0c0a));
+    }
+
+    #[test]
+    fn every_text_on_screen_has_its_spanish() {
+        let sources = [include_str!("main.rs"), include_str!("shell.rs"), include_str!("directory.rs"), include_str!("clipboard.rs"), include_str!("group.rs")];
+        let mut missing: Vec<_> = sources.iter()
+            .flat_map(|source| source.match_indices("tr(\"").chain(source.match_indices("command(\"")).map(|(at, mark)| &source[at + mark.len()..]))
+            .filter_map(|rest| rest.split('"').next())
+            .filter(|key| !ES.iter().any(|(known, _)| known == key))
+            .collect();
+        missing.dedup();
+        assert!(missing.is_empty(), "{missing:?}");
     }
 
     #[test]

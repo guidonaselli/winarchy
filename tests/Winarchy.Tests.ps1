@@ -1928,6 +1928,13 @@ Describe 'WezTerm terminal' {
         }
     }
 
+    It 'asks for names in the chosen language' {
+        $tpl = Get-Content (Join-Path $script:Root 'templates\wezterm.lua.tpl') -Raw
+        $prompts = [regex]::Matches($tpl, 'description = (.+)')
+        $prompts.Count | Should -Be 3
+        foreach ($prompt in $prompts) { $prompt.Groups[1].Value | Should -Match "^tr\('[^']+', '[^']+'\)" }
+    }
+
     It 'embeds the install folder in a Lua long string, safe for apostrophes' {
         $tpl = Get-Content (Join-Path $script:Root 'templates\wezterm.lua.tpl') -Raw
         $tpl | Should -Match ([regex]::Escape('[==[{{computed.root}}/config/wezterm/user.lua]==]'))
@@ -6653,6 +6660,42 @@ Describe 'Get-WinarchyUiLanguage' {
             }
             finally { $env:WINARCHY_LANG = $prior }
         }
+    }
+}
+
+Describe 'Get-WinarchyNoticeText' {
+    BeforeEach { $script:PriorLang = $env:WINARCHY_LANG }
+    AfterEach { $env:WINARCHY_LANG = $script:PriorLang }
+
+    It 'translates a notice keeping its values, and leaves the unknown and English alone' {
+        $env:WINARCHY_LANG = 'es'
+        InModuleScope Winarchy {
+            Get-WinarchyNoticeText "Theme 'a`$1b' does not exist. Available: nord, gruvbox" | Should -Be 'El tema «a$1b» no existe. Disponibles: nord, gruvbox'
+            Get-WinarchyNoticeText "Accent not applied: first`nsecond" | Should -Be "No se aplicó el color de énfasis: first`nsecond"
+            Get-WinarchyNoticeText 'Access is denied.' | Should -Be 'Access is denied.'
+        }
+        $env:WINARCHY_LANG = 'en'
+        InModuleScope Winarchy { Get-WinarchyNoticeText 'No themes installed.' } | Should -Be 'No themes installed.'
+    }
+
+    It 'has the Spanish of every warning the menu can raise' {
+        $env:WINARCHY_LANG = 'es'
+        $missing = foreach ($name in 'AppRules', 'Assistant', 'Backgrounds', 'Bar', 'CodingAgent', 'GameMode', 'I18n', 'LockScreen', 'MonitorHealth', 'Shell', 'ThemeEngine', 'WindowPlacement', 'WindowSlots') {
+            $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $script:Root "module\Winarchy\Private\$name.ps1"), [ref]$null, [ref]$null)
+            $calls = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -in 'Write-WinarchyWarn', 'Write-WinarchyErr', 'Send-WinarchyNotice' }, $true)
+            foreach ($call in $calls) {
+                foreach ($text in $call.FindAll({ param($n) $n -is [Management.Automation.Language.StringConstantExpressionAst] -or $n -is [Management.Automation.Language.ExpandableStringExpressionAst] }, $true)) {
+                    if ($text.Value -notmatch ' ') { continue }
+                    $sample = $text.Value
+                    if ($text -is [Management.Automation.Language.ExpandableStringExpressionAst]) {
+                        foreach ($part in $text.NestedExpressions) { $sample = $sample.Replace($part.Extent.Text, 'X') }
+                    }
+                    $es = InModuleScope Winarchy -Parameters @{ Text = $sample } { param($Text) Get-WinarchyNoticeText $Text }
+                    if ($es -ceq $sample) { "${name}:$($text.Extent.StartLineNumber): $sample" }
+                }
+            }
+        }
+        $missing -join "`n" | Should -BeNullOrEmpty
     }
 }
 
