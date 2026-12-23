@@ -35,6 +35,7 @@ function Show-WinarchyHelp {
     bar cluster <primary|off|N>         Dock that carries the system cluster (clock, notifications, quick settings): primary monitor, off, or the Nth dock
     bar dock <on|float|hide|auto|off>   Dock of open apps on every monitor (float: no reserved area; hide: also auto-hides; auto: shown only in floating workspaces)
     bar transparent [on|off]  See through the bar (no arg: toggle)
+    lang [auto|es|en]         Language of every Winarchy surface (auto: the Windows display language)
     assistant on|off|status   Voice assistant (hold Right Ctrl+Space to talk); on installs its local speech
                               runtime and signs in with ChatGPT; also: assistant login|logout
     agent list                Known coding agents (* = preferred, marks what is installed)
@@ -386,6 +387,14 @@ function Invoke-Winarchy {
             if ($mode -notin 'hide', 'autohide', 'show') { throw 'Usage: winarchy taskbar <hide|autohide|show>' }
             Set-WinarchyTaskbarHidden -Mode $mode
             Write-WinarchyOk "Taskbar: $mode"
+        }
+        'lang' {
+            if ($rest.Count -lt 1) { Write-WinarchyInfo "Language: $(Get-WinarchyLanguageSetting) (showing $(Get-WinarchyUiLanguage))" }
+            elseif ($rest[0] -notin 'auto', 'es', 'en') { throw 'Usage: winarchy lang [auto|es|en]' }
+            else {
+                Set-WinarchyLanguage -Language $rest[0].ToLower()
+                Write-WinarchyOk "Language: $($rest[0].ToLower()). Files uses it the next time it opens."
+            }
         }
         'harden' {
             $revert = $rest -contains '--revert'

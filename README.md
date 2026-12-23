@@ -112,6 +112,7 @@ winarchy files [folder]                 # Rust file manager
 winarchy assistant on|off|status       # voice assistant
 winarchy shell status | activate --yes | deactivate   # Winarchy as the Windows shell (opt-in)
 winarchy taskbar hide|autohide|show
+winarchy lang [auto|es|en]             # language of every surface
 winarchy heal-monitors
 winarchy update [--core | --self | --all]
 winarchy menu

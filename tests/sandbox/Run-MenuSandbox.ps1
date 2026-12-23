@@ -20,7 +20,7 @@ $run = Join-Path $Out "$(Get-Date -Format 'yyyyMMdd-HHmmss')-menu"
 New-Item -ItemType Directory -Path "$run\bin" -Force | Out-Null
 Copy-Item (Join-Path $PSScriptRoot 'Probe-Menu.ps1') $run
 Copy-Item $Shell "$run\bin\winarchy-shell.exe"
-$maps = [ordered]@{ "$root\config" = 'C:\src\config'; "$root\assets" = 'C:\src\assets'; "$root\themes" = 'C:\src\themes'; $ahk = 'C:\ahk'; $PSHOME = 'C:\pwsh' }
+$maps = [ordered]@{ "$root\config" = 'C:\src\config'; "$root\assets" = 'C:\src\assets'; "$root\themes" = 'C:\src\themes'; "$root\module" = 'C:\src\module'; "$root\bin" = 'C:\src\bin'; $ahk = 'C:\ahk'; $PSHOME = 'C:\pwsh' }
 $everything = Join-Path $env:ProgramFiles 'Everything'
 if (Test-Path "$everything\Everything.exe") { $maps[$everything] = 'C:\everything' }
 $folders = $maps.GetEnumerator() | ForEach-Object { "<MappedFolder><HostFolder>$($_.Key)</HostFolder><SandboxFolder>$($_.Value)</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>" }

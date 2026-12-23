@@ -1,6 +1,8 @@
 // Todo texto visible de la shell vive en esta tabla, en inglés y español: agregar un idioma o un texto sin
-// completar ambas columnas no compila. El idioma sale de WINARCHY_LANG o del de pantalla de Windows (como el asistente) y se lee al arrancar.
-use std::sync::OnceLock;
+// completar ambas columnas no compila. El idioma sale de WINARCHY_LANG, de `state/lang`
+// (`winarchy lang`) o del de pantalla de Windows, en ese orden, y se relee en cada tick.
+use std::path::Path;
+use std::sync::atomic::{AtomicU8, Ordering};
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -197,9 +199,32 @@ fn display_locale(langid: u16) -> &'static str {
     if langid & 0x3ff == 0x0a { "es" } else { "en" }
 }
 
+fn resolve(env: Option<&str>, saved: Option<&str>, langid: u16) -> Lang {
+    let saved = saved.map(str::trim).filter(|s| matches!(*s, "es" | "en"));
+    lang_of(env.filter(|s| !s.is_empty()).or(saved).unwrap_or(display_locale(langid)))
+}
+
+const UNREAD: u8 = u8::MAX;
+static LANG: AtomicU8 = AtomicU8::new(UNREAD);
+
+// true si el idioma cambió respecto del que ya se estaba usando
+pub fn refresh(root: Option<&Path>) -> bool {
+    let env = std::env::var("WINARCHY_LANG").ok();
+    let saved = match root.map(|r| std::fs::read_to_string(r.join("state").join("lang"))) {
+        // ocupado por quien lo escribe: el próximo tick lo lee
+        Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound && LANG.load(Ordering::Relaxed) != UNREAD => return false,
+        found => found.and_then(Result::ok),
+    };
+    let now = resolve(env.as_deref(), saved.as_deref(), unsafe { GetUserDefaultUILanguage() }) as u8;
+    let before = LANG.swap(now, Ordering::Relaxed);
+    before != UNREAD && before != now
+}
+
 pub fn lang() -> Lang {
-    static LANG: OnceLock<Lang> = OnceLock::new();
-    *LANG.get_or_init(|| lang_of(&std::env::var("WINARCHY_LANG").unwrap_or_else(|_| display_locale(unsafe { GetUserDefaultUILanguage() }).into())))
+    if LANG.load(Ordering::Relaxed) == UNREAD {
+        refresh(None);
+    }
+    if LANG.load(Ordering::Relaxed) == Lang::Es as u8 { Lang::Es } else { Lang::En }
 }
 
 pub fn t_in(k: K, lang: Lang) -> &'static str {
@@ -228,6 +253,16 @@ mod tests {
         assert_eq!(lang_of("en-US"), Lang::En);
         assert_eq!(lang_of("pt-BR"), Lang::En);
         assert_eq!(lang_of(""), Lang::En);
+    }
+
+    #[test]
+    fn the_variable_wins_over_the_saved_language_and_that_over_windows() {
+        assert_eq!(resolve(Some("en"), Some("es"), 0x0c0a), Lang::En);
+        assert_eq!(resolve(None, Some("es\r\n"), 0x0409), Lang::Es);
+        assert_eq!(resolve(Some(""), Some("en"), 0x0c0a), Lang::En);
+        assert_eq!(resolve(None, None, 0x0c0a), Lang::Es);
+        assert_eq!(resolve(None, Some("auto"), 0x0409), Lang::En);
+        assert_eq!(resolve(None, Some(""), 0x0c0a), Lang::Es);
     }
 
     #[test]

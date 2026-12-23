@@ -244,6 +244,12 @@ pub fn apps_changed() {
     wake(WM_APPS);
 }
 
+// El velo cubre el monitor: Windows lo da por pantalla completa y la barra y el dock no deben reaccionar.
+pub fn showing() -> bool {
+    let h = HWND_ATOMIC.load(Ordering::Relaxed);
+    h != 0 && unsafe { IsWindowVisible(HWND(h as *mut _)).as_bool() }
+}
+
 fn wake(message: u32) {
     let h = HWND_ATOMIC.load(Ordering::Relaxed);
     if h != 0 {

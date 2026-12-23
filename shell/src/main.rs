@@ -980,16 +980,21 @@ unsafe fn tick_inner() {
             s.countdown_minute = minute_now;
         });
     }
-    let busy = fullscreen_busy();
+    let menu = launcher::showing();
+    let busy = if menu { hidden } else { fullscreen_busy() };
     if busy != hidden {
         let _ = ShowWindow(pill, if busy { SW_HIDE } else { SW_SHOWNOACTIVATE });
         with(|s| s.hidden = busy);
     }
-    if !busy {
-        // otras ventanas topmost (launcher, overlays) nos pasan por encima: se reafirma el orden.
+    if !busy && !menu {
+        // otras ventanas topmost (overlays) nos pasan por encima: se reafirma el orden.
         let _ = SetWindowPos(pill, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
+    let relabel = i18n::refresh(HOST.get().map(|h| h.root.as_path()));
     let reloaded = with(|s| {
+        if relabel {
+            s.theme_mtime = None;
+        }
         let m = Theme::stamp(&s.theme_path);
         if m != s.theme_mtime {
             s.theme_mtime = m;
@@ -1675,6 +1680,7 @@ fn main() {
     };
     boot_log(&root, &format!("start session_shell={session_shell}"));
 
+    i18n::refresh(Some(&root));
     let state_dir = root.join("state");
     let prev_hook = std::panic::take_hook();
     let panic_root = root.clone();

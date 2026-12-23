@@ -6656,6 +6656,89 @@ Describe 'Get-WinarchyUiLanguage' {
     }
 }
 
+Describe 'winarchy lang' {
+    BeforeEach {
+        $script:PriorLang = $env:WINARCHY_LANG
+        $env:WINARCHY_LANG = ''
+        $state = $script:LangState = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $null = New-Item -ItemType Directory -Path $script:LangState
+        Mock -ModuleName Winarchy Get-WinarchyStateDir { $state }.GetNewClosure()
+        Mock -ModuleName Winarchy Get-UICulture { [cultureinfo]'en-US' }
+        Mock -ModuleName Winarchy Sync-WinarchyPalette { }
+        Mock -ModuleName Winarchy Update-WinarchyAssistantLanguage { }
+        Mock -ModuleName Winarchy Write-WinarchyWarn { }
+    }
+    AfterEach { $env:WINARCHY_LANG = $script:PriorLang }
+
+    It 'saves the choice, and auto goes back to the display language' {
+        Invoke-Winarchy lang es 6> $null
+        [IO.File]::ReadAllText((Join-Path $script:LangState 'lang')) | Should -Be 'es'
+        InModuleScope Winarchy { Get-WinarchyUiLanguage } | Should -Be 'es'
+        Invoke-Winarchy lang auto 6> $null
+        Join-Path $script:LangState 'lang' | Should -Not -Exist
+        InModuleScope Winarchy { Get-WinarchyUiLanguage } | Should -Be 'en'
+        Should -Invoke -ModuleName Winarchy Sync-WinarchyPalette -Times 2 -Exactly
+        Should -Invoke -ModuleName Winarchy Update-WinarchyAssistantLanguage -Times 2 -Exactly
+    }
+
+    It 'leaves the assistant alone when the language shown does not change' {
+        Invoke-Winarchy lang en 6> $null
+        Should -Invoke -ModuleName Winarchy Update-WinarchyAssistantLanguage -Times 0 -Exactly
+    }
+
+    It 'rejects any other language without touching the saved one' {
+        Invoke-Winarchy lang es 6> $null
+        { Invoke-Winarchy lang fr } | Should -Throw '*winarchy lang*'
+        [IO.File]::ReadAllText((Join-Path $script:LangState 'lang')) | Should -Be 'es'
+    }
+
+    It 'warns when the environment variable wins' {
+        $env:WINARCHY_LANG = 'en'
+        Invoke-Winarchy lang es 6> $null
+        Should -Invoke -ModuleName Winarchy Write-WinarchyWarn -Times 1 -Exactly -ParameterFilter { $Message -match 'WINARCHY_LANG' }
+    }
+
+    It 'treats a damaged file as automatic' {
+        Set-Content (Join-Path $script:LangState 'lang') 'xx'
+        InModuleScope Winarchy { Get-WinarchyLanguageSetting } | Should -Be 'auto'
+    }
+}
+
+Describe 'the assistant follows the language' {
+    BeforeEach {
+        $state = $script:VoiceState = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $null = New-Item -ItemType Directory -Path $script:VoiceState
+        Set-Content (Join-Path $script:VoiceState 'assistant.enabled') '1'
+        Mock -ModuleName Winarchy Get-WinarchyStateDir { $state }.GetNewClosure()
+        Mock -ModuleName Winarchy Test-WinarchyAssistantRunning { $true }
+        Mock -ModuleName Winarchy Test-WinarchyElevated { $false }
+        Mock -ModuleName Winarchy Stop-WinarchyAssistant { }
+        Mock -ModuleName Winarchy Start-WinarchyAssistant { }
+        Mock -ModuleName Winarchy Write-WinarchyWarn { }
+    }
+
+    It 'gets the voice and then restarts it' {
+        Mock -ModuleName Winarchy Install-WinarchyAssistantVoice { }
+        InModuleScope Winarchy { Update-WinarchyAssistantLanguage }
+        Should -Invoke -ModuleName Winarchy Install-WinarchyAssistantVoice -Times 1 -Exactly
+        Should -Invoke -ModuleName Winarchy Start-WinarchyAssistant -Times 1 -Exactly
+    }
+
+    It 'keeps the running one when the voice cannot be downloaded' {
+        Mock -ModuleName Winarchy Install-WinarchyAssistantVoice { throw 'offline' }
+        InModuleScope Winarchy { Update-WinarchyAssistantLanguage }
+        Should -Invoke -ModuleName Winarchy Stop-WinarchyAssistant -Times 0 -Exactly
+        Should -Invoke -ModuleName Winarchy Write-WinarchyWarn -Times 1 -Exactly
+    }
+
+    It 'does nothing when the assistant is not enabled' {
+        Remove-Item (Join-Path $script:VoiceState 'assistant.enabled')
+        Mock -ModuleName Winarchy Install-WinarchyAssistantVoice { }
+        InModuleScope Winarchy { Update-WinarchyAssistantLanguage }
+        Should -Invoke -ModuleName Winarchy Install-WinarchyAssistantVoice -Times 0 -Exactly
+    }
+}
+
 Describe 'Winarchy menu offers only what works' {
     BeforeAll {
         $script:Ahk = Get-Content (Join-Path $script:Root 'config\ahk\winarchy.ahk') -Raw
@@ -6791,6 +6874,45 @@ ExitApp
         # nombres propios que no se traducen
         $missing = @($labels | Where-Object { $_ -cne 'Winarchy' -and -not $keys.Contains($_) } | Sort-Object -Unique)
         $missing | Should -BeNullOrEmpty
+    }
+
+    It 'follows the saved language and marks it in the menu' {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        $script = Join-Path $TestDrive 'language.ahk'
+        $out = Join-Path $TestDrive 'language.txt'
+        Set-Content $script @"
+#Requires AutoHotkey v2.0
+#NoTrayIcon
+#Warn All, StdOut
+StateDir := '$TestDrive'
+WinarchyText(text) => text
+Winarchy(args) => 0
+DisplayLocale() => 'en'
+$(Get-AhkFunction 'SavedLanguage')
+$(Get-AhkFunction 'ReadLocale')
+$(Get-AhkFunction 'WinarchyLanguageItems')
+Report() {
+    marked := ''
+    for item in WinarchyLanguageItems()
+        if item.HasOwnProp('current')
+            marked .= item.text
+    return ReadLocale() ' ' marked '``n'
+}
+EnvSet('WINARCHY_LANG', '')
+text := Report()
+for saved in ['es``r``n', 'en', 'xx'] {
+    try FileDelete(StateDir '\lang')
+    FileAppend(saved, StateDir '\lang', 'UTF-8-RAW')
+    text .= Report()
+}
+EnvSet('WINARCHY_LANG', 'ES')
+text .= ReadLocale()
+FileAppend(text, '$out', 'UTF-8-RAW')
+ExitApp
+"@
+        $process = Start-Process $script:AhkExe -ArgumentList '/ErrorStdOut', "`"$script`"" -PassThru
+        if (-not $process.WaitForExit(15000)) { $process.Kill(); throw 'AutoHotkey did not finish' }
+        (Get-Content $out -Raw -Encoding UTF8) -replace "`r" | Should -Be "en Automatic (English)`nes Español`nen English`nen Automatic (English)`nes"
     }
 
     It 'lists in SUPER+K only described shortcuts, never their code' {
