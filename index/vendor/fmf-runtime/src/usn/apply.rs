@@ -642,8 +642,12 @@ fn place_folders(
         }
         pending.retain(|key| {
             let last = &records[agg[key].last];
-            match snapshots.get(key) {
-                Some(LinkSnapshot::Gone) => stats.ignored += 1,
+            let aside = match snapshots.get(key) {
+                Some(LinkSnapshot::Gone) if idx.entry_by_frn(*key).is_none() => {
+                    stats.ignored += 1;
+                    return false;
+                }
+                Some(LinkSnapshot::Gone) => &last.name,
                 Some(LinkSnapshot::Present(links))
                     if links.first().is_some_and(|now| {
                         now.parent_frn != last.parent_frn
@@ -654,14 +658,15 @@ fn place_folders(
                             )
                     }) =>
                 {
-                    let root = idx.frn(VolumeIndex::ROOT);
-                    let stat = stat_snapshots.get(key).copied();
-                    match put_folder(idx, last, root, &links[0].name, stat) {
-                        Ok(()) => stats.created_or_renamed += 1,
-                        Err(error) => stats.reject(error),
-                    }
+                    &links[0].name
                 }
                 _ => return true,
+            };
+            let root = idx.frn(VolumeIndex::ROOT);
+            let stat = stat_snapshots.get(key).copied();
+            match put_folder(idx, last, root, aside, stat) {
+                Ok(()) => stats.created_or_renamed += 1,
+                Err(error) => stats.reject(error),
             }
             false
         });
@@ -687,12 +692,7 @@ fn put_folder(
         if idx.entry_by_link(key, parent, name).is_none() {
             idx.rename_dir_frn_in_place(key, name, parent)?;
         }
-        idx.update_object_attrs_frn(
-            key,
-            last.is_reparse(),
-            last.is_hidden(),
-            last.is_system(),
-        );
+        idx.update_object_attrs_frn(key, last.is_reparse(), last.is_hidden(), last.is_system());
         return Ok(());
     }
     let carried = existing.map(|id| (idx.size(id), idx.mtime(id)));
@@ -977,7 +977,7 @@ mod tests {
             }
         }
         let mut rescans = 0;
-        'history: for seed in 1..=20_000u64 {
+        'history: for seed in 1..=4_000u64 {
             let mut random = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
             let mut below = |n: usize| {
                 random ^= random << 13;
@@ -985,19 +985,21 @@ mod tests {
                 random ^= random << 17;
                 (random % n as u64) as usize
             };
+            // from a volume read right away to one read when most of it is over
+            let ahead = [1, 3, 12, 40][below(4)];
             let mut tree = Tree::new();
             let mut history = vec![tree.clone()];
             let mut records = Vec::new();
             let mut freed: Vec<u64> = Vec::new();
-            for step in 0..60u64 {
+            for step in 0..150u64 {
                 let folders: Vec<u64> = std::iter::once(ROOT)
                     .chain(tree.iter().filter(|(_, v)| v.2).map(|(k, _)| *k))
                     .collect();
                 let parent = folders[below(folders.len())];
                 let all: Vec<u64> = tree.keys().copied().collect();
                 let name = format!("n{step}");
-                let (key, why) = match below(5) {
-                    0 | 1 => {
+                let (key, why) = match below(9) {
+                    0..=4 => {
                         let is_dir = below(3) > 0;
                         // NTFS gives a freed record to the next object, one generation later
                         let key = match freed.pop() {
@@ -1007,7 +1009,7 @@ mod tests {
                         tree.insert(key, (parent, name, is_dir));
                         (key, reason::FILE_CREATE)
                     }
-                    2 | 3 if !all.is_empty() => {
+                    5..=7 if !all.is_empty() => {
                         let key = all[below(all.len())];
                         if inside(&tree, parent, key) {
                             continue;
@@ -1019,16 +1021,21 @@ mod tests {
                         tree.insert(key, (parent, name, old.2));
                         (key, reason::RENAME_NEW_NAME)
                     }
-                    4 if !all.is_empty() => {
-                        let key = all[below(all.len())];
-                        if tree.values().any(|v| v.0 == key) {
-                            continue;
+                    8 if !all.is_empty() => {
+                        // the whole tree under it, contents first
+                        let top = all[below(all.len())];
+                        let mut doomed: Vec<u64> =
+                            all.into_iter().filter(|&k| inside(&tree, k, top)).collect();
+                        doomed.sort_by_key(|&k| {
+                            std::cmp::Reverse(full(&tree, k).split('\\').count())
+                        });
+                        for key in doomed {
+                            let old = tree.remove(&key).unwrap();
+                            freed.push(key);
+                            let attrs = if old.2 { 0x10 } else { 0x20 };
+                            records.push(event(key, old.0, reason::FILE_DELETE, attrs, &old.1));
+                            history.push(tree.clone());
                         }
-                        let old = tree.remove(&key).unwrap();
-                        freed.push(key);
-                        let attrs = if old.2 { 0x10 } else { 0x20 };
-                        records.push(event(key, old.0, reason::FILE_DELETE, attrs, &old.1));
-                        history.push(tree.clone());
                         continue;
                     }
                     _ => continue,
@@ -1058,22 +1065,22 @@ mod tests {
             }
             let mut idx = builder.finish_strict().unwrap();
             let mut done = below(scanned + 1);
+            let mut now = scanned;
             while done < records.len() {
                 let end = (done + 1 + below(12)).min(records.len());
                 let mut disk = MetadataSource::map_with_links(HashMap::new(), HashMap::new());
                 let MetadataSourceKind::Map { links, .. } = &mut disk.kind else {
                     unreachable!()
                 };
-                let mut now = end.max(scanned);
+                now = now.max(end);
                 for record in &records[done..end] {
-                    now = (now + below(3)).min(records.len());
+                    now = (now + below(ahead)).min(records.len());
                     links.entry(record.frn).or_insert_with(|| {
-                        history[now].get(&record.frn).map_or(
-                            LinkSnapshot::Gone,
-                            |(parent, name, _)| {
+                        history[now]
+                            .get(&record.frn)
+                            .map_or(LinkSnapshot::Gone, |(parent, name, _)| {
                                 LinkSnapshot::Present(link(*parent, name))
-                            },
-                        )
+                            })
                     });
                 }
                 let stats = apply_batch(&mut idx, &records[done..end], &disk);
@@ -1085,11 +1092,16 @@ mod tests {
             }
             assert_eq!(idx.live_len(), tree.len() + 1, "seed {seed}");
             for key in tree.keys() {
-                assert_eq!(path_of(&idx, *key & 0xFFFF_FFFF_FFFF), full(&tree, *key), "seed {seed}");
+                assert!(idx.entry_by_frn(Frn(*key)).is_some(), "seed {seed}");
+                assert_eq!(
+                    path_of(&idx, *key & 0xFFFF_FFFF_FFFF),
+                    full(&tree, *key),
+                    "seed {seed}"
+                );
             }
         }
-        // only a scan and a record that contradict each other may ask for one
-        assert!(rescans < 10, "{rescans}");
+        // only a first read and a record that contradict each other may ask for one
+        assert!(rescans < 5, "{rescans}");
     }
 
     /// Nothing later in the journal would repair these, so the volume is read again.
