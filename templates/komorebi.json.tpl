@@ -34,8 +34,8 @@
     "tabs": {
       "width": 220,
       "background": "{{colors.color0}}",
-      "focused_text": "{{colors.accent_ui}}",
-      "unfocused_text": "{{colors.color8}}",
+      "focused_text": "{{ui.accent}}",
+      "unfocused_text": "{{ui.muted}}",
       "font_family": "{{bar.font_family}}",
       "font_size": 12
     }

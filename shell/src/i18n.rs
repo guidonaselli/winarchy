@@ -70,6 +70,35 @@ messages! {
     CenterEmpty => ("No notifications", "Sin notificaciones"),
     CenterHint => ("↑↓ move · ←→ stack · 1-9 filter\nEnter open · Del dismiss", "↑↓ mover · ←→ pila · 1-9 filtro\nEnter abrir · Supr descartar"),
     CenterEmptyNote => ("New ones show up here", "Las nuevas aparecen acá"),
+    News => ("News", "Noticias"),
+    NewsGlobal => ("Global", "Global"),
+    NewsArgentina => ("Argentina", "Argentina"),
+    NewsSpain => ("Spain", "España"),
+    NewsUnitedKingdom => ("United Kingdom", "Reino Unido"),
+    NewsUnitedStates => ("United States", "Estados Unidos"),
+    NewsUnread => ("Unread only", "No leídas"),
+    NewsUnreadOne => ("unread", "no leída"),
+    NewsReadAll => ("Mark all as read", "Marcar todas como leídas"),
+    NewsRefresh => ("Refresh", "Actualizar"),
+    NewsMarkRead => ("Mark as read", "Marcar leída"),
+    NewsMarkUnread => ("Mark as unread", "Marcar no leída"),
+    NewsAll => ("All", "Todo"),
+    NewsLocal => ("National", "País"),
+    NewsWorld => ("World", "Mundo"),
+    NewsBusiness => ("Business", "Economía"),
+    NewsTech => ("Technology", "Tecnología"),
+    NewsScience => ("Science", "Ciencia"),
+    NewsHealth => ("Health", "Salud"),
+    NewsSports => ("Sports", "Deportes"),
+    NewsNow => ("just now", "recién"),
+    NewsUpdating => ("Updating…", "Actualizando…"),
+    NewsOffline => ("No connection", "Sin conexión"),
+    NewsSilent => ("not responding", "sin respuesta"),
+    NewsRetry => ("Press R to try again", "Con R se vuelve a intentar"),
+    NewsEmpty => ("No recent news", "Sin noticias recientes"),
+    NewsCaughtUp => ("All caught up", "Todo leído"),
+    NewsCaughtUpNote => ("Press U to see it all again", "Con U se ven todas de nuevo"),
+    NewsHint => ("Enter open · M read · U unread\n←→ place · 0-9 topic · R refresh", "Enter abrir · M leída · U no leídas\n←→ lugar · 0-9 tema · R actualizar"),
     CenterQuietOn => ("Do not disturb is on", "No molestar está activado"),
     MenuSearch => ("Search apps and actions", "Buscar apps y acciones"),
     MenuSearchHere => ("Search here", "Buscar acá"),
@@ -172,12 +201,34 @@ messages! {
     NoCalendar => ("Add a calendar URL in user.json", "Agregá la URL del calendario en user.json"),
     More => ("more", "más"),
     Now => ("now", "ahora"),
+    Today => ("Today", "Hoy"),
+    RainNow => ("now", "ahora"),
+    RainToday => ("today", "hoy"),
+    RainTomorrow => ("tomorrow", "mañana"),
+    RainAt => ("at", "a las"),
+    RainOn => ("on", "el"),
+    RainLow => ("Low chance of rain", "Baja chance de lluvia"),
+    RainNone => ("No rain in", "Sin lluvia en"),
+    RainUnknown => ("No rain data", "Sin datos de lluvia"),
+    Day => ("day", "día"),
+    Days => ("days", "días"),
+    UpdatedAt => ("Updated at", "Actualizado a las"),
+    WeatherPanel => ("Weather", "Clima"),
 }
 
 pub const MONTHS: [[&str; 12]; 2] = [
     ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],
     ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"],
 ];
+
+pub const DAY_NAMES: [[&str; 7]; 2] = [
+    ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
+    ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"],
+];
+
+pub fn day_name(wd: usize, lang: Lang) -> &'static str {
+    DAY_NAMES[lang as usize][wd]
+}
 
 // Iniciales de lunes a domingo.
 pub const WEEKDAYS: [[&str; 7]; 2] = [["M", "T", "W", "T", "F", "S", "S"], ["L", "M", "M", "J", "V", "S", "D"]];

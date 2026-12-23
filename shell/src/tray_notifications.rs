@@ -304,8 +304,8 @@ fn render(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, theme: &Theme, scale: f32,
                 }
             } else {
                 let (glyph, color) = match request.flags & NIIF_ICON_MASK {
-                    NIIF_WARNING => ("\u{E7BA}", (255, 190, 70)),
-                    NIIF_ERROR => ("\u{EA39}", (255, 100, 100)),
+                    NIIF_WARNING => ("\u{E7BA}", theme.warning()),
+                    NIIF_ERROR => ("\u{EA39}", theme.error()),
                     _ => ("\u{E946}", rgb(&theme.accent)),
                 };
                 draw_label(buf, w, h, icon_rect, glyph, ICON_FONT, scale, color, 24);

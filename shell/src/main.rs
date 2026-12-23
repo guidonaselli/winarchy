@@ -24,6 +24,10 @@ mod center_model;
 mod center_paint;
 mod text;
 mod center_view;
+mod news;
+mod news_fetch;
+mod news_model;
+mod news_view;
 mod everything;
 mod extras;
 mod rescue;
@@ -37,6 +41,7 @@ mod launcher;
 mod launcher_model;
 mod pill_access;
 mod pipe;
+mod press;
 mod spirit;
 mod surface;
 mod system;
@@ -50,6 +55,7 @@ mod tray_flyout;
 mod taskbar;
 mod tray_host;
 mod tray_notifications;
+mod weather_flyout;
 mod wifi;
 mod uwphost;
 
@@ -89,6 +95,7 @@ const WM_CMD_TOGGLE_CLOCK: u32 = WM_APP + 175;
 const WM_CMD_DOCK_FOCUS: u32 = WM_APP + 10;
 const WM_CMD_START: u32 = WM_APP + 13;
 const WM_CMD_NOTIFICATIONS: u32 = WM_APP + 176;
+const WM_CMD_NEWS: u32 = WM_APP + 179;
 const WM_NOTICE: u32 = WM_APP + 177;
 const WM_UWPHOST_DEGRADED: u32 = WM_APP + 178;
 const WM_VOLUME: u32 = WM_APP + 46;
@@ -144,6 +151,7 @@ struct State {
     flash_title: Option<String>,
     last_label: String,
     tracking: bool,
+    pressed: Option<Hit>,
     pinned: bool,
     panel: Option<Panel>,
     panel_shown: Option<Panel>,
@@ -163,7 +171,7 @@ struct State {
 
 impl State {
     unsafe fn new(session_shell: bool, state_dir: PathBuf, theme: Theme, theme_path: PathBuf, scale: f32, (pill, strip): (HWND, HWND), pill_mon: RECT) -> State {
-        State { session_shell, state_dir, theme_mtime: Theme::stamp(&theme_path), theme, theme_path, scale, pill, strip, cur_w: 0.0, vel: 0.0, target_w: 0.0, cur_h: 0.0, vel_h: 0.0, target_h: 0.0, anim_last: None, last_minute: 99, hidden: false, expand_until: None, last_vol: None, osd_until: None, last_ws: Vec::new(), asked: None, flash_title: None, last_label: String::new(), tracking: false, pinned: false, panel: None, panel_shown: None, layout: Layout::default(), pill_mon, layout_sig: layout_sig(), fade: 1.0, was_open: false, osd_p: None, target_p: None, clock_open: false, cal_ym: (1970, 1), cal_sel: 0, countdown: None, countdown_minute: 99 }
+        State { session_shell, state_dir, theme_mtime: Theme::stamp(&theme_path), theme, theme_path, scale, pill, strip, cur_w: 0.0, vel: 0.0, target_w: 0.0, cur_h: 0.0, vel_h: 0.0, target_h: 0.0, anim_last: None, last_minute: 99, hidden: false, expand_until: None, last_vol: None, osd_until: None, last_ws: Vec::new(), asked: None, flash_title: None, last_label: String::new(), tracking: false, pressed: None, pinned: false, panel: None, panel_shown: None, layout: Layout::default(), pill_mon, layout_sig: layout_sig(), fade: 1.0, was_open: false, osd_p: None, target_p: None, clock_open: false, cal_ym: (1970, 1), cal_sel: 0, countdown: None, countdown_minute: 99 }
     }
 }
 
@@ -266,6 +274,7 @@ fn day_in_month(days: i64, (y, m): (i64, u32)) -> Option<u32> {
 
 // Día que se elige al abrir un mes: hoy si es el actual, si no el 1.
 pub(crate) unsafe fn toggle_clock() {
+    close_weather();
     with(|s| {
         s.clock_open = !s.clock_open;
         s.fade = 0.0;
@@ -280,12 +289,52 @@ pub(crate) unsafe fn toggle_clock() {
     tick(with(|s| s.strip));
 }
 
+// Abrirlo pliega la isla, también fijada: los dos paneles ocuparían el mismo lugar.
+unsafe fn toggle_weather(pill: HWND) {
+    if close_weather() {
+        return;
+    }
+    let mut r = RECT::default();
+    if GetWindowRect(pill, &mut r).is_err() {
+        return;
+    }
+    let (strip, mon, scale, theme) = with(|s| {
+        s.expand_until = None;
+        s.panel = None;
+        s.clock_open = false;
+        (s.strip, s.pill_mon, s.scale, s.theme.clone())
+    });
+    let _ = KillTimer(strip, TIMER_HOVER);
+    let (bottom, bar) = (theme.position == "bottom", layout::bar_h(scale));
+    let anchor = R { x: r.left, y: if bottom { r.bottom - bar } else { r.top }, w: r.right - r.left, h: bar };
+    weather_flyout::toggle(pill, anchor, (mon.left, mon.top, mon.right, mon.bottom), bottom, scale, &theme);
+    render_pill(pill);
+}
+
+// Una isla fijada vuelve a abrirse cuando el clima le deja el lugar.
+pub(crate) unsafe fn close_weather() -> bool {
+    let closed = weather_flyout::close();
+    if closed && with(|s| s.pinned) {
+        let _ = PostMessageW(with(|s| s.strip), WM_EXPAND, WPARAM(0), LPARAM(0));
+    }
+    closed
+}
+
 // En el monitor del cursor; sin docks, en el de la isla.
 fn toggle_center() {
     if !dock::open_center() {
         let (mon, scale, theme) = with(|s| (s.pill_mon, s.scale, s.theme.clone()));
         center::toggle((mon.left, mon.top, mon.right, mon.bottom), theme.position != "bottom", scale, &theme);
     }
+}
+
+fn toggle_news() {
+    let (mon, scale, theme, state_dir) = with(|s| (s.pill_mon, s.scale, s.theme.clone(), s.state_dir.clone()));
+    let (mon, bottom, scale) = match dock::dock_at_cursor() {
+        Some((_, mon, bottom, scale, _)) => (mon, bottom, scale),
+        None => ((mon.left, mon.top, mon.right, mon.bottom), theme.position != "bottom", scale),
+    };
+    news::toggle(mon, bottom, scale, &theme, &state_dir);
 }
 
 pub(crate) fn session_shell_active() -> bool {
@@ -402,18 +451,9 @@ pub(crate) unsafe fn monitor_rects() -> Vec<RECT> {
     v
 }
 
-// Monitor de la ventana en foco: ahí vive la pastilla.
-unsafe fn focus_monitor() -> RECT {
-    let fg = GetForegroundWindow();
-    if fg.0.is_null() {
-        return with(|s| s.pill_mon);
-    }
-    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-    if GetMonitorInfoW(MonitorFromWindow(fg, MONITOR_DEFAULTTOPRIMARY), &mut mi).as_bool() {
-        mi.rcMonitor
-    } else {
-        monitor_rects()[0]
-    }
+// La isla vive en el monitor principal de Windows, esté donde esté el foco.
+unsafe fn home_monitor() -> RECT {
+    monitor_rects()[0]
 }
 
 // Escala del monitor que contiene el rectángulo: cada monitor puede tener su propio DPI.
@@ -476,7 +516,7 @@ unsafe fn draw_text(pixels: &mut [u32], size: (i32, i32), font: Font, s: &str, r
 }
 
 unsafe fn render_pill(pill: HWND) {
-    let mon = focus_monitor();
+    let mon = home_monitor();
     let scale = mon_scale(&mon);
     let theme = with(|s| {
         if (s.scale - scale).abs() > 0.01 {
@@ -605,7 +645,7 @@ unsafe fn render_pill(pill: HWND) {
             } else {
                 (0.0, 0.0)
             };
-            spirit::paint(&mut pixels[(o.y * stride) as usize..], stride, o.x, o.h, assist, if animate { assist_t } else { 0.0 }, look, accent);
+            spirit::paint(&mut pixels[(o.y * stride) as usize..], stride, o.x, o.h, assist, if animate { assist_t } else { 0.0 }, look, (accent, theme.error()));
         }
         SetTimer(strip, TIMER_SPIRIT, if animate { 33 } else { 250 }, None);
     } else {
@@ -758,7 +798,7 @@ unsafe fn spring_step(strip: HWND) {
         let h = spring(&mut s.cur_h, &mut s.vel_h, s.target_h, dt);
         s.fade = (s.fade + dt * tune::speed() / FADE_SECS).min(1.0);
         if let (Some(c), Some(t)) = (s.osd_p.as_mut(), s.target_p) {
-            *c = dock::approach(*c, t, dt * 1000.0, 90.0);
+            *c = dock::approach(*c, t, dt * 1000.0, tune::HOVER_MS);
         }
         let p_done = match (s.osd_p, s.target_p) {
             (Some(c), Some(t)) => (c - t).abs() <= 0.005,
@@ -985,6 +1025,9 @@ unsafe fn tick_inner() {
     if busy != hidden {
         let _ = ShowWindow(pill, if busy { SW_HIDE } else { SW_SHOWNOACTIVATE });
         with(|s| s.hidden = busy);
+        if busy {
+            close_weather();
+        }
     }
     if !busy && !menu {
         // otras ventanas topmost (overlays) nos pasan por encima: se reafirma el orden.
@@ -1019,11 +1062,15 @@ unsafe fn tick_inner() {
     }
     let expanding = expand_step();
     let minute = GetLocalTime().wMinute;
-    let fm = focus_monitor();
+    let fm = home_monitor();
     let moved = with(|s| (fm.left, fm.top) != (s.pill_mon.left, s.pill_mon.top));
+    if moved || reloaded.is_some() {
+        close_weather();
+    }
+    weather_flyout::refresh();
     if let Some((was_dock, has_dock, theme, state_dir)) = &reloaded {
-        start::set_theme(theme);
         center::set_theme(theme);
+        news::set_theme(theme);
         tray_flyout::set_theme(theme);
         switcher::set_theme(theme);
         launcher::set_theme(theme);
@@ -1035,6 +1082,8 @@ unsafe fn tick_inner() {
             DockChange::Update => dock::set_theme(theme),
             DockChange::None => {}
         }
+        // después del dock: Inicio se apoya donde haya quedado
+        start::set_theme(theme);
     }
     if !busy && (reloaded.is_some() || expanding || moved || minute != last) {
         with(|s| s.last_minute = minute);
@@ -1062,7 +1111,7 @@ unsafe extern "system" fn strip_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
         }
         WM_TIMER if wp.0 == TIMER_HOVER => {
             let _ = KillTimer(h, TIMER_HOVER);
-            if hovered(with(|s| s.pill)) {
+            if hovered(with(|s| s.pill)) && !weather_flyout::is_open() {
                 let _ = PostMessageW(h, WM_EXPAND, WPARAM(0), LPARAM(0));
             }
             LRESULT(0)
@@ -1110,6 +1159,10 @@ unsafe extern "system" fn strip_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
             }
             LRESULT(0)
         }
+        WM_CMD_NEWS => {
+            toggle_news();
+            LRESULT(0)
+        }
         WM_CMD_START => {
             dock::open_start();
             LRESULT(0)
@@ -1141,6 +1194,7 @@ unsafe extern "system" fn strip_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
         WM_CMD_TRAY_DISMISS => {
             dock::dismiss_tray();
             tray_flyout::close();
+            close_weather();
             LRESULT(0)
         }
         WM_CMD_TOGGLE_DESKTOP => {
@@ -1152,6 +1206,7 @@ unsafe extern "system" fn strip_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
             LRESULT(0)
         }
         WM_EXPAND => {
+            weather_flyout::close();
             with(|s| s.expand_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(EXPAND_SECS)));
             tick(h);
             LRESULT(0)
@@ -1170,7 +1225,7 @@ unsafe extern "system" fn strip_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
         }
         WM_WORKSPACES => {
             let all = komorebi::CURRENT.lock().unwrap().clone();
-            let mon = focus_monitor();
+            let mon = home_monitor();
             let prev = with(|s| std::mem::replace(&mut s.last_ws, all.clone()));
             let view = |v: &[komorebi::Workspaces]| komorebi::pick(v, (mon.left, mon.top)).map(|(_, w)| w.clone());
             let title = workspace_flash(view(&prev).as_ref(), view(&all).as_ref());
@@ -1271,11 +1326,6 @@ unsafe extern "system" fn strip_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
     }
 }
 
-pub(crate) unsafe fn shell_open(target: &str) {
-    let t = widestr(target);
-    let _ = ShellExecuteW(None, w!("open"), PCWSTR(t.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
-}
-
 fn request_explorer_return(hwnd: HWND) {
     use std::sync::atomic::Ordering;
     if RETURN_TO_EXPLORER_PENDING.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
@@ -1309,12 +1359,14 @@ unsafe fn switch_workspace(hit: Hit, right: bool) {
     match action {
         layout::Switch::Focus(i) => komorebi::focus_workspace(monitor, i),
         layout::Switch::CycleMode => komorebi::cycle_mode(monitor),
-        layout::Switch::LayoutMenu(i) => komorebi::layout_menu(i.map(|i| (monitor, i)), state_dir.parent().map(Path::to_path_buf).unwrap_or_default()),
+        layout::Switch::LayoutMenu(i) => komorebi::layout_menu(monitor, i, state_dir.parent().map(Path::to_path_buf).unwrap_or_default()),
     }
 }
 
 unsafe extern "system" fn pill_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let hit = || with(|s| s.layout.hit((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32));
+    // arrastrar sobre una barra cambia la fracción, no el objetivo
+    let hit_target = || hit().map(|hit| if let Hit::Meter(i, _) = hit { Hit::Meter(i, None) } else { hit });
     if m == WM_GETOBJECT {
         if let Some(r) = accessibility::get_object(h, wp, lp) {
             return r;
@@ -1344,7 +1396,9 @@ unsafe extern "system" fn pill_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
                     continue;
                 }
                 if let Some((x, y)) = pill_access::click_point(&nodes, &key) {
-                    let _ = PostMessageW(h, WM_LBUTTONUP, WPARAM(0), LPARAM(((y as isize) << 16) | (x as isize & 0xFFFF)));
+                    let at = LPARAM(((y as isize) << 16) | (x as isize & 0xFFFF));
+                    let _ = PostMessageW(h, WM_LBUTTONDOWN, WPARAM(1), at);
+                    let _ = PostMessageW(h, WM_LBUTTONUP, WPARAM(0), at);
                 }
             }
             return LRESULT(0);
@@ -1376,8 +1430,22 @@ unsafe extern "system" fn pill_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
             let _ = PostMessageW(strip, WM_COLLAPSE, WPARAM(0), LPARAM(0));
             return LRESULT(0);
         }
+        WM_LBUTTONDOWN => {
+            let target = hit_target();
+            with(|s| s.pressed = target);
+            return LRESULT(0);
+        }
         WM_LBUTTONUP => {
-            match hit() {
+            // la isla pudo cambiar de forma entre apretar y soltar
+            if with(|s| s.pressed.take()) != hit_target() {
+                return LRESULT(0);
+            }
+            let hit = hit();
+            if !matches!(hit, Some(Hit::Temp | Hit::Weather)) {
+                close_weather();
+            }
+            match hit {
+                Some(Hit::Temp | Hit::Weather) => toggle_weather(h),
                 Some(h @ (Hit::Workspace(_) | Hit::Mode)) => switch_workspace(h, false),
                 Some(Hit::Prev) => extras::media_control(extras::MediaCmd::Prev),
                 Some(Hit::Toggle) => extras::media_control(extras::MediaCmd::Toggle),
@@ -1389,14 +1457,9 @@ unsafe extern "system" fn pill_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
                     });
                     render_pill(h);
                 }
-                Some(Hit::Temp) => {
-                    if let Some(w) = extras::WEATHER.lock().unwrap().as_ref() {
-                        shell_open(&w.url());
-                    }
-                }
                 Some(Hit::Clock) => toggle_clock(),
                 Some(Hit::CalPrev | Hit::CalNext) => {
-                    let delta = if matches!(hit(), Some(Hit::CalPrev)) { -1 } else { 1 };
+                    let delta = if matches!(hit, Some(Hit::CalPrev)) { -1 } else { 1 };
                     with(|s| {
                         s.cal_ym = calendar::shift_month(s.cal_ym.0, s.cal_ym.1, delta);
                         s.cal_sel = default_sel(s.cal_ym);
@@ -1408,11 +1471,6 @@ unsafe extern "system" fn pill_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
                     if let Some(d) = day {
                         with(|s| s.cal_sel = calendar::days_from_civil(s.cal_ym.0, s.cal_ym.1, d));
                         tick(with(|s| s.strip));
-                    }
-                }
-                Some(Hit::Weather) => {
-                    if let Some(url) = with(|s| s.panel.as_ref().and_then(|p| p.weather.as_ref()).map(|w| w.url())) {
-                        shell_open(&url);
                     }
                 }
                 Some(Hit::Meter(i, fraction)) => {
@@ -1441,6 +1499,7 @@ unsafe extern "system" fn pill_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
             return LRESULT(0);
         }
         WM_RBUTTONUP => {
+            close_weather();
             if let Some(h) = hit() {
                 switch_workspace(h, true);
             }
@@ -1767,6 +1826,7 @@ fn main() {
                 pipe::Command::Tray => WM_CMD_TRAY,
                 pipe::Command::Start => WM_CMD_START,
                 pipe::Command::Notifications => WM_CMD_NOTIFICATIONS,
+                pipe::Command::News => WM_CMD_NEWS,
                 pipe::Command::TrayDismiss => WM_CMD_TRAY_DISMISS,
                 pipe::Command::MenuOpen => WM_CMD_MENU_OPEN,
                 pipe::Command::MenuFill => WM_CMD_MENU_FILL,
@@ -1816,7 +1876,7 @@ fn main() {
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            if !desktop_view::translate_accelerator(&msg) {
+            if press::genuine(&msg) && !desktop_view::translate_accelerator(&msg) {
                 let _ = TranslateMessage(&msg);
                 let _ = DispatchMessageW(&msg);
             }

@@ -3,6 +3,8 @@
 background={{colors.background}}
 foreground={{colors.foreground}}
 accent={{colors.accent_ui}}
-muted={{colors.color8}}
+accent_text={{ui.accent}}
+on_accent={{colors.on_accent}}
+muted={{ui.muted}}
 [font]
 family={{bar.font_family}}

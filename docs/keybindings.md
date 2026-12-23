@@ -13,6 +13,7 @@
 | `SUPER+Shift+Return` or `SUPER+Shift+B` | Default browser |
 | `SUPER+Shift+F`, `SUPER+E` | Winarchy Files if installed (`winarchy files` installs it), else Explorer |
 | `SUPER+N` | Notification center (Windows native; with the Winarchy session shell it opens or closes the shell's own panel, as the dock clock does) |
+| `SUPER+Shift+N` | News panel (native shell): headlines from the built-in sources for the world and your country, by topic. `↑`/`↓` move, `Enter` opens in the browser, `←`/`→` change place, `0`-`9` topic, `M` read, `U` unread only, `R` refresh. Your own sources go in `config/shell/user.json`, see [island.md](island.md#news) |
 | `SUPER+Shift+M` | Music (Spotify, fallback YT Music webapp) |
 | `SUPER+Shift+O` | Obsidian |
 | `SUPER+Shift+Q` | Calculator |

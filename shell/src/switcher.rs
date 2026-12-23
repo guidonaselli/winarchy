@@ -2,7 +2,7 @@
 // No toma el foco ni captura el mouse (WS_EX_NOACTIVATE + TRANSPARENT), así el Alt sostenido sigue siendo de AHK.
 use crate::dock::{draw_label, fill_round_a};
 use crate::layout::{px, R};
-use crate::theme::{rgb, Theme};
+use crate::theme::{highlight, rgb, Theme};
 use std::cell::RefCell;
 use std::sync::Mutex;
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
@@ -260,8 +260,8 @@ unsafe fn render_base(buf: &mut [u32], size: (i32, i32), g: &Geo, s: &Switcher, 
     fill_round_a(buf, w, h, R { x: 0, y: 0, w, h }, 0, bg, 1.0);
     let hl = cell_rect(g, sel);
     let radius = px((10.0 * g.factor).round().max(1.0) as i32, scale);
-    fill_round_a(buf, w, h, hl, radius, rgb(&theme.accent), 0.35);
-    fill_round_a(buf, w, h, hl, radius, fg, 0.08);
+    let accent = rgb(&theme.accent);
+    fill_round_a(buf, w, h, hl, radius, accent, highlight(accent, bg, fg));
     if let Some(i) = s.hover.filter(|i| *i != sel && *i < s.shown.len()) {
         fill_round_a(buf, w, h, cell_rect(g, i), radius, fg, 0.12);
     }

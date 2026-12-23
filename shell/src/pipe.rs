@@ -120,6 +120,7 @@ pub enum Command {
     ToggleDesktop,
     ToggleClock,
     Notifications,
+    News,
     DockFocus,
     DockPin(usize),
     MenuOpen,
@@ -241,6 +242,10 @@ fn handle(line: &[u8], dispatch: &impl Fn(Command)) -> Value {
         },
         "notifications.recent" => {
             dispatch(Command::Notifications);
+            ok(json!({}))
+        }
+        "news.toggle" => {
+            dispatch(Command::News);
             ok(json!({}))
         }
         "start.toggle" => {
@@ -465,6 +470,7 @@ mod tests {
         called.set(false);
         assert_eq!(handle(br#"{"v":1,"id":1,"cmd":"dock.tray.dismiss"}"#, &|c| { assert!(matches!(c, Command::TrayDismiss)); called.set(true); })["ok"], true);
         assert_eq!(handle(br#"{"v":1,"id":1,"cmd":"notifications.recent"}"#, &|c| assert!(matches!(c, Command::Notifications)))["ok"], true);
+        assert_eq!(handle(br#"{"v":1,"id":1,"cmd":"news.toggle"}"#, &|c| assert!(matches!(c, Command::News)))["ok"], true);
         assert_eq!(handle(br#"{"v":1,"id":1,"cmd":"clock.toggle"}"#, &|c| assert!(matches!(c, Command::ToggleClock)))["ok"], true);
         assert_eq!(handle(br#"{"v":1,"id":1,"cmd":"desktop.toggle"}"#, &|c| assert!(matches!(c, Command::ToggleDesktop)))["ok"], true);
         assert!(called.get());

@@ -1,6 +1,6 @@
 // Flyout de la bandeja del sistema: reemplaza al overflow nativo con los íconos reales (los entrega `tray`).
 // Se abre desde el botón de bandeja del dock; sin host activo el dock sigue abriendo la bandeja nativa.
-use crate::dock::{approach, blend, draw_label, ease, fill_round_a, style, HOVER_MS, MARGIN_DIP};
+use crate::dock::{approach, blend, draw_label, ease, fill_round_a, style, MARGIN_DIP};
 use crate::i18n::{t, K};
 use crate::layout::{px, R};
 use crate::theme::{rgb, Theme};
@@ -24,7 +24,6 @@ const PAD_DIP: i32 = 8;
 const TIP_DIP: i32 = 26;
 const COLS_MAX: usize = 6;
 const SLIDE_DIP: i32 = 8;
-const OPEN_MS: f32 = 180.0;
 const ANIM_MS: u32 = 16;
 const WATCH_MS: u32 = 40;
 const T_ANIM: usize = 1;
@@ -242,13 +241,13 @@ unsafe fn anim_tick(h: HWND) {
         let dt = f.last.map_or(ANIM_MS as f32, |l| l.elapsed().as_secs_f32() * 1000.0).min(64.0);
         f.last = Some(std::time::Instant::now());
         let target = if f.open { 1.0 } else { 0.0 };
-        f.vis = approach(f.vis, target, dt, OPEN_MS);
+        f.vis = approach(f.vis, target, dt, crate::tune::OPEN_MS);
         let mut busy = f.vis != target;
         let hover = f.hover;
         f.hover_t.resize(tray::with_visible(|v| v.len()), 0.0);
         for (i, t) in f.hover_t.iter_mut().enumerate() {
             let goal = if hover == Some(i) { 1.0 } else { 0.0 };
-            *t = approach(*t, goal, dt, HOVER_MS);
+            *t = approach(*t, goal, dt, crate::tune::HOVER_MS);
             busy |= *t != goal;
         }
         busy
@@ -410,12 +409,12 @@ fn send(index: usize, gesture: Gesture) {
     }
 }
 
-fn buttons_down() -> u8 {
+pub(crate) fn buttons_down() -> u8 {
     [VK_LBUTTON, VK_RBUTTON].iter().enumerate().fold(0, |held, (i, vk)| held | (u8::from(unsafe { GetAsyncKeyState(vk.0 as i32) } < 0) << i))
 }
 
 // Windows puede dejar un botón apretado sin que lo esté: solo cuenta el que pasa de suelto a apretado.
-fn newly_pressed(before: u8, now: u8) -> bool {
+pub(crate) fn newly_pressed(before: u8, now: u8) -> bool {
     now & !before != 0
 }
 

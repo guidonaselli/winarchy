@@ -154,12 +154,12 @@ fn blend(px: &mut u32, c: (u8, u8, u8), a: f32) {
 
 /// Pinta a Espectro sobre un buffer opaco dentro de la caja cuadrada (x0, 0, size, size).
 #[allow(clippy::too_many_arguments)]
-pub fn paint(pixels: &mut [u32], width: i32, x0: i32, size: i32, a: Assist, t: f32, look: P, accent: (u8, u8, u8)) {
+pub fn paint(pixels: &mut [u32], width: i32, x0: i32, size: i32, a: Assist, t: f32, look: P, (accent, error): ((u8, u8, u8), (u8, u8, u8))) {
     const SCALE: f32 = 0.86;
     const NAVY: (u8, u8, u8) = (20, 24, 66);
     const EYE: (u8, u8, u8) = (235, 240, 255);
     let (half, f) = (size as f32 / 2.0, face(a, t, look));
-    let tint = if f.error { (255, 95, 95) } else { accent };
+    let tint = if f.error { error } else { accent };
     let rim = (size as f32 * 0.04).max(1.0);
     let eyes = [-0.27, 0.27].map(|dx| (dx * SCALE + f.eye.0, 0.12 * SCALE + f.eye.1));
     let er = (f.rx * SCALE, f.ry * SCALE);
@@ -205,7 +205,7 @@ mod tests {
     fn frame(a: Assist, t: f32, look: P) -> Vec<u32> {
         let (w, size) = (60, 24);
         let mut px = vec![BG; (w * size) as usize];
-        paint(&mut px, w, 10, size, a, t, look, (94, 123, 255));
+        paint(&mut px, w, 10, size, a, t, look, ((94, 123, 255), (255, 100, 100)));
         px
     }
 

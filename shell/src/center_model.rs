@@ -110,20 +110,21 @@ pub fn visible(entries: &[Entry], toasts: &[Toast]) -> Vec<Key> {
     entries.iter().filter_map(|e| match e { Entry::Row { index, .. } => toasts.get(*index).map(Toast::key), _ => None }).collect()
 }
 
-pub fn step(keys: &[Key], selected: Option<Key>, delta: i32) -> Option<Key> {
+pub fn step<K: PartialEq + Clone>(keys: &[K], selected: Option<K>, delta: i32) -> Option<K> {
     let at = selected.and_then(|s| keys.iter().position(|k| *k == s));
-    let next = at.map_or(0, |i| (i as i32).saturating_add(delta).clamp(0, keys.len() as i32 - 1) as usize);
-    keys.get(next).copied()
+    // sin elegida se parte de antes de la primera
+    let next = at.map_or(-1, |i| i as i32).saturating_add(delta).clamp(0, (keys.len() as i32 - 1).max(0));
+    keys.get(next as usize).cloned()
 }
 
 // Selección que sobrevive a un cambio de la lista: la misma fila si sigue, si no la que ocupó su lugar.
-pub fn keep(before: &[Key], after: &[Key], selected: Option<Key>) -> Option<Key> {
-    let Some(selected) = selected else { return after.first().copied() };
+pub fn keep<K: PartialEq + Clone>(before: &[K], after: &[K], selected: Option<K>) -> Option<K> {
+    let Some(selected) = selected else { return after.first().cloned() };
     if after.contains(&selected) {
         return Some(selected);
     }
     let at = before.iter().position(|k| *k == selected).unwrap_or(0);
-    after.get(at.min(after.len().saturating_sub(1))).copied()
+    after.get(at.min(after.len().saturating_sub(1))).cloned()
 }
 
 #[derive(Clone, PartialEq, Debug)]

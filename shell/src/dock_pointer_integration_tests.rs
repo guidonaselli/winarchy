@@ -124,6 +124,37 @@ fn topology_cancels_a_real_pointer_gesture_and_the_next_logo_click_requests_star
         run_pointer_probe, &["dock-pins.json", "show-start.flag"]);
 }
 
+unsafe fn run_start_follows_probe(expected: &str) {
+    let directory = probe_directory(expected);
+    std::fs::write(directory.join("dock-pins.json"), "[]").unwrap();
+    let mut theme = Theme::default();
+    theme.dock_hide = false;
+    theme.hide_native_taskbar = false;
+    theme.position = "top".into();
+    let _docks = ProbeDocks;
+    init(&theme, &directory).expect("Create the real dock window");
+    crate::start::init(&directory, &theme);
+    let mon = with(|d| d.mon);
+    let (anchor, mon, bottom, scale, _) = dock_on(mon).unwrap();
+    crate::start::toggle(anchor, mon, bottom, scale, &theme);
+    let half = (mon.1 + mon.3) / 2;
+    let feet = |(top, height): (i32, i32)| top + height;
+    let before = crate::start::span();
+    assert!(feet(before) > half, "Start rests on the bottom dock: {before:?}");
+    theme.position = "bottom".into();
+    set_theme(&theme);
+    crate::start::set_theme(&theme);
+    let after = crate::start::span();
+    assert!(after.0 < before.0 && after.0 < half, "Start follows the dock to the top: {before:?} -> {after:?}");
+}
+
+#[test]
+#[ignore = "creates an isolated desktop; review the harness before explicitly running"]
+fn an_open_start_follows_a_dock_moved_by_a_reload() {
+    isolated_probe(concat!(module_path!(), "::an_open_start_follows_a_dock_moved_by_a_reload"),
+        run_start_follows_probe, &["dock-pins.json"]);
+}
+
 struct DesktopPaintWindow {
     hwnd: HWND,
     dc: HDC,

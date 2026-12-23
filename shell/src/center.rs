@@ -2,8 +2,8 @@
 use crate::surface::Surface;
 use crate::center_images as images;
 use crate::center_model::{self as model, app_of};
-use crate::center_view::{build, controls, next_focus, render, tab_order, transition, Data, Hit, Look, Motion, Scene, Ui};
-use crate::dock::{approach, ease, HOVER_MS};
+use crate::center_view::{build, controls, next_focus, render, tab_order, transition, Data, Hit, Id, Look, Motion, Scene, Ui};
+use crate::dock::{approach, ease};
 use crate::layout::{px, R};
 use crate::theme::Theme;
 use crate::wpn::{self, Key, Toast};
@@ -17,8 +17,6 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-const OPEN_MS: f32 = 180.0;
-const LAYOUT_MS: f32 = 160.0;
 const SLIDE_DIP: i32 = 16;
 const ANIM_MS: u32 = 16;
 const WATCH_MS: u32 = 100;
@@ -41,6 +39,7 @@ struct Panel {
     vis: f32,
     last: Option<std::time::Instant>,
     anim_on: bool,
+    pressed: Option<Hit>,
     data: Data,
     ui: Ui,
     motion: Motion,
@@ -51,7 +50,7 @@ struct Panel {
 
 impl Panel {
     fn new(hwnd: HWND, theme: Theme) -> Panel {
-        Panel { hwnd, theme, scale: 1.0, rect: R::default(), open: false, opened_at: std::time::Instant::now(), vis: 0.0, last: None, anim_on: false, data: Data::default(), ui: Ui::default(), motion: Motion::default(), scene: Scene::default(), heights: HashMap::new(), surface: None }
+        Panel { hwnd, theme, scale: 1.0, rect: R::default(), open: false, opened_at: std::time::Instant::now(), vis: 0.0, last: None, anim_on: false, pressed: None, data: Data::default(), ui: Ui::default(), motion: Motion::default(), scene: Scene::default(), heights: HashMap::new(), surface: None }
     }
 
     fn size(&self) -> (i32, i32) {
@@ -60,6 +59,12 @@ impl Panel {
 
     fn under_pointer(&self) -> Option<Hit> {
         self.ui.pointer.and_then(|at| self.scene.hit(&self.data, self.ui.scroll, at))
+    }
+
+    // Lo que se apretó, si se suelta sobre lo mismo: un aviso nuevo pudo correr la lista en el medio.
+    fn released(&mut self, at: (i32, i32)) -> Option<Hit> {
+        let hit = self.scene.hit(&self.data, self.ui.scroll, at);
+        self.pressed.take().filter(|was| hit.as_ref() == Some(was))
     }
 
     // Cambia lo señalado y arranca el fundido; devuelve si cambió.
@@ -85,7 +90,7 @@ impl Panel {
         if moved.is_some() || fresh.is_some() {
             self.motion.from = moved.unwrap_or_default();
             self.motion.layout = 0.0;
-            self.motion.fresh = fresh;
+            self.motion.fresh = fresh.map(Id::Row);
         } else {
             self.motion.from.clear();
         }
@@ -187,11 +192,11 @@ pub fn set_theme(theme: &Theme) {
 }
 
 // Franja derecha del monitor, sin tapar el dock: su reloj sigue a mano para cerrar el panel.
-fn place(mon: (i32, i32, i32, i32), bottom: bool, dock: bool, scale: f32) -> R {
+pub fn place(mon: (i32, i32, i32, i32), bottom: bool, dock: bool, scale: f32, width_dip: i32) -> R {
     let inset = px(model::INSET_DIP, scale);
     let reserve = if dock { px(crate::dock::BAR_DIP + crate::dock::MARGIN_DIP, scale) } else { 0 };
     let (top, end) = if bottom { (mon.1 + inset, mon.3 - inset - reserve) } else { (mon.1 + inset + reserve, mon.3 - inset) };
-    let w = px(model::WIDTH_DIP, scale).min(mon.2 - mon.0 - inset * 2);
+    let w = px(width_dip, scale).min(mon.2 - mon.0 - inset * 2);
     R { x: mon.2 - inset - w, y: top, w, h: (end - top).max(1) }
 }
 
@@ -200,10 +205,11 @@ pub fn toggle(mon: (i32, i32, i32, i32), bottom: bool, scale: f32, theme: &Theme
     if is_open() {
         return close();
     }
+    crate::news::close();
     let Some(h) = with(|p| {
         p.theme = theme.clone();
         p.scale = scale;
-        p.rect = place(mon, bottom, theme.dock, scale);
+        p.rect = place(mon, bottom, theme.dock, scale, model::WIDTH_DIP);
         p.open = true;
         p.opened_at = std::time::Instant::now();
         p.ui = Ui::default();
@@ -318,9 +324,9 @@ unsafe fn anim_tick(h: HWND) {
         let dt = p.last.map_or(ANIM_MS as f32, |l| l.elapsed().as_secs_f32() * 1000.0).min(64.0);
         p.last = Some(std::time::Instant::now());
         let content = p.motion.layout < 1.0 || p.motion.hover < 1.0;
-        p.vis = approach(p.vis, if p.open { 1.0 } else { 0.0 }, dt, OPEN_MS);
-        p.motion.layout = approach(p.motion.layout, 1.0, dt, LAYOUT_MS);
-        p.motion.hover = approach(p.motion.hover, 1.0, dt, HOVER_MS);
+        p.vis = approach(p.vis, if p.open { 1.0 } else { 0.0 }, dt, crate::tune::OPEN_MS);
+        p.motion.layout = approach(p.motion.layout, 1.0, dt, crate::tune::OPEN_MS);
+        p.motion.hover = approach(p.motion.hover, 1.0, dt, crate::tune::HOVER_MS);
         (content, !p.settled())
     }) else {
         return;
@@ -478,7 +484,7 @@ fn publish() {
     crate::accessibility::publish(hwnd, TITLE, size, nodes, focus.as_deref());
 }
 
-fn point_of(lp: LPARAM) -> (i32, i32) {
+pub fn point_of(lp: LPARAM) -> (i32, i32) {
     ((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32)
 }
 
@@ -539,10 +545,16 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             let _ = TrackMouseEvent(&mut track);
             pointer_at(h, Some(point_of(lp)));
         }
-        WM_MOUSELEAVE => pointer_at(h, None),
+        WM_MOUSELEAVE => {
+            with(|p| p.pressed = None);
+            pointer_at(h, None);
+        }
         WM_MOUSEWHEEL => scroll(((wp.0 >> 16) & 0xFFFF) as i16 as i32),
+        WM_LBUTTONDOWN => {
+            with(|p| p.pressed = p.scene.hit(&p.data, p.ui.scroll, point_of(lp)));
+        }
         WM_LBUTTONUP => {
-            if let Some(hit) = with(|p| p.scene.hit(&p.data, p.ui.scroll, point_of(lp))).flatten() {
+            if let Some(hit) = with(|p| p.released(point_of(lp))).flatten() {
                 with(|p| p.ui.focus = None);
                 activate(hit);
             }

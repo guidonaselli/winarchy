@@ -9,6 +9,7 @@ use crate::layout::{px, R};
 use crate::theme::{mix, Theme};
 use crate::wpn::{self, Key, Toast};
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 use std::sync::Arc;
 
 const MAX_CHIPS: usize = 9;
@@ -94,7 +95,7 @@ pub enum Id {
 pub type Slot = (i32, i32);
 
 // Desde dónde parte cada elemento tras un cambio; `None` si nada se mueve o si cambió el orden, porque cruzarse los superpondría.
-pub fn transition(seen: &HashMap<Id, Slot>, placed: &[(Id, Slot)]) -> Option<HashMap<Id, Slot>> {
+pub fn transition<I: Clone + Eq + Hash>(seen: &HashMap<I, Slot>, placed: &[(I, Slot)]) -> Option<HashMap<I, Slot>> {
     let mut end = None;
     let mut from = HashMap::new();
     for (id, to) in placed {
@@ -110,24 +111,24 @@ pub fn transition(seen: &HashMap<Id, Slot>, placed: &[(Id, Slot)]) -> Option<Has
 }
 
 // Avance de las transiciones; en 1.0 no queda nada moviéndose.
-pub struct Motion {
+pub struct Motion<I = Id, H = Hit> {
     // dónde se veía cada elemento antes del último cambio
-    pub from: HashMap<Id, Slot>,
+    pub from: HashMap<I, Slot>,
     pub layout: f32,
-    pub fresh: Option<Key>,
-    pub left: Option<Hit>,
+    pub fresh: Option<I>,
+    pub left: Option<H>,
     pub hover: f32,
 }
 
-impl Default for Motion {
+impl<I, H> Default for Motion<I, H> {
     fn default() -> Self {
         Motion { from: HashMap::new(), layout: 1.0, fresh: None, left: None, hover: 1.0 }
     }
 }
 
-impl Motion {
+impl<I: Eq + Hash, H> Motion<I, H> {
     // Dónde se ve ahora; interpolar arriba y alto a la vez mantiene separados a los vecinos.
-    pub fn slot(&self, id: &Id, to: Slot) -> Slot {
+    pub fn slot(&self, id: &I, to: Slot) -> Slot {
         let Some(from) = self.from.get(id) else { return to };
         let done = ease(self.layout);
         let mix = |a: i32, b: i32| (a as f32 + (b - a) as f32 * done).round() as i32;
@@ -135,8 +136,8 @@ impl Motion {
         (top, mix(from.0 + from.1, to.0 + to.1) - top)
     }
 
-    fn hover_of(&self, ui: &Ui, matches: impl Fn(&Hit) -> bool) -> f32 {
-        if ui.hover.as_ref().is_some_and(&matches) {
+    pub fn hover_of(&self, hover: &Option<H>, matches: impl Fn(&H) -> bool) -> f32 {
+        if hover.as_ref().is_some_and(&matches) {
             ease(self.hover)
         } else if self.left.as_ref().is_some_and(&matches) {
             1.0 - ease(self.hover)
@@ -153,19 +154,19 @@ pub struct Look<'a> {
 }
 
 impl Look<'_> {
-    fn base(&self) -> i32 {
+    pub fn base(&self) -> i32 {
         self.theme.font_size.max(12)
     }
 
-    fn small(&self) -> i32 {
+    pub fn small(&self) -> i32 {
         self.base() - 2
     }
 
-    fn text_width(&self, text: &str, size: i32) -> i32 {
+    pub fn text_width(&self, text: &str, size: i32) -> i32 {
         unsafe { text_width(text, &self.theme.font_family, self.scale, size, REGULAR) }
     }
 
-    fn paragraph_height(&self, text: &str, width: i32) -> i32 {
+    pub fn paragraph_height(&self, text: &str, width: i32) -> i32 {
         unsafe { paragraph_height(text, &self.theme.font_family, self.scale, self.base() - 1, width) }
     }
 }
@@ -181,11 +182,11 @@ pub struct Scene {
     pub keys: Vec<Key>,
 }
 
-fn contains(r: R, (x, y): (i32, i32)) -> bool {
+pub fn contains(r: R, (x, y): (i32, i32)) -> bool {
     x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
 }
 
-fn clip(r: R, to: R) -> Option<R> {
+pub fn clip(r: R, to: R) -> Option<R> {
     let (x, y) = (r.x.max(to.x), r.y.max(to.y));
     let (right, bottom) = ((r.x + r.w).min(to.x + to.w), (r.y + r.h).min(to.y + to.h));
     (right > x && bottom > y).then_some(R { x, y, w: right - x, h: bottom - y })
@@ -390,6 +391,36 @@ pub fn images(data: &Data, scene: &Scene, scale: f32) -> HashSet<Request> {
 
 pub type Images<'a> = dyn Fn(&Source, i32, i32) -> Option<Arc<Vec<u32>>> + 'a;
 
+// Dibuja aparte y pega, para recortar lo que se desplaza. `slots` es (ahora, quieto); `item` recibe `None` si no hay ninguno.
+pub fn paint_list(c: &mut Canvas, list: R, slots: &[(Slot, Slot)], (scroll, total): (i32, i32), edge: (u8, u8, u8), item: impl Fn(&mut Canvas, Option<usize>, i32)) {
+    let (w, h) = (list.w.max(0), list.h.max(0));
+    let mut layer = vec![0u32; (w * h) as usize];
+    let mut part = Canvas { buf: &mut layer, size: (w, h), scale: c.scale, family: c.family };
+    for (n, (now, to)) in slots.iter().enumerate() {
+        let (top, end) = (now.0.clamp(0, h), (now.0 + now.1).clamp(0, h));
+        if end <= top {
+            continue;
+        }
+        if now == to {
+            item(&mut part, Some(n), now.0);
+        } else {
+            // en movimiento cada elemento se recorta a su franja y no pisa al vecino
+            let rows = (top * w) as usize..(end * w) as usize;
+            let mut slice = Canvas { buf: &mut part.buf[rows], size: (w, end - top), scale: c.scale, family: c.family };
+            item(&mut slice, Some(n), now.0 - top);
+        }
+    }
+    if slots.is_empty() {
+        item(&mut part, None, 0);
+    }
+    if total > h && h > 0 {
+        let tall = (h * h / total).max(part.px(24));
+        let top = (h - tall) * scroll / (total - h);
+        part.fill(R { x: w - part.px(5), y: top, w: part.px(3), h: tall }, part.px(2), edge);
+    }
+    c.paste(list, layer);
+}
+
 struct Painter<'a> {
     data: &'a Data,
     ui: &'a Ui,
@@ -404,7 +435,7 @@ impl Painter<'_> {
         let p = &self.palette;
         let (fill, lifted, ink) = if on { (p.accent, p.accent_lifted, p.on_accent) } else { (p.raised, p.lifted, p.text) };
         c.fill(r, radius, fill);
-        c.tint(r, radius, lifted, self.motion.hover_of(self.ui, |h| h == hit));
+        c.tint(r, radius, lifted, self.motion.hover_of(&self.ui.hover, |h| h == hit));
         c.centered(r, label, ink, self.look.small());
         self.focus_ring(c, r, radius, hit);
     }
@@ -464,7 +495,7 @@ impl Painter<'_> {
             Placed::Heading(section, _) => c.left(r, section_label(*section), p.heading, small),
             Placed::Stack { app, section, hidden, open, .. } => {
                 let hit = Hit::Stack(*section, app.clone());
-                c.tint(r, c.px(8), p.raised, self.motion.hover_of(self.ui, |h| *h == hit));
+                c.tint(r, c.px(8), p.raised, self.motion.hover_of(&self.ui.hover, |h| *h == hit));
                 let side = c.px(STACK_ICON_DIP);
                 let at = R { x: r.x + c.px(8), y: r.y + (r.h - side) / 2, w: side, h: side };
                 self.avatar(c, at, None, app);
@@ -482,7 +513,7 @@ impl Painter<'_> {
                 // todas las partes se mueven junto con la fila
                 let moved = |part: R| R { x: part.x, y: part.y + r.y - row.rect.y, ..part };
                 let selected = self.ui.selected == Some(key);
-                let hover = self.motion.hover_of(self.ui, |h| h.row() == Some(key));
+                let hover = self.motion.hover_of(&self.ui.hover, |h| h.row() == Some(key));
                 let corner = c.px(9);
                 if *edges {
                     for (depth, color) in [(2, p.behind[0]), (1, p.behind[1])] {
@@ -490,7 +521,7 @@ impl Painter<'_> {
                     }
                 }
                 if selected {
-                    let arrived = if self.motion.fresh == Some(key) { ease(self.motion.layout) } else { 1.0 };
+                    let arrived = if self.motion.fresh == Some(Id::Row(key)) { ease(self.motion.layout) } else { 1.0 };
                     c.fill(r, corner, mix(p.selected, if *stacked { p.raised } else { p.bg }, arrived));
                     c.ring(r, corner, c.scale.max(1.0), p.ring);
                 } else if *stacked {
@@ -527,36 +558,12 @@ impl Painter<'_> {
         }
     }
 
-    // La lista se dibuja aparte y se pega: así lo que se desplaza queda recortado a su zona.
     fn list(&self, c: &mut Canvas, scene: &Scene, list: R) {
-        let (w, h) = (list.w, list.h.max(0));
-        let mut layer = vec![0u32; (w * h) as usize];
-        let mut part = Canvas { buf: &mut layer, size: (w, h), scale: c.scale, family: c.family };
-        for (item, id) in scene.placed.iter().zip(&scene.ids) {
-            let to = Scene::slot(item, self.ui.scroll, c.scale);
-            let now = self.motion.slot(id, to);
-            let (top, end) = (now.0.clamp(0, h), (now.0 + now.1).clamp(0, h));
-            if end <= top {
-                continue;
-            }
-            if now == to {
-                self.item(&mut part, item, R { y: now.0, ..Scene::rect(item) });
-            } else {
-                // en movimiento cada elemento se recorta a su franja y no pisa al vecino
-                let rows = (top * w) as usize..(end * w) as usize;
-                let mut slice = Canvas { buf: &mut part.buf[rows], size: (w, end - top), scale: c.scale, family: c.family };
-                self.item(&mut slice, item, R { y: now.0 - top, ..Scene::rect(item) });
-            }
-        }
-        if scene.placed.is_empty() {
-            self.empty(&mut part);
-        }
-        if scene.total > h && h > 0 {
-            let tall = (h * h / scene.total).max(part.px(24));
-            let top = (h - tall) * self.ui.scroll / (scene.total - h);
-            part.fill(R { x: w - part.px(5), y: top, w: part.px(3), h: tall }, part.px(2), self.palette.edge);
-        }
-        c.paste(list, layer);
+        let slots: Vec<(Slot, Slot)> = scene.placed.iter().map(|item| Scene::slot(item, self.ui.scroll, c.scale)).zip(&scene.ids).map(|(to, id)| (self.motion.slot(id, to), to)).collect();
+        paint_list(c, list, &slots, (self.ui.scroll, scene.total), self.palette.edge, |part, n, top| match n {
+            Some(n) => self.item(part, &scene.placed[n], R { y: top, ..Scene::rect(&scene.placed[n]) }),
+            None => self.empty(part),
+        });
     }
 
     fn empty(&self, c: &mut Canvas) {
@@ -662,7 +669,7 @@ pub fn tab_order(scene: &Scene, data: &Data, selected: Option<Key>) -> Vec<Optio
     order
 }
 
-pub fn next_focus(order: &[Option<Hit>], current: &Option<Hit>, back: bool) -> Option<Hit> {
+pub fn next_focus<H: PartialEq + Clone>(order: &[Option<H>], current: &Option<H>, back: bool) -> Option<H> {
     let at = order.iter().position(|h| h == current).unwrap_or(0);
     order[(at + if back { order.len() - 1 } else { 1 }) % order.len()].clone()
 }

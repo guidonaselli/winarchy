@@ -2,6 +2,11 @@
 use crate::theme::Theme;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
+// Las tres duraciones de la shell: responder al puntero, abrir o reacomodar, y entrar en escena.
+pub const HOVER_MS: f32 = 120.0;
+pub const OPEN_MS: f32 = 160.0;
+pub const ENTRY_MS: f32 = 220.0;
+
 static DENSITY: AtomicU32 = AtomicU32::new(100);
 static RADIUS: AtomicU32 = AtomicU32::new(100);
 static MOTION: AtomicU32 = AtomicU32::new(100);

@@ -303,8 +303,8 @@ pub fn cancel_layout_menu() {
 }
 
 // el menú se pide recién cuando komorebi confirma el cambio: antes, el foco del workspace nuevo lo cerraría
-pub fn layout_menu(switch_to: Option<(usize, usize)>, root: std::path::PathBuf) {
-    let Some((monitor, workspace)) = switch_to else { return tell_ahk(WM_LAYOUT_MENU, 0) };
+pub fn layout_menu(monitor: usize, switch_to: Option<usize>, root: std::path::PathBuf) {
+    let Some(workspace) = switch_to else { return tell_ahk(WM_LAYOUT_MENU, monitor + 1) };
     let turn = MENU_TURN.load(Ordering::Relaxed);
     std::thread::spawn(move || {
         focus_workspace(monitor, workspace);
@@ -314,7 +314,7 @@ pub fn layout_menu(switch_to: Option<(usize, usize)>, root: std::path::PathBuf) 
                 return;
             }
             if CURRENT.lock().unwrap().get(monitor).is_some_and(|w| w.focused == workspace) {
-                return tell_ahk(WM_LAYOUT_MENU, 0);
+                return tell_ahk(WM_LAYOUT_MENU, monitor + 1);
             }
         }
         crate::boot_log(&root, &format!("layout menu dropped: komorebi did not report monitor {monitor} workspace {workspace} within 1 s"));
@@ -343,9 +343,8 @@ pub static CURRENT: Mutex<Vec<Workspaces>> = Mutex::new(Vec::new());
 
 // El monitor en ese origen y su índice; el primario si komorebi no lo conoce.
 pub fn pick(all: &[Workspaces], origin: (i32, i32)) -> Option<(usize, &Workspaces)> {
-    let at = |o| all.iter().position(|w| w.origin == o);
-    let i = at(origin).or_else(|| at((0, 0))).unwrap_or(0);
-    all.get(i).map(|w| (i, w))
+    // sin coincidencia exacta no hay controles: los de otro monitor engañarían
+    all.iter().enumerate().find(|(_, w)| w.origin == origin)
 }
 
 pub fn on(origin: (i32, i32)) -> Option<(usize, Workspaces)> {
@@ -591,7 +590,7 @@ mod tests {
     }
 
     #[test]
-    fn picks_the_monitor_by_origin_and_falls_back_to_the_primary() {
+    fn picks_the_monitor_by_origin_and_never_another_one() {
         let ev = serde_json::json!({"state":{"monitors":{"elements":[
             {"size":{"left":2560,"top":0},"workspaces":{"focused":0,"elements":[{"containers":{"elements":[1]}}]}},
             {"size":{"left":0,"top":0},"workspaces":{"focused":2,"elements":[
@@ -603,7 +602,8 @@ mod tests {
         assert_eq!((at, ws.focused, ws.layout.as_str()), (1, 2, ""));
         assert_eq!(ws.occupied, vec![false, true, false]);
         assert_eq!(pick(&all, (2560, 0)).map(|(i, w)| (i, w.focused)), Some((0, 0)));
-        assert_eq!(pick(&all, (-1920, 0)).map(|(i, _)| i), Some(1));
+        assert!(pick(&all, (-1920, 0)).is_none());
+        assert!(pick(&all[..1], (0, 0)).is_none(), "the primary is missing while komorebi reloads its monitors");
         assert!(pick(&[], (0, 0)).is_none());
     }
 

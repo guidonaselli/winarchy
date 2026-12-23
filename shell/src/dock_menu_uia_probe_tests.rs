@@ -59,6 +59,7 @@ fn run_probe(scroll_only: bool, lifetime: ProbeLifetime) {
             assert_eq!(rect.bottom, 44, "Probe must expose only one of its two window rows");
             for x in [rect.right - 14, rect.right - 2] {
                 let point = LPARAM(((22 << 16) | x) as isize);
+                let _ = SendMessageW(menu, WM_LBUTTONDOWN, WPARAM(0), point);
                 let _ = SendMessageW(menu, WM_LBUTTONUP, WPARAM(0), point);
                 let mut msg = MSG::default();
                 while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {

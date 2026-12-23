@@ -1,7 +1,7 @@
 // Cluster de sistema del dock (dirección D1): una píldora aparte en el borde derecho, con el estado del
 // sistema y el reloj. Reemplaza lo que la taskbar de Windows muestra a la derecha. No hace nada por su
 // cuenta: abre Quick Settings y las notificaciones pidiéndole a AHK el atajo nativo, y ajusta el volumen.
-use crate::dock::{approach, draw_label, ease, fill_round_a, style, BAR_DIP, HOVER_MS, MARGIN_DIP};
+use crate::dock::{approach, draw_label, ease, fill_round_a, style, BAR_DIP, MARGIN_DIP};
 use crate::i18n::{lang, t, Lang, K};
 use crate::layout::{px, R};
 use crate::system::{self, Snapshot};
@@ -520,8 +520,8 @@ unsafe fn status_panel(h: HWND, x: i32) {
     let status = with(|c| status_part(&c.shape, c.scale, x)).unwrap_or(StatusPart::Volume);
     let (header, on_slide): (Header, Option<fn(f32)>) = match status {
         StatusPart::Volume => {
-            let v = system::snapshot().volume.map_or(0.0, |(p, muted)| if muted { 0.0 } else { p as f32 / 100.0 });
-            (Header::Slider(t(K::VolumeTitle).to_string(), v), Some(|v| {
+            let (v, muted) = system::snapshot().volume.map_or((0.0, false), |(p, muted)| (p as f32 / 100.0, muted));
+            (Header::Slider(t(K::VolumeTitle).to_string(), v, muted), Some(|v| {
                 system::audio(system::Audio::Set((v * 100.0).round() as u32));
             }))
         }
@@ -533,6 +533,7 @@ unsafe fn status_panel(h: HWND, x: i32) {
 }
 
 unsafe fn menu_with(h: HWND, entries: &[(K, MenuEntry)], header: crate::menu::Header, on_slide: Option<fn(f32)>) {
+    use crate::menu::Row;
     if entries.is_empty() && matches!(header, crate::menu::Header::None) {
         return;
     }
@@ -545,17 +546,17 @@ unsafe fn menu_with(h: HWND, entries: &[(K, MenuEntry)], header: crate::menu::He
         },
         _ => (Vec::new(), false),
     };
-    let mut labels: Vec<String> = networks.iter().map(crate::wifi::Network::label).collect();
+    let mut rows: Vec<Row> = networks.iter().map(|n| n.label().into()).collect();
     if denied {
-        labels.push(t(K::WifiDenied).to_string());
+        rows.push(Row { enabled: false, ..t(K::WifiDenied).to_string().into() });
     }
-    let extra = labels.len();
-    labels.extend(entries.iter().map(|(key, _)| t(*key).to_string()));
+    let extra = rows.len();
+    rows.extend(entries.iter().enumerate().map(|(i, (key, _))| Row { divider: i == 0 && extra > 0, ..t(*key).to_string().into() }));
     let mut p = POINT::default();
     let _ = GetCursorPos(&mut p);
     let previous = GetForegroundWindow();
     let Some((theme, scale)) = with(|c| (c.theme.clone(), c.scale)) else { return };
-    let chosen = crate::menu::pick_with(header, on_slide, &labels, (p.x, p.y), crate::menu::Anchor::BottomLeft, &theme, scale);
+    let chosen = crate::menu::pick_with(header, on_slide, &rows, (p.x, p.y), crate::menu::Anchor::BottomLeft, &theme, scale);
     // sin esto la app del usuario queda desactivada y el teclado no llega a ningún lado hasta el próximo clic
     if previous != h && IsWindow(previous).as_bool() {
         let _ = SetForegroundWindow(previous);
@@ -669,7 +670,7 @@ unsafe fn anim_tick(h: HWND) {
         for part in parts {
             let target = if c.hover == Some(part) { 1.0 } else { 0.0 };
             let i = part.index();
-            c.hover_t[i] = approach(c.hover_t[i], target, dt, HOVER_MS);
+            c.hover_t[i] = approach(c.hover_t[i], target, dt, crate::tune::HOVER_MS);
             busy |= c.hover_t[i] != target;
         }
         busy

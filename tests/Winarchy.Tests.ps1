@@ -1846,6 +1846,29 @@ Describe 'Shipped themes' {
         $src | Should -Match 'Expand-WinarchyThemePalette -Theme \(Import-WinarchyToml'
     }
 
+    It '<Name> gives readable secondary, accent and on-accent text' -ForEach $script:ThemeCases {
+        InModuleScope Winarchy -Parameters @{ Name = $Name } {
+            param($Name)
+            $dir = Join-Path (Get-WinarchyThemesDir) $Name
+            $theme = Expand-WinarchyThemePalette -Theme (Import-WinarchyToml -Path (Join-Path $dir 'theme.toml'))
+            $ctx = Build-WinarchyThemeContext -Theme $theme -ThemeDir $dir
+            Get-WinarchyContrast $ctx['colors.on_accent'] $ctx['colors.accent_ui'] | Should -BeGreaterOrEqual 4.5
+            foreach ($ground in 'background', 'color0') {
+                foreach ($text in 'ui.muted', 'ui.accent') {
+                    Get-WinarchyContrast $ctx[$text] $theme['colors'][$ground] | Should -BeGreaterOrEqual 4.5 -Because "$text over $ground"
+                }
+            }
+        }
+    }
+
+    It 'measures contrast the WCAG way' {
+        InModuleScope Winarchy {
+            [Math]::Round((Get-WinarchyContrast '#000000' '#ffffff'), 2) | Should -Be 21
+            [Math]::Round((Get-WinarchyContrast '#777777' '#ffffff'), 2) | Should -Be 4.48
+            Get-WinarchyReadableTextHex -Color '#ffffff' -Grounds '#000000' | Should -Be '#ffffff'
+        }
+    }
+
     # Cubre de punta a punta lo que antes solo se sabía al aplicar un theme: los 11
     # templates renderizan sin tokens sin resolver y el JSON/XML generado parsea.
     It '<Name> renders every template (theme set -StageOnly)' -ForEach $script:ThemeCases {
@@ -2376,6 +2399,60 @@ Describe 'Menu actions on the window in front' {
             if (-not $process.WaitForExit(10000)) { $process.Kill(); throw 'AutoHotkey did not finish' }
             Get-Content $out
         }
+    }
+
+    It 'paints the palette with readable colors, also from a theme.ini without the newer keys' {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        $colors = "[colors]`nbackground=#101010`nforeground=#ffffff`naccent=#336699`nmuted=#999999`n"
+        $case = {
+            param([string]$Ini)
+            Set-Content (Join-Path $TestDrive 'theme.ini') $Ini -Encoding utf8
+            Invoke-Ahk -Functions 'ThemeColors', 'MixColors' -Body "c := ThemeColors()`nSay(c.act ' ' c.on ' ' c.mut ' ' c.line)"
+        }
+        & $case $colors | Should -Be '336699 101010 999999 404040'
+        & $case "${colors}accent_text=#88aacc`non_accent=#ffffff`n" | Should -Be '88aacc ffffff 999999 404040'
+    }
+
+    It 'applies a layout picked from the island to the main monitor, wherever the cursor is' {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        Invoke-Ahk -Functions 'WinarchyLayoutItems', 'SetWorkspaceMode', 'CycleWorkspaceMode', 'FocusedWorkspace', 'WorkspaceModeOf' -Body @'
+KomorebicExe := 'k'
+WinarchyText(text) => text
+PersistWorkspaceModes() => 0
+RunBounded(line, seconds) {
+    Say(line)
+    return true
+}
+; el cursor está en el monitor 1
+KomorebiState(first) {
+    Say('[' first ']')
+    at := RegExMatch(first, 'focus-monitor (\d+)', &m) ? Integer(m[1]) : 1
+    space := {tile: true, layout: {Default: 'BSP'}}
+    spaces := {focused: at ? 4 : 2, elements: {2: space, 4: space}}
+    return {monitors: {focused: at, elements: {0: {workspaces: spaces}, 1: {workspaces: spaces}}}}
+}
+for monitor in [0, '']
+    for item in WinarchyLayoutItems(monitor)
+        if item.text = 'Grid' || item.text = 'Floating' || item.text = 'Next mode'
+            item.action.Call(), Sleep(200)
+'@ | Should -Be @(
+            '[focus-monitor 0]', '"k" workspace-layout 0 2 grid', '"k" workspace-tiling 0 2 enable', '"k" retile'
+            '[focus-monitor 0]', '"k" workspace-tiling 0 2 disable'
+            '[focus-monitor 0]', '"k" workspace-layout 0 2 scrolling', '"k" workspace-tiling 0 2 enable', '"k" retile'
+            '[focus-monitor-at-cursor]', '"k" workspace-layout 1 4 grid', '"k" workspace-tiling 1 4 enable', '"k" retile'
+            '[focus-monitor-at-cursor]', '"k" workspace-tiling 1 4 disable'
+            '[focus-monitor-at-cursor]', '"k" workspace-layout 1 4 scrolling', '"k" workspace-tiling 1 4 enable', '"k" retile')
+    }
+
+    It 'opens the Winarchy menu from the tray icon, never the native one' {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        Invoke-Ahk -Functions 'TrayNotify' -Body @'
+ShowMainMenu() => Say('menu')
+for event in [0x200, 0x202, 0x204, 0x205, 0x203]
+    Say(event ':' TrayNotify(0, event))
+Sleep(300)
+'@ | Should -Be @('512:', '514:', '516:', '517:1', '515:1', 'menu')
+        $script:Ahk | Should -Not -Match 'A_TrayMenu'
     }
 
     It 'publishes any menu text as valid JSON with one index per action' {
@@ -6872,10 +6949,8 @@ ExitApp
         $params.ttl_ms | Should -Be 6000
     }
 
-    It 'jumps with Home and End while the search box is empty and repaints its cue after any key' {
-        $script:Ahk | Should -Match '(?s)PalKeyUp\(wParam, lParam, msg, hwnd\) \{.*?hwnd = Pal\.edit\.Hwnd && Pal\.edit\.Value = ''''\s+DllCall\(''InvalidateRect'''
-        $script:Ahk | Should -Match 'OnMessage\(0x101, PalKeyUp\)'
-        $script:Ahk | Should -Match 'OnMessage\(0x101, PalKeyUp, 0\)'
+    It 'jumps with Home and End while the search box is empty and shows its own cue, not the system one' {
+        $script:Ahk | Should -Match "Pal\.cue\.Visible := Pal\.edit\.Value = ''"
         $block = [regex]::Match($script:Ahk, "(?s)#HotIf PalActive\(\) && Pal\.edit\.Value = ''(.*?)#HotIf").Groups[1].Value
         $block | Should -Match '(?m)^NumpadHome::\s+\+Home::\s+\^Home::\s+Home::PalMove\(-Pal\.list\.Length\)'
         $block | Should -Match '(?m)^NumpadEnd::\s+\+End::\s+\^End::\s+End::PalMove\(Pal\.list\.Length\)'

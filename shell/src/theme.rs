@@ -9,6 +9,8 @@ pub struct Theme {
     pub accent: String,
     #[serde(default)]
     pub urgent: Option<String>,
+    #[serde(default)]
+    pub warning: Option<String>,
     pub muted: String,
     pub font_family: String,
     pub font_size: i32,
@@ -47,6 +49,9 @@ pub struct Theme {
     pub location: Option<Location>,
     #[serde(default, deserialize_with = "urls")]
     pub calendar: Vec<String>,
+    // `country` y `sources`, sin validar: los lee `news_model`
+    #[serde(default)]
+    pub news: serde_json::Value,
     #[serde(default, deserialize_with = "clocks")]
     pub clocks: Vec<ClockCfg>,
 }
@@ -139,6 +144,7 @@ impl Theme {
             foreground: "#c0caf5".into(),
             accent: "#7aa2f7".into(),
             urgent: None,
+            warning: None,
             muted: "#565f89".into(),
             font_family: "Segoe UI".into(),
             font_size: 13,
@@ -159,6 +165,7 @@ impl Theme {
             ui_motion: 1.0,
             location: None,
             calendar: Vec::new(),
+            news: serde_json::Value::Null,
             clocks: Vec::new(),
         }
     }
@@ -183,6 +190,19 @@ impl Theme {
         let (r, g, b) = readable(rgb(&self.muted), &[rgb(&self.background)], 4.5);
         self.muted = format!("#{r:02x}{g:02x}{b:02x}");
         self
+    }
+
+    // Señales de aviso y de error: tienen que verse contra el fondo del theme (3:1, son íconos).
+    pub fn warning(&self) -> (u8, u8, u8) {
+        self.signal(&self.warning, (255, 190, 70))
+    }
+
+    pub fn error(&self) -> (u8, u8, u8) {
+        self.signal(&self.urgent, (255, 100, 100))
+    }
+
+    fn signal(&self, color: &Option<String>, default: (u8, u8, u8)) -> (u8, u8, u8) {
+        readable(color.as_deref().map_or(default, rgb), &[rgb(&self.background)], 3.0)
     }
 
     pub fn stamp(path: &Path) -> Option<std::time::SystemTime> {
@@ -227,6 +247,11 @@ pub fn readable(color: (u8, u8, u8), grounds: &[(u8, u8, u8)], min: f64) -> (u8,
     (0..=20).map(|step| mix(end, color, step as f32 / 20.0)).find(|c| worst(*c) >= min).unwrap_or(end)
 }
 
+// Cuánto se tiñe una fila con `tint` sin que `text` baje de 4,5:1; nunca menos de lo que hace falta para verla.
+pub fn highlight(tint: (u8, u8, u8), ground: (u8, u8, u8), text: (u8, u8, u8)) -> f32 {
+    (12..=30).rev().map(|n| n as f32 / 100.0).find(|a| contrast(text, mix(tint, ground, *a)) >= 4.5).unwrap_or(0.12)
+}
+
 pub fn contrasting_color(color: (u8, u8, u8)) -> (u8, u8, u8) {
     if luminance(color) > 0.179 { (0, 0, 0) } else { (255, 255, 255) }
 }
@@ -240,6 +265,14 @@ pub fn rgb(hex: &str) -> (u8, u8, u8) {
 #[cfg(test)]
 #[path = "theme_urgent_tests.rs"]
 mod urgent_tests;
+
+/// Theme incluido, armado desde su theme.toml.
+#[cfg(test)]
+pub fn shipped(name: &str) -> Theme {
+    let file = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../themes").join(name).join("theme.toml")).unwrap();
+    let color = |key: &str| file.lines().find_map(|l| l.strip_prefix(key)?.trim_start().strip_prefix('=')?.split('"').nth(1)).unwrap().to_string();
+    serde_json::from_value::<Theme>(serde_json::json!({"background": color("background"), "foreground": color("foreground"), "accent": color("accent"), "urgent": color("color1"), "muted": color("color8"), "opacity": 1, "font_family": "JetBrainsMono NF", "font_size": 13, "position": "top", "dock": true})).unwrap().with_readable_muted()
+}
 
 #[cfg(test)]
 mod tests {
@@ -261,6 +294,37 @@ mod tests {
             let theme = Theme { background, muted, ..Theme::dark() }.with_readable_muted();
             assert!(contrast(rgb(&theme.muted), rgb(&theme.background)) >= 4.5, "{:?}: {}", entry.file_name(), theme.muted);
         }
+    }
+
+    #[test]
+    fn a_highlighted_row_keeps_its_text_readable_on_every_shipped_theme() {
+        let themes = Path::new(env!("CARGO_MANIFEST_DIR")).join("../themes");
+        let mut seen = 0;
+        for entry in std::fs::read_dir(themes).unwrap().flatten() {
+            let Ok(file) = std::fs::read_to_string(entry.path().join("theme.toml")) else { continue };
+            let color = |key: &str| file.lines().find_map(|l| l.strip_prefix(key)?.trim_start().strip_prefix('=')?.split('"').nth(1)).map(rgb);
+            let (Some(bg), Some(fg)) = (color("background"), color("foreground")) else { continue };
+            for tint in ["accent", "color1"].into_iter().filter_map(color) {
+                let a = highlight(tint, bg, fg);
+                let got = contrast(fg, mix(tint, bg, a));
+                println!("{:?} {a} {got:.2} (0.35: {:.2}, sin teñir {:.2})", entry.file_name(), contrast(fg, mix(tint, bg, 0.35)), contrast(fg, bg));
+                assert!(got >= 4.5, "{:?}: {got} con {a}", entry.file_name());
+                seen += 1;
+            }
+        }
+        assert!(seen > 20);
+    }
+
+    #[test]
+    fn warning_and_error_follow_the_theme_and_stay_visible() {
+        let theme = |background: &str, urgent: Option<&str>, warning: Option<&str>| Theme { background: background.into(), urgent: urgent.map(Into::into), warning: warning.map(Into::into), ..Theme::dark() };
+        let named = theme("#1a1b26", Some("#f7768e"), Some("#e0af68"));
+        assert_eq!((named.error(), named.warning()), ((0xf7, 0x76, 0x8e), (0xe0, 0xaf, 0x68)));
+        // un theme.json anterior no trae `warning`
+        let old = theme("#1a1b26", None, None);
+        assert_eq!((old.error(), old.warning()), ((255, 100, 100), (255, 190, 70)));
+        let light = theme("#ffffff", None, None);
+        assert!(contrast(light.warning(), (255, 255, 255)) >= 3.0 && contrast(light.error(), (255, 255, 255)) >= 3.0);
     }
 
     #[test]

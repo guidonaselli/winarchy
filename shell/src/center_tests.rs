@@ -21,7 +21,7 @@ fn theme(name: &str) -> Theme {
 
 // Avisos inventados: el render nunca lee los de la máquina.
 fn data(photo: Option<Photo>, image: Option<String>) -> Data {
-    let toast = |app: &str, minutes: i64, title: &str, text: &str| Toast { id: minutes, arrival: NOW - minutes * MIN, title: title.into(), text: text.into(), app: Some(app.into()), photo: None, image: None };
+    let toast = |app: &str, minutes: i64, title: &str, text: &str| Toast { id: minutes, arrival: NOW - minutes * MIN, title: title.into(), text: text.into(), app: Some(app.into()), photo: None, image: None, link: None };
     let mut toasts = vec![
         toast("chat", 0, "Ana", "Are we still on for tonight? I can bring the second controller and something to eat if you host."),
         toast("chat", 4, "Marco in #raids", "Restarted ✅ 🎮 再起動しました שלום 0O1lI"),
@@ -52,6 +52,30 @@ fn picture(data: &Data, mut ui: Ui, size: (i32, i32), scale: f32, theme: &Theme)
     };
     render(&mut buf, &scene, data, &ui, &Motion::default(), &Look { size, theme, scale }, &files);
     buf
+}
+
+#[test]
+fn a_release_only_counts_over_the_control_that_was_pressed() {
+    let mut panel = Panel::new(HWND::default(), theme("gruvbox"));
+    panel.data = data(None, None);
+    panel.rect = R { x: 0, y: 0, w: 340, h: 900 };
+    panel.rebuild(true);
+    let at = |panel: &Panel, hit: Hit| (0..900 * 340).map(|i| (i % 340, i / 340)).find(|at| panel.scene.hit(&panel.data, 0, *at).as_ref() == Some(&hit)).unwrap();
+    let (all, chat) = (Hit::Chip(None), Hit::Chip(Some("chat".into())));
+    let (over_all, over_chat) = (at(&panel, all.clone()), at(&panel, chat.clone()));
+    assert_eq!(panel.released(over_chat), None);
+    panel.pressed = Some(all);
+    assert_eq!(panel.released(over_chat), None);
+    assert_eq!(panel.released(over_all), None);
+    panel.pressed = Some(chat.clone());
+    assert_eq!(panel.released(over_chat), Some(chat));
+    // la fila apretada ya no está ahí
+    let row = Hit::Row(panel.data.toasts[0].key());
+    let over_row = at(&panel, row.clone());
+    panel.pressed = Some(row);
+    panel.data.toasts.remove(0);
+    panel.rebuild(true);
+    assert_eq!(panel.released(over_row), None);
 }
 
 #[test]
@@ -138,7 +162,7 @@ fn a_list_transition_never_overlaps_two_items() {
         let to = new.slots(0, 1.0);
         let from = transition(&old.slots(0, 1.0).into_iter().collect(), &to).expect("algo se mueve");
         for layout in [0.0, 0.25, 0.5, 0.75, 1.0] {
-            let motion = Motion { from: from.clone(), layout, ..Motion::default() };
+            let motion: Motion = Motion { from: from.clone(), layout, ..Motion::default() };
             let shown: Vec<_> = to.iter().map(|(id, slot)| motion.slot(id, *slot)).collect();
             assert!(shown.windows(2).all(|pair| pair[0].0 + pair[0].1 <= pair[1].0), "{layout}: {shown:?}");
         }
@@ -228,9 +252,9 @@ fn only_known_picture_formats_reach_a_decoder() {
 
 #[test]
 fn the_panel_leaves_the_dock_free() {
-    assert_eq!(place((0, 0, 1920, 1080), true, true, 1.0), R { x: 1570, y: 10, w: 340, h: 1006 });
-    assert_eq!(place((0, 0, 1920, 1080), false, true, 1.0), R { x: 1570, y: 64, w: 340, h: 1006 });
-    assert_eq!(place((1920, 0, 4480, 1440), true, false, 1.5), R { x: 3955, y: 15, w: 510, h: 1410 });
+    assert_eq!(place((0, 0, 1920, 1080), true, true, 1.0, 340), R { x: 1570, y: 10, w: 340, h: 1006 });
+    assert_eq!(place((0, 0, 1920, 1080), false, true, 1.0, 340), R { x: 1570, y: 64, w: 340, h: 1006 });
+    assert_eq!(place((1920, 0, 4480, 1440), true, false, 1.5, 340), R { x: 3955, y: 15, w: 510, h: 1410 });
 }
 
 #[test]
@@ -270,7 +294,7 @@ fn render_preview() {
             let new = scene_of(&mut ui, &data, size, scale, &theme);
             let from = transition(&old.slots(0, scale).into_iter().collect(), &new.slots(0, scale)).unwrap();
             for (name, layout) in [("frame-00", 0.0), ("frame-25", 0.25), ("frame-50", 0.5), ("frame-75", 0.75)] {
-                let motion = Motion { from: from.clone(), layout, fresh: ui.selected, ..Motion::default() };
+                let motion = Motion { from: from.clone(), layout, fresh: ui.selected.map(Id::Row), ..Motion::default() };
                 let mut buf = vec![0u32; (size.0 * size.1) as usize];
                 render(&mut buf, &new, &data, &ui, &motion, &look, &|_, _, _| None);
                 write_bmp(&dir.join(format!("{name}-{tag}.bmp")), &buf, size, 0x0050_4945);
