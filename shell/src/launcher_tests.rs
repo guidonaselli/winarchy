@@ -131,6 +131,13 @@ fn a_dangerous_row_needs_a_second_press_and_a_click_must_end_where_it_began() {
         assert!(!with_open(|o| o.menu.armed).unwrap(), "moving away disarms");
         key(h, VK_RETURN, false);
         assert!(with_open(|o| o.menu.armed).unwrap());
+        for _ in 0..3 {
+            SendMessageW(h, WM_LBUTTONDOWN, WPARAM(0), at_row(2));
+            SendMessageW(h, WM_LBUTTONUP, WPARAM(0), at_row(2));
+        }
+        key(h, VK_RETURN, false);
+        assert!(with_open(|o| o.menu.armed).unwrap(), "a double click or a bouncing key is not the confirmation");
+        with(|m| m.armed_at = m.armed_at.map(|at| at - std::time::Duration::from_millis(GetDoubleClickTime() as u64)));
         key(h, VK_RETURN, false);
         assert!(with(|m| m.open.is_none()).unwrap());
     });
@@ -219,7 +226,7 @@ fn answer(text: &str, found: Option<Vec<Found>>) {
 }
 
 fn answer_while(text: &str, found: Option<Vec<Found>>, done: bool) {
-    *ANSWER.lock().unwrap() = Some(Answer { text: text.into(), found, done });
+    *ANSWER.lock().unwrap() = Some(Answer { text: text.into(), found, done, unread: false });
     files_arrived();
 }
 

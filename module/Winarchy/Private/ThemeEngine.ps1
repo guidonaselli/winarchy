@@ -141,7 +141,7 @@ function Build-WinarchyThemeContext {
     $ctx['computed.theme_dir'] = Split-Path $ThemeDir -Leaf
     # Raíz del repo con forward slashes: apto para rutas dentro de JSON generado
     $ctx['computed.root'] = (Get-WinarchyRoot) -replace '\\', '/'
-    $ctx['computed.ui_language'] = Get-WinarchyUiLanguage
+    $ctx['computed.ui_language'] = Get-WinarchyUiLanguage -Language (Get-UICulture).Name
     $ctx['computed.game_ignore_rules'] = Get-WinarchyGameIgnoreRulesJson
     $ctx['computed.bar_position'] = Get-WinarchyBarPosition
     $ctx['computed.bar_background'] = Get-WinarchyBarBackground -Hex $Theme['colors']['background']

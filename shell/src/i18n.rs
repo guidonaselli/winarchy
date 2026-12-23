@@ -111,6 +111,7 @@ messages! {
     MenuFiles => ("Files", "Archivos"),
     MenuFilesDown => ("Files: the file search is not running", "Archivos: la búsqueda de archivos no está andando"),
     MenuFilesReading => ("Files: still reading the disks", "Archivos: todavía se están leyendo los discos"),
+    MenuFilesUnread => ("Files: one disk could not be read", "Archivos: hay un disco que no se pudo leer"),
     MenuTypeFiles => ("Type the name of a file or folder", "Escribí el nombre de un archivo o carpeta"),
     MenuMore => ("Ctrl+Enter more", "Ctrl+Enter más"),
     MenuReveal => ("Open file location", "Abrir ubicación"),

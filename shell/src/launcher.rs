@@ -90,6 +90,8 @@ struct Leaving {
     open: Open,
     act: Act,
     key: u16,
+    // al apretar: al soltar Enter pueden no estar ya abajo
+    elevate: bool,
 }
 
 struct Menu {
@@ -107,6 +109,8 @@ struct Menu {
     surrogate: Option<u16>,
     held: u16,
     wheel: i32,
+    // un doble clic sobre una fila peligrosa no es la confirmación
+    armed_at: Option<std::time::Instant>,
     open: Option<Open>,
     leaving: Option<Leaving>,
 }
@@ -136,7 +140,7 @@ pub fn init(theme: &Theme) {
         crate::accessibility::create(hwnd, "Winarchy", accesskit::Role::Menu);
         MENU.with(|c| {
             *c.borrow_mut() = Some(Menu {
-                hwnd, veil, theme: theme.clone(), mon: (0, 0, 0, 0), scale: 1.0, top: 0, wide: 0.0, last: None, mouse: (0, 0), pressed: None, surrogate: None, held: 0, wheel: 0, open: None, leaving: None,
+                hwnd, veil, theme: theme.clone(), mon: (0, 0, 0, 0), scale: 1.0, top: 0, wide: 0.0, last: None, mouse: (0, 0), pressed: None, armed_at: None, surrogate: None, held: 0, wheel: 0, open: None, leaving: None,
             })
         });
         HWND_ATOMIC.store(hwnd.0 as isize, Ordering::Relaxed);
@@ -209,6 +213,7 @@ fn files_arrived() {
     let label = t(match (&a.found, a.done) {
         (None, _) => K::MenuFilesDown,
         (_, false) => K::MenuFilesReading,
+        _ if a.unread => K::MenuFilesUnread,
         _ => K::MenuFiles,
     });
     let files = a.found.map(|f| f.iter().map(file_entry).collect());
@@ -432,10 +437,11 @@ unsafe fn hide() {
 // Deja de verse ya; con una tecla apretada conserva el foco hasta que se suelte.
 fn dismiss(chosen: Option<(Act, u16)>) {
     let (act, key) = chosen.unwrap_or((Act::None, 0));
+    let elevate = unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 && GetKeyState(VK_SHIFT.0 as i32) < 0 };
     let Some((hwnd, veil)) = with(|m| {
         let open = m.open.take()?;
         crate::file_search::forget();
-        m.leaving = Some(Leaving { open, act, key });
+        m.leaving = Some(Leaving { open, act, key, elevate });
         Some((m.hwnd, m.veil))
     })
     .flatten() else {
@@ -455,16 +461,15 @@ fn dismiss(chosen: Option<(Act, u16)>) {
 
 fn finish() {
     let Some((hwnd, leaving)) = with(|m| m.leaving.take().map(|l| (m.hwnd, l))).flatten() else { return };
-    let Leaving { open, act, .. } = leaving;
+    let Leaving { open, act, elevate, .. } = leaving;
     if !open.pic.0.is_empty() {
         images::want(Default::default(), picture_ready);
     }
     unsafe {
         let focused = GetForegroundWindow() == hwnd;
         if let Act::Open(target) = &act {
-            let elevate = GetKeyState(VK_CONTROL.0 as i32) < 0 && GetKeyState(VK_SHIFT.0 as i32) < 0 && crate::dock_menu::elevatable(target);
             // antes de ocultarse: solo quien tiene el foco puede dárselo a la app nueva
-            if elevate {
+            if elevate && crate::dock_menu::elevatable(target) {
                 crate::dock_menu::launch_elevated(target, "");
             } else {
                 open_or_say(target, "");
@@ -851,7 +856,16 @@ fn change(f: impl FnOnce(&mut Launcher) -> bool) {
 }
 
 fn choose(key: u16) {
-    match with_open(|open| open.menu.enter()) {
+    let armed = || with_open(|open| open.menu.armed) == Some(true);
+    let again = std::time::Duration::from_millis(unsafe { GetDoubleClickTime() } as u64);
+    if armed() && with(|m| m.armed_at.is_some_and(|at| at.elapsed() < again)) == Some(true) {
+        return;
+    }
+    let act = with_open(|open| open.menu.enter());
+    if armed() {
+        with(|m| m.armed_at = Some(std::time::Instant::now()));
+    }
+    match act {
         None | Some(Act::None) => {}
         Some(Act::Changed) => settle(),
         Some(act) => dismiss(Some((act, key))),

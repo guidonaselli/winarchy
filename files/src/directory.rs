@@ -483,7 +483,7 @@ fn own_index(
     }
     let request = index_client::Request::Search { text: term.to_owned(), folder: real.to_owned(), limit: index_client::MAX_ROWS };
     match ask(&request) {
-        Ok(index_client::Reply::Rows { rows, complete: true }) => Some(
+        Ok(index_client::Reply::Rows { rows, complete: true, .. }) => Some(
             rows.iter()
                 .map(|row| {
                     let path = row.path();
@@ -795,7 +795,7 @@ mod tests {
                 let Request::Search { text, folder, .. } = request else { panic!() };
                 assert_eq!(text, "uno");
                 assert!(folder.ends_with(r"\real") && !folder.starts_with(r"\\"), "{folder}");
-                Ok(Reply::Rows { rows: vec![Row { folder: wide(&format!(r"{folder}\sub")), name: wide("uno.txt"), is_folder: false }], complete })
+                Ok(Reply::Rows { rows: vec![Row { folder: wide(&format!(r"{folder}\sub")), name: wide("uno.txt"), is_folder: false }], complete, unread: false })
             }
         };
         assert_eq!(own_index(&link, "uno", reply(true)), Some(vec![link.join("sub").join("uno.txt")]));

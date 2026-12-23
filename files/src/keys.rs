@@ -81,6 +81,7 @@ static SENDER: OnceLock<mpsc::Sender<Key>> = OnceLock::new();
 pub const ROW_ID: &str = "row";
 static ENTER_AT: AtomicU64 = AtomicU64::new(0);
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
+static TABBED: AtomicBool = AtomicBool::new(false);
 
 // While the overlay menu is open its keys must pass whatever control holds focus.
 pub fn set_menu_open(open: bool) {
@@ -94,6 +95,15 @@ fn now() -> u64 {
 // XAML turns Enter on the row that holds focus into a click on it, which is not the row the person means after moving with the arrows.
 pub fn clicked_with_enter() -> bool {
     now() - ENTER_AT.load(Ordering::Relaxed) < 150
+}
+
+// Focus was last moved with Tab, so the row that holds it is the one Enter means; the arrows move the selection and leave focus behind.
+pub fn tabbed() -> bool {
+    TABBED.load(Ordering::Relaxed)
+}
+
+pub fn clear_tabbed() {
+    TABBED.store(false, Ordering::Relaxed);
 }
 
 pub fn ctrl_down() -> bool {
@@ -126,6 +136,8 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
         let key = if wparam.0 == 0x79 && shift { Some(Key::ContextMenu) } else { map_key(wparam.0 as u32, ctrl, shift, alt) };
         if wparam.0 == 0x0D {
             ENTER_AT.store(now(), Ordering::Relaxed);
+        } else if ![VK_SHIFT, VK_CONTROL, VK_MENU].map(|key| key.0 as usize).contains(&wparam.0) {
+            TABBED.store(wparam.0 == 0x09 && !ctrl && !alt, Ordering::Relaxed);
         }
         let held = lparam.0 & (1 << 30) != 0;
         if let (Some(key), Some(sender)) = (key.filter(|key| !held || key.repeats()), SENDER.get()) {

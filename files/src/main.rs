@@ -343,6 +343,7 @@ impl Explorer {
 }
 
 // Only operations that can be reversed without guessing: names that did not exist before.
+#[derive(Clone)]
 enum Undo {
     RemoveDir(PathBuf),
     MakeDir(PathBuf),
@@ -416,7 +417,7 @@ impl Undo {
         let there = |path: &Path| path.symlink_metadata().is_ok();
         match self {
             Undo::Recycle(items) => {
-                let items: Vec<_> = items.into_iter().filter(|(copy, _)| there(copy)).collect();
+                let items: Vec<_> = items.into_iter().filter(|(copy, source)| came_from(copy, source)).collect();
                 (!items.is_empty()).then_some(Undo::Recycle(items))
             }
             // a folder that is on both sides was moved in part: putting it back would be guessing
@@ -427,6 +428,17 @@ impl Undo {
             _ => None,
         }
     }
+}
+
+// Another program can create the name while the copy runs: undoing must never take what is not a copy of `source`.
+fn came_from(copy: &Path, source: &Path) -> bool {
+    let (Ok(new), Ok(old)) = (copy.symlink_metadata(), source.symlink_metadata()) else { return false };
+    if new.is_dir() && old.is_dir() {
+        return fs::read_dir(copy).is_ok_and(|mut inside| inside.all(|entry| entry.is_ok_and(|entry| came_from(&entry.path(), &source.join(entry.file_name())))));
+    }
+    // FAT keeps the time in steps of two seconds
+    let near = |a: std::time::SystemTime, b| a.duration_since(b).unwrap_or_else(|e| e.duration()) <= std::time::Duration::from_secs(2);
+    new.is_file() && old.is_file() && new.len() == old.len() && new.modified().is_ok_and(|a| old.modified().is_ok_and(|b| near(a, b)))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -698,7 +710,7 @@ enum Message {
     DeleteComplete(PathBuf, Result<bool, String>),
     TransferDestination(String),
     TransferSelected(bool),
-    TransferComplete(bool, Result<bool, String>),
+    TransferComplete(bool, Result<bool, String>, Option<Undo>),
     #[cfg(windows)]
     ThemeChanged(Result<usize, String>),
     Go,
@@ -734,7 +746,6 @@ struct Explorer {
     filter: String,
     clipboard: Vec<PathBuf>,
     clipboard_cut: bool,
-    pending_undo: Option<Undo>,
     undo: Vec<Undo>,
     redo: Vec<Undo>,
     pending_inverse: Option<Undo>,
@@ -858,7 +869,6 @@ impl Component for Explorer {
             filter: String::new(),
             clipboard: Vec::new(),
             clipboard_cut: false,
-            pending_undo: None,
             undo: Vec::new(),
             redo: Vec::new(),
             pending_inverse: None,
@@ -1689,8 +1699,9 @@ impl Component for Explorer {
                 self.save_settings();
             }
             Message::ToggleFastCopy => {
-                self.fast_copy = !self.fast_copy;
-                self.save_settings();
+                let on = !self.fast_copy;
+                self.fast_copy = on;
+                self.store(|saved| saved.fast_copy = on);
             }
             Message::SelectNone => {
                 self.selected.clear();
@@ -2027,8 +2038,8 @@ impl Component for Explorer {
             }
             Message::TransferDestination(destination) => self.transfer_destination = destination,
             Message::TransferSelected(move_items) => self.transfer_selected(move_items, context),
-            Message::TransferComplete(move_items, result) => {
-                self.transfer_complete(move_items, result, context)
+            Message::TransferComplete(move_items, result, undo) => {
+                self.transfer_complete(move_items, result, undo, context)
             }
             #[cfg(windows)]
             Message::ThemeChanged(Ok(handle)) => {
@@ -2072,9 +2083,20 @@ impl Component for Explorer {
             Message::Go => self.navigate(shell::resolve_address(&self.address), context),
             Message::RowClick(path) => {
                 // Enter on a keyboard-driven menu also clicks the row that still holds focus; that click must not change the selection.
-                if self.menu.is_some() || self.menu_closed_at.is_some_and(|at| at.elapsed() < MENU_CLICK_GUARD) || keys::clicked_with_enter() {
+                if self.menu.is_some() || self.menu_closed_at.is_some_and(|at| at.elapsed() < MENU_CLICK_GUARD) {
                     return;
                 }
+                if keys::clicked_with_enter() {
+                    // the same Enter arrives next as Key::Open, which opens what is selected
+                    if keys::tabbed() {
+                        self.selected = [path.clone()].into();
+                        self.anchor = Some(path.clone());
+                        self.cursor = Some(path);
+                        self.refresh_status();
+                    }
+                    return;
+                }
+                keys::clear_tabbed();
                 let now = std::time::Instant::now();
                 let window = std::time::Duration::from_millis(u64::from(unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() }));
                 let double = self.last_click.take().is_some_and(|(last, at)| last == path && now.duration_since(at) < window);
@@ -3325,7 +3347,7 @@ impl Explorer {
             keys::Key::FocusAddress => self.update(Message::EditAddress, context),
             keys::Key::ContextMenu => {
                 let target = self.selected.iter().next().cloned();
-                let name = target.as_ref().and_then(|path| path.file_name()).map(|name| name.to_string_lossy().into_owned());
+                let name = target.as_ref().map(|path| self.shown_name(path));
                 let _task = context.spawn_background(move |_| {
                     Message::ContextKey(target, name.and_then(|name| scroll::anchor(&name)))
                 });
@@ -3495,13 +3517,14 @@ impl Explorer {
         label: &str,
         context: &ComponentContext<Self>,
     ) {
-        self.pending_undo = undo_for_transfer(&paths, &destination, cut);
+        let undo = undo_for_transfer(&paths, &destination, cut);
         self.transferring = true;
         self.has_error = false;
         self.status = label.to_owned();
         let _task = context.spawn_background(move |_| {
             let result = shell::transfer(&paths, &destination, cut);
-            Message::TransferComplete(cut, result)
+            let undo = if matches!(result, Ok(true)) { undo } else { undo.and_then(Undo::arrived) };
+            Message::TransferComplete(cut, result, undo)
         });
     }
 
@@ -3768,12 +3791,11 @@ impl Explorer {
         self.store(|_| {});
     }
 
-    // Pins, favorites and tags belong to every window: only `edit` touches them, on top of what is on disk.
+    // Pins, favorites, tags and the copy engine belong to every window: only `edit` touches them, on top of what is on disk.
     fn store(&mut self, edit: impl FnOnce(&mut settings::Settings)) {
         let saved = settings::change(|saved| {
             saved.show_hidden = self.show_hidden;
             saved.hide_extensions = self.hide_extensions;
-            saved.fast_copy = self.fast_copy;
             saved.sort = self.sort.name().to_owned();
             saved.descending = self.descending;
             saved.language = self.language.to_owned();
@@ -3792,6 +3814,7 @@ impl Explorer {
                 self.pinned = saved.pinned;
                 self.favorites = saved.favorites;
                 self.tags = saved.tags;
+                self.fast_copy = saved.fast_copy;
             }
             Err(error) => {
                 log(&format!("settings: {:?}", error.kind()));
@@ -4115,24 +4138,15 @@ impl Explorer {
 
         let paths: Vec<_> = self.selected.iter().cloned().collect();
         let destination = PathBuf::from(destination);
-        self.pending_undo = undo_for_transfer(&paths, &destination, move_items);
-        self.transferring = true;
-        self.status = if move_items {
-            tr("Moving selected items…").to_owned()
-        } else {
-            tr("Copying selected items…").to_owned()
-        };
-        self.has_error = false;
-        let _task = context.spawn_background(move |_| {
-            let result = shell::transfer(&paths, &destination, move_items);
-            Message::TransferComplete(move_items, result)
-        });
+        let label = tr(if move_items { "Moving selected items…" } else { "Copying selected items…" });
+        self.begin_transfer(paths, move_items, destination, label, context);
     }
 
     fn transfer_complete(
         &mut self,
         move_items: bool,
         result: Result<bool, String>,
+        undo: Option<Undo>,
         context: &ComponentContext<Self>,
     ) {
         self.transferring = false;
@@ -4142,8 +4156,7 @@ impl Explorer {
             clipboard::clear();
         }
         self.entries.clear();
-        let undo = self.pending_undo.take();
-        if let Some(undo) = if matches!(result, Ok(true)) { undo } else { undo.and_then(Undo::arrived) } {
+        if let Some(undo) = undo {
             self.follow_moved(&undo);
             self.record(undo);
         }
@@ -4988,7 +5001,14 @@ mod undo_tests {
             fs::create_dir_all(base.join(folder)).unwrap();
         }
         let (src, dest) = (base.join("src"), base.join("dest"));
-        let copies = ["both", "missing"].map(|name| (dest.join(name), src.join(name))).to_vec();
+        fs::write(src.join("same"), "mine").unwrap();
+        fs::copy(src.join("same"), dest.join("same")).unwrap();
+        fs::write(src.join("taken"), "mine").unwrap();
+        fs::write(dest.join("taken"), "someone else's").unwrap();
+        fs::create_dir_all(src.join("mixed")).unwrap();
+        fs::create_dir_all(dest.join("mixed")).unwrap();
+        fs::write(dest.join("mixed").join("foreign"), "").unwrap();
+        let copies = ["both", "same", "taken", "mixed", "missing"].map(|name| (dest.join(name), src.join(name))).to_vec();
         let moves = ["both", "moved", "missing"].map(|name| (dest.join(name), src.clone())).to_vec();
         let copied = Undo::Recycle(copies).arrived();
         let moved = Undo::Move(moves).arrived();
@@ -4996,7 +5016,7 @@ mod undo_tests {
         let redone = transfer_groups(&[(src.join("both"), dest.join("moved")), (dest.join("both"), base.clone())], false);
         let seen = (dest.join("moved").join("both").is_dir(), base.join("both").is_dir());
         fs::remove_dir_all(&base).unwrap();
-        assert!(matches!(copied, Some(Undo::Recycle(items)) if items == [(dest.join("both"), src.join("both"))]));
+        assert!(matches!(copied, Some(Undo::Recycle(items)) if items == ["both", "same"].map(|name| (dest.join(name), src.join(name)))));
         assert!(matches!(moved, Some(Undo::Move(items)) if items == [(dest.join("moved"), src)]));
         assert!(nothing.is_none());
         assert_eq!((redone, seen), (Ok(true), (true, true)));

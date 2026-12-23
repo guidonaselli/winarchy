@@ -49,6 +49,8 @@ fn search(engine: &Engine, text: &str, folder: &str, limit: u16, broad: u16) -> 
     let status = engine.status();
     let reading = |only: Option<&str>| status.iter().any(|(l, s, _)| only.is_none_or(|o| o.eq_ignore_ascii_case(l)) && health(*s) == Health::Reading);
     let words = words(text);
+    // en una carpeta no hace falta: su disco sin leer ya se rechaza abajo
+    let unread = folder.is_empty() && status.iter().any(|s| health(s.1) == Health::Failed);
     let (stages, complete) = if folder.is_empty() {
         if !status.iter().any(|s| health(s.1) != Health::Failed) {
             return Reply::NotCovered;
@@ -66,7 +68,7 @@ fn search(engine: &Engine, text: &str, folder: &str, limit: u16, broad: u16) -> 
     if folder.is_empty() && !words.is_empty() {
         // si la búsqueda amplia entra entera, las otras etapas son estas mismas filas en otro orden
         match run(engine, words.clone(), broad) {
-            Ok(all) if all.len() < broad as usize => return Reply::Rows { rows: in_stages(text, all, limit), complete },
+            Ok(all) if all.len() < broad as usize => return Reply::Rows { rows: in_stages(text, all, limit), complete, unread },
             Ok(_) => {}
             Err(e) => {
                 tracing::warn!(error = %e, "search failed");
@@ -97,7 +99,7 @@ fn search(engine: &Engine, text: &str, folder: &str, limit: u16, broad: u16) -> 
             }
         }
     }
-    Reply::Rows { rows, complete }
+    Reply::Rows { rows, complete, unread }
 }
 
 fn in_stages(text: &str, all: Vec<Row>, limit: u16) -> Vec<Row> {
@@ -227,7 +229,7 @@ mod tests {
 
     fn found(e: &Engine, text: &str, folder: &str) -> Vec<String> {
         let request = Request::Search { text: text.into(), folder: folder.into(), limit: 60 }.encode();
-        let Reply::Rows { rows, complete: true } = answer(e, &request) else { panic!("{text}: no rows") };
+        let Reply::Rows { rows, complete: true, .. } = answer(e, &request) else { panic!("{text}: no rows") };
         rows.iter().map(|r| r.path().to_string_lossy().into_owned()).collect()
     }
 

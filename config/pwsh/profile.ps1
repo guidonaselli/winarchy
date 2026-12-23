@@ -82,8 +82,13 @@ function script:Get-WinarchyToolInit {
     $exe = Find-WinarchyBin $Tool
     if (-not $exe) { return $null }
     $cache = [System.IO.Path]::GetFullPath("$PSScriptRoot\..\..\state\pwsh-init\$Tool.ps1")
-    $made = [System.IO.File]::GetLastWriteTimeUtc($cache)
-    if ($made -gt [System.IO.File]::GetLastWriteTimeUtc($exe) -and $made -gt [System.IO.File]::GetLastWriteTimeUtc($PSCommandPath)) { return $cache }
+    # un instalador deja la fecha de compilación: un binario nuevo puede ser más viejo que el caché
+    $file = [System.IO.FileInfo]::new($exe)
+    $key = "# $exe $($file.LastWriteTimeUtc.Ticks) $($file.Length) $([System.IO.File]::GetLastWriteTimeUtc($PSCommandPath).Ticks)"
+    if ([System.IO.File]::Exists($cache)) {
+        $reader = [System.IO.StreamReader]::new($cache)
+        try { if ($reader.ReadLine() -ceq $key) { return $cache } } finally { $reader.Dispose() }
+    }
     $encoding = [Console]::OutputEncoding
     try {
         [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -95,7 +100,7 @@ function script:Get-WinarchyToolInit {
             $init = [regex]::Replace($init, '(?s)Invoke-Native -Executable [^\n]+ -Arguments @\(\s*"prompt",\s*"--continuation"\s*\)', { $text })
         }
         [System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($cache)) | Out-Null
-        [System.IO.File]::WriteAllText("$cache.$PID", $init)
+        [System.IO.File]::WriteAllText("$cache.$PID", "$key`n$init")
         [System.IO.File]::Move("$cache.$PID", $cache, $true)
         return $cache
     }

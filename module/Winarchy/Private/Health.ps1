@@ -52,7 +52,7 @@ function Read-WinarchyHealthLedger {
     if (-not (Test-Path -LiteralPath $path)) { return }
     foreach ($line in Get-Content -LiteralPath $path) {
         # una línea rota se descarta: el próximo escaneo la rearma desde los logs
-        try { $row = $line | ConvertFrom-Json -DateKind Utc -ErrorAction Stop } catch { continue }
+        try { $row = $line | ConvertFrom-Json -ErrorAction Stop } catch { continue }
         if ($row -and -not (@('signature', 'first_seen', 'last_seen', 'count', 'seen') | Where-Object { $row.PSObject.Properties.Name -notcontains $_ })) { $row }
     }
 }
