@@ -557,7 +557,8 @@ pub fn compress(items: &[PathBuf], parent: &Path, archive: &Path) -> Result<(), 
     for_tar(archive.as_os_str(), page)?;
     for_tar(parent.as_os_str(), page)?;
     let mut command = std::process::Command::new("tar.exe");
-    command.args(["-a", "-c", "-f"]).arg(archive).arg("-C").arg(parent).args(["--null", "-T", "-"]);
+    // without it, two files in a folder can end up in the zip under the same look-alike name
+    command.args(["-a", "--options", "zip:hdrcharset=UTF-8", "-c", "-f"]).arg(archive).arg("-C").arg(parent).args(["--null", "-T", "-"]);
     let mut odd_names = Vec::new();
     for item in items {
         let name = item.file_name().ok_or("item has no usable name")?;
@@ -1482,8 +1483,15 @@ mod archive_tests {
         for name in names {
             std::fs::write(root.join(name), "del zip").unwrap();
         }
+        let inside = root.join("carpeta");
+        std::fs::create_dir(&inside).unwrap();
+        for name in ["A.txt", "Ā.txt"] {
+            std::fs::write(inside.join(name), name).unwrap();
+        }
+        let mut items: Vec<_> = names.iter().map(|name| root.join(name)).collect();
+        items.push(inside);
         let archive = root.join("v1.2.zip");
-        compress(&names.map(|name| root.join(name)), &root, &archive).unwrap();
+        compress(&items, &root, &archive).unwrap();
         // Explorer does not show entries stored as "./name"
         let listed = std::process::Command::new("tar.exe").arg("-tf").arg(&archive).output().unwrap().stdout;
         assert!(String::from_utf8_lossy(&listed).lines().any(|line| line == "-v.txt"));
@@ -1496,6 +1504,9 @@ mod archive_tests {
         assert_eq!(std::fs::read_to_string(root.join("v1.2").join("nota.txt")).unwrap(), "mío");
         for name in names {
             assert_eq!(std::fs::read_to_string(root.join("v1.2 (2)").join(name)).unwrap(), "del zip");
+        }
+        for name in ["A.txt", "Ā.txt"] {
+            assert_eq!(std::fs::read_to_string(root.join("v1.2 (2)").join("carpeta").join(name)).unwrap(), name);
         }
 
         let partial = root.join("parcial.zip");
