@@ -343,6 +343,18 @@ fn refresh() {
     });
 }
 
+// Apps instaladas según la última enumeración; una vieja se renueva sola y avisa por `launcher::apps_changed`.
+pub(crate) fn apps() -> Vec<App> {
+    if stale() {
+        refresh();
+    }
+    APPS.lock().unwrap().clone()
+}
+
+fn stale() -> bool {
+    LOADED_AT.lock().unwrap().is_none_or(|t| t.elapsed().as_secs() > REFRESH_AFTER_SECS)
+}
+
 // Un recurso de red puede tardar minutos en responder: su ícono es el glifo, nunca una consulta al shell.
 fn is_remote(open: &str) -> bool {
     use windows::Win32::Storage::FileSystem::GetDriveTypeW;
@@ -365,6 +377,26 @@ fn cache_icon(open: &str) {
     if let Some(icon) = unsafe { crate::dock::fetch_icon(open, 64) } {
         ICONS.lock().unwrap().get_or_insert_with(HashMap::new).insert(open.to_string(), icon);
     }
+}
+
+// Íconos por tipo (`kind:.pdf`, `kind:folder`): los da el registro, sin abrir el archivo. `true` si cargó alguno.
+pub(crate) fn cache_kind_icons(kinds: impl Iterator<Item = String>) -> bool {
+    use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
+    let mut loaded = false;
+    for kind in kinds {
+        let mut guard = ICONS.lock().unwrap();
+        let missing = !guard.get_or_insert_with(HashMap::new).contains_key(&kind);
+        drop(guard);
+        if missing {
+            let name = kind.trim_start_matches("kind:");
+            let attributes = if name == "folder" { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL };
+            if let Some(icon) = unsafe { crate::dock::kind_icon(name, attributes) } {
+                ICONS.lock().unwrap().get_or_insert_with(HashMap::new).insert(kind, icon);
+                loaded = true;
+            }
+        }
+    }
+    loaded
 }
 
 // Íconos de los lugares recién anclados, en un hilo propio: consultar el shell no debe frenar al llamador.
@@ -435,6 +467,7 @@ pub(crate) fn app_name(open: &str) -> Option<String> {
 }
 
 fn notify() {
+    crate::launcher::apps_changed();
     let h = HWND_ATOMIC.load(Ordering::Relaxed);
     if h != 0 {
         unsafe {
@@ -473,8 +506,7 @@ pub fn toggle(anchor: R, mon: (i32, i32, i32, i32), bottom: bool, scale: f32, th
         return close();
     }
     forget_saved();
-    let stale = LOADED_AT.lock().unwrap().is_none_or(|t| t.elapsed().as_secs() > REFRESH_AFTER_SECS);
-    if stale {
+    if stale() {
         refresh();
     }
     let (x, y) = position(anchor, mon, bottom, scale);
@@ -570,7 +602,7 @@ unsafe fn watch(h: HWND) {
     }
 }
 
-fn icon_pixels(open: &str, side: i32) -> Option<Vec<u32>> {
+pub(crate) fn icon_pixels(open: &str, side: i32) -> Option<Vec<u32>> {
     let guard = ICONS.lock().unwrap();
     Some(scale_icon(guard.as_ref()?.get(open)?, side))
 }
@@ -1051,6 +1083,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
     }
     match m {
         WM_NCDESTROY => crate::accessibility::destroy(h),
+        // Alt+F4: la ventana es una para toda la sesión, destruirla dejaría sin Inicio
+        WM_CLOSE => {
+            close();
+            return LRESULT(0);
+        }
         WM_TIMER if wp.0 == T_ANIM => {
             anim_tick(h);
             return LRESULT(0);

@@ -2364,11 +2364,112 @@ Describe 'Menu actions on the window in front' {
             $out = Join-Path $TestDrive 'out.txt'
             Remove-Item $out -ErrorAction SilentlyContinue
             $source = Join-Path $TestDrive 'case.ahk'
-            Set-Content $source ("#Requires AutoHotkey v2.0`n#NoTrayIcon`n#Warn All, StdOut`nout := '$out'`nSay(line) {`n    global out`n    FileAppend(line '``n', out)`n}`n$Body`nExitApp()`n" + (($Functions | ForEach-Object { Get-AhkFunction $_ }) -join "`n"))
+            Set-Content $source ("#Requires AutoHotkey v2.0`n#NoTrayIcon`n#Warn All, StdOut`nout := '$out'`nOnError((e, *) => (FileAppend('error: ' e.Message ' ' e.Extra ' line ' e.Line '``n', out), ExitApp(1)))`nSay(line) {`n    global out`n    FileAppend(line '``n', out)`n}`n$Body`nExitApp()`n" + (($Functions | ForEach-Object { Get-AhkFunction $_ }) -join "`n"))
             $process = Start-Process $script:AhkExe -ArgumentList '/ErrorStdOut', "`"$source`"" -PassThru -RedirectStandardOutput (Join-Path $TestDrive 'ahk.log')
             if (-not $process.WaitForExit(10000)) { $process.Kill(); throw 'AutoHotkey did not finish' }
             Get-Content $out
         }
+    }
+
+    It 'publishes any menu text as valid JSON with one index per action' {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        $json = Invoke-Ahk -Functions 'MenuJson', 'MenuHas', 'JsonText', 'PickerPreviewStale', 'FileMtime' -Body @'
+WinarchyText(text) => text
+opening := {actions: [], late: [], make: Map()}
+rows := MenuJson([
+    {text: 'Say "hi" C:\x' Chr(9) 'y' Chr(13) Chr(10) 'z ' Chr(0x1F680), hint: 'a"b\', action: 0},
+    {text: 'Group', header: true},
+    {text: 'Mine', icon: 0xE737, sub: [{text: 'On', current: true, hint: 'Active', action: 0}, {text: 'Later', sub: [], build: 1, late: 'windows'}]},
+    {text: 'Off', danger: true, action: 0},
+    {text: 'One', pic: 'C:\none\a.png', make: 'thumbs', source: '', action: 0},
+    {text: 'Two', pic: 'C:\none\b.png', make: 'thumbs', source: '', action: 0},
+    {text: 'Seen', pic: A_AhkPath, make: 'other', source: '', action: 0}], opening)
+FileAppend(rows, out, 'UTF-8')
+FileAppend('`n' opening.actions.Length ' ' opening.late[1].id ' ' opening.late[1].icon ' ' opening.make.Count ' ' opening.make.Has('thumbs'), out, 'UTF-8')
+'@
+        $rows = $json[0] | ConvertFrom-Json
+        $rows[0].text | Should -BeExactly "Say `"hi`" C:\x y z $([char]::ConvertFromUtf32(0x1F680))"
+        $rows[0].hint | Should -BeExactly 'a"b\'
+        $rows[1].header | Should -BeTrue
+        $rows[2].kids[0].current | Should -BeTrue
+        $rows[2].kids[0].PSObject.Properties.Name | Should -Not -Contain 'hint'
+        $rows[2].kids[1].late | Should -Be 'windows'
+        @($rows[0].run, $rows[2].kids[0].run, $rows[3].run) | Should -Be @(0, 1, 2)
+        $rows[3].danger | Should -BeTrue
+        $rows[4].pic | Should -BeExactly 'C:\none\a.png'
+        $json[1] | Should -Be "6 windows $(0xE737) 1 1" -Because 'only the missing pictures are made, once per command'
+    }
+
+    It 'runs only the choice of the menu that is open, once, and never a dangerous one without its confirmation' {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        Invoke-Ahk -Functions 'MenuRun', 'MenuHas' -Body @'
+WLog(text) => 0
+Attempt(what, choice, turn) {
+    MenuRun(choice, turn)
+    Sleep(30)
+    Say(what)
+}
+Open() {
+    global MenuOpening
+    MenuOpening := {turn: 7, actions: [{text: 'a', action: (*) => Say('ran a')}, {text: 'b', danger: true, action: (*) => Say('ran b')}]}
+}
+MenuOpening := ''
+Attempt('nothing open', 0, 7)
+Open()
+Attempt('older opening', 0, 6)
+Attempt('unknown index', 2 << 1, 7)
+Attempt('huge index', 0x7FFFFFFF, 7)
+Attempt('unconfirmed', 1 << 1, 7)
+Attempt('confirmed', (1 << 1) | 1, 7)
+Attempt('again', (1 << 1) | 1, 7)
+Open()
+Attempt('plain', 0, 7)
+'@ | Should -Be @('nothing open', 'older opening', 'unknown index', 'huge index', 'unconfirmed', 'ran b', 'confirmed', 'again', 'ran a', 'plain')
+    }
+
+    It 'opens the fallback once when <Case>' -ForEach @(
+        @{ Case = 'the shell cannot be reached'; Sent = 0; Shown = 0; Expected = @('sent', 'fallback') }
+        @{ Case = 'the shell takes the request but never opens'; Sent = 1; Shown = 0; Expected = @('sent', 'fallback') }
+        @{ Case = 'never, because the shell opened'; Sent = 1; Shown = 1; Expected = @('sent') }
+    ) {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        Invoke-Ahk -Functions 'OpenShellMenu', 'MenuFallback', 'MenuShown', 'MenuFill', 'MakePreviews', 'MenuJson', 'MenuHas', 'JsonText', 'PickerPreviewStale', 'FileMtime' -Body @"
+Winarchy(args, notify := true) => 0
+MenuOpening := '', MenuHeld := ''
+WLog(text) => 0
+LetForeground(pid) => 0
+GetShellPid() => 0
+ShellIsland(cmd, extra := '') {
+    Say('sent')
+    if $Shown
+        MenuShown(1, MenuOpening.turn)
+    return $Sent
+}
+OpenShellMenu('all', [{text: 'a', action: 0}], [], (*) => Say('fallback'))
+Sleep(700)
+"@ | Should -Be $Expected
+    }
+
+    It 'sends late rows only to the menu that asked for them, and empty ones when they do not fit' {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        Invoke-Ahk -Functions 'MenuFill', 'MakePreviews', 'MenuJson', 'MenuHas', 'JsonText', 'PickerPreviewStale', 'FileMtime' -Body @'
+Winarchy(args, notify := true) => Say('make ' args)
+ShellIsland(cmd, extra := '') {
+    Say(InStr(extra, '"items":[]') ? 'empty' : 'rows')
+    return refuse = 0
+}
+refuse := 0
+Late(build) => {turn: 7, actions: [], make: Map('thumbs', true), late: [{id: 'window', icon: 0, build: build}]}
+Replace() {
+    global MenuOpening := ''
+    return [{text: 'late', action: 0}]
+}
+MenuFill(MenuOpening := Late(() => [{text: 'x', action: 0}]))
+refuse := 1
+MenuFill(MenuOpening := Late(() => [{text: 'x', action: 0}]))
+MenuFill(MenuOpening := Late(Replace))
+Say('end')
+'@ | Should -Be @('make thumbs', 'rows', 'rows', 'empty', 'end')
     }
 
     It 'detects a <Case> wallpaper preview in the direct AHK picker' -ForEach @(
@@ -4163,7 +4264,7 @@ Describe 'native shell guardrails' {
         $root = Split-Path $PSScriptRoot -Parent
         $ahk = Get-Content (Join-Path $root 'config\ahk\winarchy.ahk') -Raw
         $island = [regex]::Match($ahk, '(?ms)^ShellIsland\(.*?^\}').Value
-        $island | Should -Match "(?s)if !DllCall\('WaitNamedPipeW', 'str', pipeName, 'uint', 250, 'int'\)\s+return false\s+pipe := DllCall\('CreateFileW', 'str', pipeName, 'uint', 0x40000000, 'uint', 0, 'ptr', 0, 'uint', 3, 'uint', 0, 'ptr', 0, 'ptr'\)\s+if pipe = -1\s+return false"
+        $island | Should -Match "(?s)if !DllCall\('WaitNamedPipeW', 'str', pipeName, 'uint', 250, 'int'\)\s+return false\s+pipe := DllCall\('CreateFileW', 'str', pipeName, 'uint', 0x40000000, 'uint', 0, 'ptr', 0, 'uint', 3, 'uint', 0, 'ptr', 0, 'ptr'\)\s+if pipe != -1\s+break\s+\}\s+if pipe = -1\s+return false.*SetNamedPipeHandleState', 'ptr', pipe, 'uint\*', 1,"
         $island | Should -Not -Match 'FileOpen\('
     }
 
@@ -4172,7 +4273,7 @@ Describe 'native shell guardrails' {
         $ahk = Get-Content (Join-Path $root 'config\ahk\winarchy.ahk') -Raw
         $island = [regex]::Match($ahk, '(?ms)^ShellIsland\(.*?^\}').Value
         $island | Should -Match ([regex]::Escape('payload := ''{"v":1,"id":1,"cmd":"'' cmd ''"'' extra ''}'' Chr(10)'))
-        $island | Should -Match "(?s)try \{\s+payload := [^\r\n]+\s+byteCount := StrPut\(payload, 'UTF-8'\) - 1\s+data := Buffer\(byteCount \+ 1\)\s+StrPut\(payload, data, 'UTF-8'\)\s+written := 0\s+return DllCall\('WriteFile', 'ptr', pipe, 'ptr', data, 'uint', byteCount, 'uint\*', &written, 'ptr', 0, 'int'\) && written = byteCount\s+\} finally \{\s+DllCall\('CloseHandle', 'ptr', pipe\)\s+\}"
+        $island | Should -Match "(?s)try \{\s+payload := [^\r\n]+\s+byteCount := StrPut\(payload, 'UTF-8'\) - 1\s+if byteCount > 0x10000[^\r\n]*\s+return false\s+data := Buffer\(byteCount \+ 1\)\s+StrPut\(payload, data, 'UTF-8'\)\s+written := 0\s+return DllCall\('WriteFile', 'ptr', pipe, 'ptr', data, 'uint', byteCount, 'uint\*', &written, 'ptr', 0, 'int'\) && written = byteCount\s+\} finally \{\s+DllCall\('CloseHandle', 'ptr', pipe\)\s+\}"
     }
 
     It 'recovers a hung native shell with a bounded UI probe and restores taskbars before relaunch' {
@@ -6567,7 +6668,7 @@ Describe 'Winarchy menu offers only what works' {
     It 'shows the tray, hibernate and screensaver only when they can work' {
         $menu = Get-AhkFunction 'WinarchyMenuItems'
         $menu | Should -Not -Match "text:'Apps'"
-        $menu | Should -Match "if GetShellPid\(\) && FileExist\(StateDir '\\bar-dock'\)\s+items\.InsertAt\(1, \{text:'System tray'"
+        $menu | Should -Match "if GetShellPid\(\) && FileExist\(StateDir '\\bar-dock'\)\s+own\.InsertAt\(1, \{text:'System tray'"
         $system = Get-AhkFunction 'WinarchySysItems'
         $system | Should -Match "IsPwrHibernateAllowed', 'uchar'\)\s+items\.InsertAt\(3, \{text:'Hibernate'"
         $system | Should -Match "if ScreensaverPath\(\)\s+items\.InsertAt\(2, \{text:'Screensaver'"
@@ -6619,7 +6720,7 @@ Describe 'Winarchy menu offers only what works' {
 
     It 'sends any text to the island as valid JSON' {
         if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
-        $function = Get-AhkFunction 'Notice'
+        $function = (Get-AhkFunction 'Notice'), (Get-AhkFunction 'JsonText') -join "`n"
         $script = Join-Path $TestDrive 'notice.ahk'
         $out = Join-Path $TestDrive 'notice.json'
         Set-Content $script @"

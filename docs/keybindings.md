@@ -8,8 +8,8 @@
 | `SUPER+Return` | WezTerm (the default terminal) |
 | `SUPER+D` | Show/restore the desktop (only when Winarchy is the session shell; Explorer handles it otherwise) |
 | `Win` (tap) | Start menu (session shell only): pinned apps and pinned folders/files (drop them on the dock logo; right-click or Shift+F10 to unpin), all apps, search by typing, power menu. Right-click an app (here or on the dock) to run it as administrator, or `Ctrl+Shift`+click it (here `Ctrl+Shift+Enter` too); Store apps do not offer it. Clicking the dock logo opens the same menu. Outside the session shell it opens Flow Launcher |
-| `SUPER+Space` | Flow Launcher — applications and Winarchy's own commands in one search |
-| `SUPER+S` | File search — Flow scoped to Everything (`f ` prefix), replaces Windows Search |
+| `SUPER+Space` | Launcher: apps, the window in front and every Winarchy action in one search, drawn by the native shell. Type to search, `Enter` runs, `→`/`←` go in and out of a submenu, `Esc` undoes one step. Restart, shut down, sign out, updates and quitting ask for a second `Enter`. Without the shell (YASB, or if it does not answer) it opens Flow Launcher |
+| `SUPER+S` | Search files and folders by name through Everything, inside the same menu; `SUPER+Space` shows them too, under apps and actions. `Enter` opens, `Ctrl+Enter` lists the rest: open its location, copy its path, run it as administrator. Same fallback: Flow scoped to files |
 | `SUPER+Shift+Return` or `SUPER+Shift+B` | Default browser |
 | `SUPER+Shift+F`, `SUPER+E` | Winarchy Files if installed (`winarchy files` installs it), else Explorer |
 | `SUPER+N` | Notification center (Windows native; with the Winarchy session shell it opens or closes the shell's own panel, as the dock clock does) |
@@ -24,7 +24,7 @@
 | Keybinding | Action |
 |---|---|
 | `SUPER+Alt+R` | Run dialog (Win+R is retile; works without Explorer) |
-| `SUPER+Alt+Space` | Winarchy menu (This window/System tray/Appearance/Reload/Doctor/Update/System/Quit) — same content as right-clicking the tray icon, or the rightmost button on the YASB bar |
+| `SUPER+Alt+Space` | Winarchy menu (This window/Appearance/Capture/Tiling/Bar/Winarchy/Windows tools/Update/System) — same content as right-clicking the tray icon, or the rightmost button on the YASB bar |
 | `Ctrl+Shift+Esc` | Task manager: Argus (`winget install Ray-lea.Argus`) if installed, else the Windows one |
 | `SUPER+Esc` | System / power submenu directly (Lock/Screensaver/Sleep/Hibernate/Switch user/Sign out/Restart/Shut down/Project; Screensaver and Hibernate only when the machine has them). Restart and Shut down let Windows sign you in locked on the next boot, so startup apps load before you unlock (Settings > Accounts > Sign-in options > "Use my sign-in info"); other apps reopen only if "Automatically save my restartable apps" is on, as in the Windows menu |
 
@@ -32,9 +32,9 @@ In the Winarchy menu, the system menu, the keybindings viewer and the theme and 
 `End` jump to the first and last selectable entry while the search box is empty.
 
 Typing `app ` in Flow Launcher scopes it to the `Program` plugin
-(action keyword `app`), and `SUPER+S` opens it pre-scoped to the `Explorer` plugin's
+(action keyword `app`), and typing `f ` (what `SUPER+S` does when the shell is not there) to the `Explorer` plugin's
 file search on the Everything engine (action keyword `f`, files only). `Set-WinarchyFlowKeywords` adds both
-additively — the default `*` stays, so plain `SUPER+Space` keeps searching
+additively — the default `*` stays, so plain Flow keeps searching
 everything. This mirrors Omarchy's Walker-based Apps list without curating a
 manual app list: Flow already indexes installed programs.
 
@@ -236,10 +236,8 @@ End task is not offered for Store apps, Explorer or Winarchy's own session proce
 when the process also owns another dock cell (a browser and its installed web apps).
 
 ## Differences vs Omarchy
-- The layout follows Omarchy 4.5, except the launcher pair: Omarchy's `SUPER+Space` menu
-  holds apps and settings in one place, and here that role is Flow unscoped (apps plus
-  Winarchy's commands), so Flow stays on `SUPER+Space` and the nested menu on
-  `SUPER+Alt+Space`; the apps-only view is `app ` typed in Flow. Windows'
+- The layout follows Omarchy 4.5. As in Omarchy, `SUPER+Space` holds apps and settings in one
+  place; `SUPER+Alt+Space` is the same menu without the apps. Windows'
   native keyboard layout switcher on `Win+Space` is **overridden** — use the language bar if needed.
 - Keys Omarchy 4.5 assigns to things Winarchy does not have (Maps, Photos, Signal, Docker,
   Omawrite, Activity on `SUPER+Shift+S/P/G/D/W/T`) keep Winarchy's own actions (ShareX

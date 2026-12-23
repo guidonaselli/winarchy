@@ -54,6 +54,8 @@ impl Mode {
 pub const WM_CYCLE_MODE: u32 = 0x8000 + 21;
 pub const WM_LAYOUT_MENU: u32 = 0x8000 + 22;
 pub const WM_SWITCHER_PICK: u32 = 0x8000 + 23;
+pub const WM_MENU_SHOWN: u32 = 0x8000 + 24;
+pub const WM_MENU_RUN: u32 = 0x8000 + 25;
 
 fn ahk_window() -> Option<HWND> {
     use windows::core::w;
@@ -320,6 +322,10 @@ pub fn layout_menu(switch_to: Option<(usize, usize)>, root: std::path::PathBuf) 
 }
 
 pub fn tell_ahk(message: u32, wparam: usize) {
+    tell_ahk_with(message, wparam, 0);
+}
+
+pub fn tell_ahk_with(message: u32, wparam: usize, lparam: isize) {
     use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, GetWindowThreadProcessId};
     if let Some(h) = ahk_window() {
         unsafe {
@@ -327,7 +333,7 @@ pub fn tell_ahk(message: u32, wparam: usize) {
             let mut pid = 0;
             GetWindowThreadProcessId(h, Some(&mut pid));
             let _ = AllowSetForegroundWindow(pid);
-            let _ = PostMessageW(h, message, WPARAM(wparam), LPARAM(0));
+            let _ = PostMessageW(h, message, WPARAM(wparam), LPARAM(lparam));
         }
     }
 }

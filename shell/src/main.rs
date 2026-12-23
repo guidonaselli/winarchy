@@ -24,6 +24,7 @@ mod center_model;
 mod center_paint;
 mod text;
 mod center_view;
+mod everything;
 mod extras;
 mod rescue;
 mod i18n;
@@ -32,6 +33,8 @@ mod layout;
 mod menu;
 mod metrics;
 mod komorebi;
+mod launcher;
+mod launcher_model;
 mod pill_access;
 mod pipe;
 mod spirit;
@@ -91,6 +94,9 @@ const WM_UWPHOST_DEGRADED: u32 = WM_APP + 178;
 const WM_VOLUME: u32 = WM_APP + 46;
 const WM_CMD_SWITCHER_SHOW: u32 = WM_APP + 100;
 const WM_CMD_SWITCHER_HIDE: u32 = WM_APP + 101;
+const WM_CMD_MENU_OPEN: u32 = WM_APP + 103;
+const WM_CMD_MENU_FILL: u32 = WM_APP + 104;
+const WM_CMD_MENU_RELEASE: u32 = WM_APP + 105;
 const WM_CMD_DOCK_PIN: u32 = WM_APP + 43;
 const WM_CMD_FOCUS_WINDOW: u32 = WM_APP + 102;
 const WM_EXPAND: u32 = WM_APP + 5;
@@ -1015,6 +1021,7 @@ unsafe fn tick_inner() {
         center::set_theme(theme);
         tray_flyout::set_theme(theme);
         switcher::set_theme(theme);
+        launcher::set_theme(theme);
         desktop::set_fallback_color(&theme.background);
         if with(|s| s.session_shell) { tray_notifications::update_theme(theme.clone()); }
         match dock_change(*was_dock, *has_dock) {
@@ -1100,6 +1107,18 @@ unsafe extern "system" fn strip_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
         }
         WM_CMD_START => {
             dock::open_start();
+            LRESULT(0)
+        }
+        WM_CMD_MENU_OPEN => {
+            launcher::show();
+            LRESULT(0)
+        }
+        WM_CMD_MENU_RELEASE => {
+            launcher::key_released();
+            LRESULT(0)
+        }
+        WM_CMD_MENU_FILL => {
+            launcher::fill();
             LRESULT(0)
         }
         WM_CMD_SWITCHER_SHOW => {
@@ -1704,6 +1723,7 @@ fn main() {
             komorebi::spawn_komorebi_watch(root.clone());
             rescue::spawn(root.clone());
         }
+        launcher::init(&theme);
         ics::spawn_feed(theme_path.clone());
         extras::spawn_weather(theme_path);
         accessibility::create(pill, tr(K::BarName), accesskit::Role::Toolbar);
@@ -1742,6 +1762,9 @@ fn main() {
                 pipe::Command::Start => WM_CMD_START,
                 pipe::Command::Notifications => WM_CMD_NOTIFICATIONS,
                 pipe::Command::TrayDismiss => WM_CMD_TRAY_DISMISS,
+                pipe::Command::MenuOpen => WM_CMD_MENU_OPEN,
+                pipe::Command::MenuFill => WM_CMD_MENU_FILL,
+                pipe::Command::MenuRelease => WM_CMD_MENU_RELEASE,
                 pipe::Command::SwitcherShow => WM_CMD_SWITCHER_SHOW,
                 pipe::Command::SwitcherHide => WM_CMD_SWITCHER_HIDE,
                 pipe::Command::ToggleDesktop => WM_CMD_TOGGLE_DESKTOP,

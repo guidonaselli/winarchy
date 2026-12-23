@@ -136,6 +136,24 @@ pub unsafe fn assert_same_on_a_larger_surface(hwnd: HWND, mut paint: impl FnMut(
     release(hwnd);
 }
 
+/// Vuelca píxeles a un BMP sobre un fondo liso, para mirar lo pintado.
+#[cfg(test)]
+pub fn write_bmp(path: &std::path::Path, buf: &[u32], (w, h): (i32, i32), backdrop: u32) {
+    let mut file = Vec::with_capacity(54 + buf.len() * 4);
+    file.extend_from_slice(b"BM");
+    for v in [54 + (w * h * 4), 0, 54, 40, w, -h] {
+        file.extend_from_slice(&v.to_le_bytes());
+    }
+    file.extend_from_slice(&[1, 0, 32, 0]);
+    file.extend_from_slice(&[0; 24]);
+    for p in buf {
+        let mut under = 0xFF00_0000 | backdrop;
+        crate::dock::blend(&mut under, *p);
+        file.extend_from_slice(&under.to_le_bytes());
+    }
+    std::fs::write(path, file).unwrap();
+}
+
 #[cfg(test)]
 #[path = "surface_tests.rs"]
 mod tests;
