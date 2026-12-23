@@ -1,7 +1,7 @@
 # Start-SessionAutostart.ps1 — lo que Explorer hace al iniciar sesión y la shell de Winarchy no:
 # ejecutar Run/RunOnce (HKCU y HKLM) y las carpetas Startup, respetando StartupApproved.
 # Una vez por inicio de sesión (-Identity); no relanza lo que ya corre.
-param([Parameter(Mandatory)][string]$Identity, [int]$DelaySeconds = 3)
+param([Parameter(Mandatory)][string]$Identity, [int]$WaitSeconds = 8)
 
 $ErrorActionPreference = 'Continue'
 $root = Split-Path $PSScriptRoot -Parent
@@ -10,7 +10,10 @@ $done = Join-Path $root "state\session-autostart-$sessionId"
 if ((Test-Path -LiteralPath $done) -and ((Get-Content -LiteralPath $done -Raw).Trim() -eq $Identity)) { return }
 New-Item -ItemType Directory -Path (Split-Path $done) -Force | Out-Null
 Set-Content -LiteralPath $done -Value $Identity -Encoding ASCII
-Start-Sleep -Seconds $DelaySeconds
+# después de komorebi, para que cada ventana nazca en su lugar; sin komorebi se arranca igual
+$deadline = (Get-Date).AddSeconds($WaitSeconds)
+while ((Get-Date) -lt $deadline -and -not ((Get-Process -Name komorebi -ErrorAction SilentlyContinue) -and
+        (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'komorebi\komorebi.sock')))) { Start-Sleep -Milliseconds 200 }
 
 $log = Join-Path $root 'state\session-autostart.log'
 if ((Test-Path $log) -and (Get-Item $log).Length -gt 512KB) { Move-Item $log "$log.1" -Force -ErrorAction SilentlyContinue }

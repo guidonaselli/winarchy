@@ -1298,10 +1298,10 @@ ShellBootUntil := 0
 SetTimer(ShellWatch, 5000)
 ; Sin Explorer nadie ejecuta Run/RunOnce ni Startup: la shell de sesión lo delega acá, una vez por inicio de sesión.
 SessionAutostartTries := 0
-SetTimer(SessionAutostart, 5000)
+SetTimer(SessionAutostart, 500)
 SessionAutostart() {
     global ShellSessionMarker, ShellLogonIdentity, RepoRoot, SessionAutostartTries
-    if ++SessionAutostartTries > 12 {
+    if ++SessionAutostartTries > 120 {
         SetTimer(SessionAutostart, 0)
         return
     }

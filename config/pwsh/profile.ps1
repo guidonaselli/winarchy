@@ -28,52 +28,28 @@ if (Get-Module PSReadLine) {
 
 # --- Aliases modernos: eza / bat --------------------------------------------------
 $script:winarchyPaths = [System.Environment]::GetEnvironmentVariable('PATH').Split(';')
-function script:Test-WinarchyBin([string]$Name) {
+function script:Find-WinarchyBin([string]$Name) {
     foreach ($p in $script:winarchyPaths) {
-        if ($p -and [System.IO.File]::Exists([System.IO.Path]::Combine($p, "$Name.exe"))) { return $true }
+        if ($p) {
+            $exe = [System.IO.Path]::Combine($p, "$Name.exe")
+            if ([System.IO.File]::Exists($exe)) { return $exe }
+        }
     }
-    return $false
 }
 
-if (Test-WinarchyBin 'eza') {
+if (Find-WinarchyBin 'eza') {
     function ls { eza --group-directories-first --icons @args }
     function ll { eza -l --group-directories-first --icons --git @args }
     function la { eza -la --group-directories-first --icons --git @args }
     function lt { eza --tree --level=2 --icons @args }
 }
-if (Test-WinarchyBin 'bat') {
+if (Find-WinarchyBin 'bat') {
     Set-Alias -Name cat -Value bat -Option AllScope -Force
 }
 
-# Los scripts de init de zoxide/starship son estáticos por versión del binario:
-# se cachean en state\pwsh-init\ para no pagar el spawn del binario en cada shell.
-# Devuelve la ruta del script cacheado (hay que dot-sourcearlo en el scope del
-# profile: hacerlo dentro de la función perdería las definiciones del init).
-function script:Get-WinarchyToolInit {
-    param([string]$Tool, [string[]]$InitArgs)
-    $cacheDir = Join-Path $PSScriptRoot '..\..\state\pwsh-init'
-    $cache = Join-Path $cacheDir "$Tool.ps1"
-    if ([System.IO.File]::Exists($cache)) {
-        return $cache
-    }
-    $exe = Get-Command $Tool -CommandType Application -ErrorAction SilentlyContinue |
-        Select-Object -First 1
-    if (-not $exe) { return $null }
-    try {
-        [System.IO.Directory]::CreateDirectory($cacheDir) | Out-Null
-        & $exe.Source @InitArgs | Set-Content -Path $cache -Encoding utf8NoBOM
-        return $cache
-    }
-    catch { return $null }
-}
-
-# --- zoxide: cd inteligente (z / zi) ----------------------------------------------
-$winarchyInit = Get-WinarchyToolInit -Tool zoxide -InitArgs @('init', 'powershell')
-if ($winarchyInit) { try { . $winarchyInit } catch { } }
-
 # --- fzf: Ctrl+R historial difuso, Ctrl+T archivos --------------------------------
 # Invocación directa a fzf.exe: 0 ms de overhead al inicio y sin el freeze (~460 ms) de PSFzf.
-if (Test-WinarchyBin 'fzf') {
+if (Find-WinarchyBin 'fzf') {
     try {
         Set-PSReadLineKeyHandler -Key 'Ctrl+t' -ScriptBlock {
             $selected = (& fzf.exe)
@@ -97,9 +73,44 @@ if (Test-WinarchyBin 'fzf') {
     catch { }
 }
 
-# --- starship: prompt themeado (al final, para que nada lo pise) --------------------
+# Los scripts de init de starship/zoxide se cachean en state\pwsh-init\ para no pagar el
+# spawn del binario en cada shell; se rehacen si cambió el binario o este archivo.
+# Devuelve la ruta (hay que dot-sourcearla en el scope del profile: hacerlo dentro de la
+# función perdería las definiciones del init).
+function script:Get-WinarchyToolInit {
+    param([string]$Tool, [string[]]$InitArgs)
+    $exe = Find-WinarchyBin $Tool
+    if (-not $exe) { return $null }
+    $cache = [System.IO.Path]::GetFullPath("$PSScriptRoot\..\..\state\pwsh-init\$Tool.ps1")
+    $made = [System.IO.File]::GetLastWriteTimeUtc($cache)
+    if ($made -gt [System.IO.File]::GetLastWriteTimeUtc($exe) -and $made -gt [System.IO.File]::GetLastWriteTimeUtc($PSCommandPath)) { return $cache }
+    $encoding = [Console]::OutputEncoding
+    try {
+        [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+        $init = (& $exe @InitArgs) -join "`n"
+        if (-not $init) { return $null }
+        if ($Tool -eq 'starship') {
+            # el init lanza starship en cada apertura solo para pedir este texto fijo
+            $text = "'" + ((& $exe prompt --continuation) -join "`n").Replace("'", "''") + "'"
+            $init = [regex]::Replace($init, '(?s)Invoke-Native -Executable [^\n]+ -Arguments @\(\s*"prompt",\s*"--continuation"\s*\)', { $text })
+        }
+        [System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($cache)) | Out-Null
+        [System.IO.File]::WriteAllText("$cache.$PID", $init)
+        [System.IO.File]::Move("$cache.$PID", $cache, $true)
+        return $cache
+    }
+    catch { return $null }
+    finally { [Console]::OutputEncoding = $encoding }
+}
+
+# --- starship: prompt themeado -----------------------------------------------------
 $env:STARSHIP_CONFIG = Join-Path $PSScriptRoot 'starship.toml'
 $winarchyInit = Get-WinarchyToolInit -Tool starship -InitArgs @('init', 'powershell', '--print-full-init')
+if ($winarchyInit) { try { . $winarchyInit } catch { } }
+
+# --- zoxide: cd inteligente (z / zi) -----------------------------------------------
+# después de starship: aprende las carpetas envolviendo el prompt, y starship lo reemplaza entero
+$winarchyInit = Get-WinarchyToolInit -Tool zoxide -InitArgs @('init', 'powershell')
 if ($winarchyInit) { try { . $winarchyInit } catch { } }
 
 # --- Override del usuario (puede redefinir todo lo anterior) -------------------------

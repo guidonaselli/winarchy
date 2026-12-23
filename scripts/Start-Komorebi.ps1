@@ -98,7 +98,8 @@ $overallDeadline = (Get-Date).AddMinutes(5)
 while ((Get-Date) -lt $overallDeadline -and -not (Test-ShellReady)) {
     Start-Sleep -Milliseconds 500
 }
-Start-Sleep -Seconds 2
+# Explorer sigue armando el escritorio un rato después de tomar foreground; la shell Winarchy no lo toma
+if (Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object SessionId -eq $sessionId) { Start-Sleep -Seconds 2 }
 
 # 2) Intentos con presupuesto de tiempo: revalidar el shell, bajar el lock timeout,
 #    lanzar oculto y verificar que sobrevive >8s. Reintentamos hasta $overallDeadline.
