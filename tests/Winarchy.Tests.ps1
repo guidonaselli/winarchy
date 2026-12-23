@@ -5166,14 +5166,14 @@ Describe 'Install-WinarchyFilesRuntime' {
         $package = New-Item -ItemType Directory (Join-Path $TestDrive 'Packages\Microsoft.WindowsAppRuntime.2_Microsoft.Winget.Source_8wekyb3d8bbwe')
         InModuleScope Winarchy -Parameters @{ package = $package.FullName; packages = $package.Parent.FullName } {
             param($package, $packages)
-            Mock Start-Process { [pscustomobject]@{ ExitCode = 0 } }
+            Mock Start-Process { [pscustomobject]@{ ExitCode = 0 } | Add-Member -PassThru ScriptMethod WaitForExit { $true } }
             Install-WinarchyFilesRuntime -Packages $packages
             Should -Invoke Start-Process -Times 0 -Exactly
             Set-Content (Join-Path $package 'windowsappruntimeinstall-x64.exe') 'x'
             Install-WinarchyFilesRuntime -Packages $packages
             Should -Invoke Start-Process -Times 1 -Exactly -ParameterFilter { $FilePath -like '*windowsappruntimeinstall-x64.exe' -and $ArgumentList -eq '--quiet' }
             Mock Write-WinarchyWarn { }
-            Mock Start-Process { [pscustomobject]@{ ExitCode = 5 } }
+            Mock Start-Process { [pscustomobject]@{ ExitCode = 5 } | Add-Member -PassThru ScriptMethod WaitForExit { $true } }
             Install-WinarchyFilesRuntime -Packages $packages
             Mock Start-Process { throw 'blocked' }
             { Install-WinarchyFilesRuntime -Packages $packages } | Should -Not -Throw
