@@ -611,7 +611,9 @@ fn shown(l: &Launcher) -> std::ops::Range<usize> {
 }
 
 fn footer(l: &Launcher) -> String {
-    if l.armed {
+    // con lo elegido fuera de la vista, Enter solo lo muestra
+    let seen = shown(l).contains(&l.sel);
+    if l.armed && seen {
         return t(K::MenuKeysArmed).to_owned();
     }
     let keys = t(if l.searching() {
@@ -621,7 +623,7 @@ fn footer(l: &Launcher) -> String {
     } else {
         K::MenuKeysInside
     });
-    let chosen = l.selected().map(|r| l.entry(r));
+    let chosen = l.selected().filter(|_| seen).map(|r| l.entry(r));
     let open = chosen.map(|_| t(K::MenuKeysOpen));
     let more = chosen.filter(|e| has_more(e)).map(|_| t(K::MenuMore));
     open.into_iter().chain([keys]).chain(more).collect::<Vec<_>>().join("   ")
