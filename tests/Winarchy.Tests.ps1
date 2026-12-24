@@ -2475,14 +2475,22 @@ WinarchyMenuItemsWithUser() => [{text: 'Apps'}]
 ToggleFlow(*) => Say('flow')
 ToggleFlowScoped(prefix) => Say('flow [' prefix ']')
 EnvSet('LOCALAPPDATA', A_ScriptDir '\fallback')
+Full := false
+FullscreenInFront() => Full
 FallbackLauncher()
+FallbackLauncher()
+Say('closed ' (Shown = ''))
+FallbackLauncher('f ')
 FallbackLauncher('f ')
 Say('closed ' (Shown = ''))
+Full := true
+FallbackLauncher()
+Say('over a game ' (Shown != ''))
 DirCreate(A_ScriptDir '\fallback\FlowLauncher')
 FileAppend('', A_ScriptDir '\fallback\FlowLauncher\Flow.Launcher.exe')
 FallbackLauncher()
 FallbackLauncher('f ')
-'@ | Should -Be @('palette all 1', 'closed 1', 'flow', 'flow [f ]')
+'@ | Should -Be @('palette all 1', 'closed 1', 'palette files 1', 'closed 1', 'over a game 0', 'flow', 'flow [f ]')
     }
 
     It 'opens the menu on Files, whose only row asks before turning the search on' {

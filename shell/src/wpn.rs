@@ -289,10 +289,12 @@ impl Toast {
 }
 
 // Cada copia puede traer la misma imagen en un temporal propio; una que ya no está no distingue nada.
+// Solo se leen discos fijos: uno de red caído dejaría esperando a quien pide el panel.
 fn same_image(a: Option<&str>, b: Option<&str>) -> bool {
     let (Some(a), Some(b)) = (a, b) else { return a == b };
+    let fixed = |path: &str| matches!(path.as_bytes(), [letter, b':', ..] if fixed_drive(*letter));
     let size = |path| std::fs::metadata(path).map(|m| m.len());
-    a == b || match (size(a), size(b)) {
+    a == b || fixed(a) && fixed(b) && match (size(a), size(b)) {
         (Ok(x), Ok(y)) => x == y && matches!((std::fs::read(a), std::fs::read(b)), (Ok(x), Ok(y)) if x == y),
         _ => true,
     }
