@@ -162,3 +162,51 @@ fn a_zip64_with_more_than_65535_entries_lists_all_of_them() {
     assert_eq!(archive.entries()[65_599].path, ["65599"]);
     assert_eq!(archive.cost(None).files, 65_600);
 }
+
+// Skipped where the tool is not installed.
+#[test]
+fn reads_what_7zip_winrar_and_explorer_make() {
+    let seven = format!(r"{}\scoop\apps\7zip\current\7z.exe", std::env::var("USERPROFILE").unwrap_or_default());
+    let temp = Temp::new();
+    let source = temp.root.join("src");
+    let files = [("añejo.txt", b"first".repeat(300)), ("two.txt", b"second".repeat(300))];
+    std::fs::create_dir(&source).unwrap();
+    for (name, bytes) in &files {
+        std::fs::write(source.join(name), bytes).unwrap();
+    }
+    let run = |program: &str, args: &[&str]| {
+        let done = std::process::Command::new(program).current_dir(&source).args(args).output().unwrap();
+        assert!(done.status.success(), "{program} {args:?}: {}", String::from_utf8_lossy(&done.stdout));
+    };
+    let check = |archive: &str, passwords: &[&str]| {
+        let owned: Vec<String> = passwords.iter().map(|p| p.to_string()).collect();
+        let into = Temp::new();
+        let opened = Archive::open(&temp.root.join(archive), &owned, false, &Control::default()).unwrap();
+        extract(&into, &opened, passwords).unwrap();
+        let expected: Vec<_> = files.iter().map(|(n, b)| (*n, Some(b.as_slice()))).collect();
+        assert!(snapshot(&into.dest) == tree(&expected), "{archive}");
+    };
+    if std::path::Path::new(&seven).exists() {
+        run(&seven, &["a", "../one.zip", "añejo.txt", "-pone", "-mem=AES256"]);
+        run(&seven, &["a", "../one.zip", "two.txt", "-ptwo", "-mem=ZipCrypto"]);
+        check("one.zip", &["one", "two"]);
+        run(&seven, &["a", "../seven.7z", ".", "-pone", "-mhe=on"]);
+        check("seven.7z", &["one"]);
+        run(&seven, &["a", "../oem.zip", ".", "-mcu=off"]);
+        check("oem.zip", &[]);
+    }
+    let winrar = r"C:\Program Files\WinRAR\WinRAR.exe";
+    if std::path::Path::new(winrar).exists() {
+        run(winrar, &["a", "-ibck", "-r", "-cfg-", "-afzip", "../winrar.zip", "*"]);
+        check("winrar.zip", &[]);
+    }
+    // the engine behind "Send to > Compressed folder"
+    let script = "$z = $args[0]; Set-Content -LiteralPath $z -Value ('PK' + [char]5 + [char]6 + \"$([char]0)\" * 18) -Encoding ascii -NoNewline; \
+                  $s = New-Object -ComObject Shell.Application; $t = $s.NameSpace($z); \
+                  foreach ($f in Get-ChildItem -LiteralPath $args[1]) { $n = $t.Items().Count; $t.CopyHere($f.FullName, 4); \
+                  while ($t.Items().Count -eq $n) { Start-Sleep -Milliseconds 100 } }; Start-Sleep 1";
+    let zip = temp.root.join("explorer.zip");
+    let file = temp.file("zip.ps1", format!("\u{feff}{script}").as_bytes());
+    run("powershell", &["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file.to_str().unwrap(), zip.to_str().unwrap(), source.to_str().unwrap()]);
+    check("explorer.zip", &[]);
+}
