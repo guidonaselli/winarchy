@@ -137,7 +137,7 @@ pub fn open(path: &Path) -> Archive {
 pub fn run(temp: &Temp, archive: &Archive, layout: Layout, passwords: &[&str], control: &Control) -> Result<Summary> {
     let passwords: Vec<String> = passwords.iter().map(|p| p.to_string()).collect();
     archive.extract(
-        Request { destination: &temp.dest, layout, selection: None, passwords: &passwords, salvage: None, trusted: false, records: &temp.records },
+        Request { destination: &temp.dest, layout, selection: None, inside: Path::new(""), passwords: &passwords, salvage: None, trusted: false, records: &temp.records },
         control,
     )
 }

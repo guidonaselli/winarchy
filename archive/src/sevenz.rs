@@ -4,7 +4,6 @@
 use crate::{Checked, Damage, Entry, Error, Result, Skip, Target, source::Source};
 use sevenz_rust2::{Archive, BlockDecoder, EncoderMethod, Password};
 use std::{
-    fs::File,
     io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
     sync::{
@@ -18,9 +17,9 @@ use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORY
 const MOST_MEMORY: u64 = 2 << 30;
 
 pub struct SevenZ {
-    archive: Archive,
-    source: Source,
-    password: String,
+    pub(crate) archive: Archive,
+    pub(crate) source: Source,
+    pub(crate) password: String,
     pub entries: Vec<Entry>,
     /// The list itself needed the password.
     pub encrypted_names: bool,
@@ -33,7 +32,7 @@ pub(crate) fn memory_budget() -> u64 {
     (status.ullTotalPhys / 4).clamp(64 << 20, MOST_MEMORY)
 }
 
-fn failure(error: sevenz_rust2::Error) -> Error {
+pub(crate) fn failure(error: sevenz_rust2::Error) -> Error {
     use sevenz_rust2::Error as E;
     match error {
         E::PasswordRequired => Error::NeedPassword,
@@ -62,7 +61,7 @@ fn dictionary(archive: &Archive, block: usize) -> u64 {
     archive.blocks[block].coders.iter().map(size).max().unwrap_or(0)
 }
 
-fn protected(archive: &Archive, block: usize) -> bool {
+pub(crate) fn protected(archive: &Archive, block: usize) -> bool {
     archive.blocks[block].coders.iter().any(|coder| coder.encoder_method_id() == EncoderMethod::ID_AES256_SHA256)
 }
 
@@ -74,7 +73,7 @@ pub(crate) fn header_at(bytes: &[u8]) -> bool {
 // Zero, unless this is a program with the archive behind it.
 fn start_of(path: &Path) -> Result<u64> {
     let mut start = Vec::new();
-    File::open(path)?.take(8 << 20).read_to_end(&mut start)?;
+    Source::open(path)?.take(8 << 20).read_to_end(&mut start)?;
     let found = start.starts_with(b"MZ").then(|| (1..start.len()).find(|&at| header_at(&start[at..]))).flatten();
     Ok(found.unwrap_or(0) as u64)
 }
@@ -131,12 +130,17 @@ impl SevenZ {
         Ok(Self { archive, source, password, entries, encrypted_names })
     }
 
+    /// One thread, within the memory this PC can spare.
+    pub(crate) fn decoder<'a>(&'a self, block: usize, password: &'a Password, source: &'a mut Source) -> BlockDecoder<'a, Source> {
+        BlockDecoder::new_with_memory_limit(1, (memory_budget() >> 10) as usize, block, &self.archive, password, source)
+    }
+
     /// Which of several passwords opens a protected block: its first file has to decode and match its sum.
-    fn password_of(&self, block: usize, passwords: &[String], check: &dyn Fn() -> Result<()>) -> Result<Password> {
+    pub(crate) fn password_of(&self, block: usize, passwords: &[String], check: &dyn Fn() -> Result<()>) -> Result<Password> {
         for password in passwords {
             let password = Password::from(password.as_str());
             let mut source = self.source.clone();
-            let decoder = BlockDecoder::new_with_memory_limit(1, (memory_budget() >> 10) as usize, block, &self.archive, &password, &mut source);
+            let decoder = self.decoder(block, &password, &mut source);
             let sound = decoder.for_each_entries(&mut |_, reader| Ok(io::copy(&mut Checked(reader, check), &mut io::sink()).map(|_| false)?)).is_ok();
             check()?;
             if sound {
@@ -150,7 +154,7 @@ impl SevenZ {
         let first = self.archive.stream_map.block_first_file_index[block];
         let mut source = self.source.clone();
         let decoder = if threads == 1 {
-            BlockDecoder::new_with_memory_limit(1, (memory_budget() >> 10) as usize, block, &self.archive, password, &mut source)
+            self.decoder(block, password, &mut source)
         } else {
             BlockDecoder::new(threads, block, &self.archive, password, &mut source)
         };

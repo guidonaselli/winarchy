@@ -25,6 +25,7 @@ $maps = [ordered]@{
     "$root\files\target\release" = 'C:\repo\files\target\release'
     "$root\files\tools"          = 'C:\repo\files\tools'
     "$root\config\files"         = 'C:\repo\config\files'
+    "$root\archive\tests\fixtures" = 'C:\repo\archive\tests\fixtures'
     $PSHOME                      = 'C:\pwsh'
     $runtimes                    = 'C:\runtimes'
 }

@@ -1,7 +1,7 @@
 mod common;
 
 use common::*;
-use std::{fs, io::Write, os::windows::fs::OpenOptionsExt, path::PathBuf};
+use std::{fs, io::Write, os::windows::fs::OpenOptionsExt, path::{Path, PathBuf}};
 use winarchy_archive::{
     Conflict, Error, Layout,
     publish::{Staging, recover},
@@ -24,7 +24,7 @@ fn staged(temp: &Temp, files: &[(&str, &[u8])]) -> Staging {
 #[test]
 fn smart_publishes_a_single_item_as_it_is() {
     let temp = Temp::new();
-    let published = staged(&temp, &[("only/a.txt", b"a")]).publish(Layout::Smart { name: "pack" }).unwrap();
+    let published = staged(&temp, &[("only/a.txt", b"a")]).publish(Layout::Smart { name: "pack" }, Path::new("")).unwrap();
 
     assert_eq!(published.created, [temp.dest.join("only")]);
     assert_eq!(snapshot(&temp.dest), tree(&[("only", None), ("only/a.txt", Some(b"a"))]));
@@ -35,7 +35,7 @@ fn smart_publishes_a_single_item_as_it_is() {
 fn smart_publishes_several_items_in_a_visible_folder() {
     use std::os::windows::fs::MetadataExt;
     let temp = Temp::new();
-    staged(&temp, &[("a.txt", b"a"), ("b.txt", b"b")]).publish(Layout::Smart { name: "pack" }).unwrap();
+    staged(&temp, &[("a.txt", b"a"), ("b.txt", b"b")]).publish(Layout::Smart { name: "pack" }, Path::new("")).unwrap();
 
     assert_eq!(snapshot(&temp.dest), tree(&[("pack", None), ("pack/a.txt", Some(b"a")), ("pack/b.txt", Some(b"b"))]));
     assert_eq!(temp.dest.join("pack").metadata().unwrap().file_attributes() & 2, 0);
@@ -45,7 +45,7 @@ fn smart_publishes_several_items_in_a_visible_folder() {
 fn smart_numbers_a_taken_folder_name() {
     let temp = Temp::new();
     put(&temp.dest, "pack/old.txt", b"old");
-    let published = staged(&temp, &[("a.txt", b"a"), ("b.txt", b"b")]).publish(Layout::Smart { name: "pack" }).unwrap();
+    let published = staged(&temp, &[("a.txt", b"a"), ("b.txt", b"b")]).publish(Layout::Smart { name: "pack" }, Path::new("")).unwrap();
 
     assert_eq!(published.created, [temp.dest.join("pack (2)")]);
     assert_eq!(
@@ -58,7 +58,7 @@ fn smart_numbers_a_taken_folder_name() {
 fn smart_numbers_a_taken_single_file_before_its_extension() {
     let temp = Temp::new();
     put(&temp.dest, "a.txt", b"old");
-    staged(&temp, &[("a.txt", b"new")]).publish(Layout::Smart { name: "pack" }).unwrap();
+    staged(&temp, &[("a.txt", b"new")]).publish(Layout::Smart { name: "pack" }, Path::new("")).unwrap();
 
     assert_eq!(snapshot(&temp.dest), tree(&[("a (2).txt", Some(b"new")), ("a.txt", Some(b"old"))]));
 }
@@ -67,7 +67,7 @@ fn into(conflict: Conflict) -> (Temp, winarchy_archive::Published) {
     let temp = Temp::new();
     put(&temp.dest, "a.txt", b"old");
     put(&temp.dest, "d/b.txt", b"old");
-    let published = staged(&temp, &[("a.txt", b"new"), ("d/b.txt", b"new"), ("d/c.txt", b"new")]).publish(Layout::Into(conflict)).unwrap();
+    let published = staged(&temp, &[("a.txt", b"new"), ("d/b.txt", b"new"), ("d/c.txt", b"new")]).publish(Layout::Into(conflict), Path::new("")).unwrap();
     assert_eq!(snapshot(&temp.records), tree(&[]));
     (temp, published)
 }
@@ -110,7 +110,7 @@ fn into_keep_both_numbers_the_new_ones() {
 fn replace_never_puts_a_file_where_a_folder_is() {
     let temp = Temp::new();
     put(&temp.dest, "x/inside.txt", b"old");
-    staged(&temp, &[("x", b"new")]).publish(Layout::Into(Conflict::Replace)).unwrap();
+    staged(&temp, &[("x", b"new")]).publish(Layout::Into(Conflict::Replace), Path::new("")).unwrap();
 
     assert_eq!(snapshot(&temp.dest), tree(&[("x", None), ("x (2)", Some(b"new")), ("x/inside.txt", Some(b"old"))]));
 }
@@ -133,7 +133,7 @@ fn failed_publish() -> Temp {
     let staging = staged(&temp, &[("a.txt", b"new a"), ("b.txt", b"new b"), ("c.txt", b"new c")]);
     let held = fs::OpenOptions::new().read(true).share_mode(1).open(temp.dest.join("c.txt")).unwrap();
 
-    let result = staging.publish(Layout::Into(Conflict::Replace));
+    let result = staging.publish(Layout::Into(Conflict::Replace), Path::new(""));
 
     assert!(matches!(result, Err(Error::Io(_))), "{result:?}");
     drop(held);
@@ -311,6 +311,27 @@ fn killed_while_cleaning_after_done_keeps_the_new_files() {
 }
 
 #[test]
+fn what_someone_else_put_in_the_way_of_a_selection_is_kept() {
+    let killed = Killed::new();
+    // chosen from a folder of the archive, so it waits deeper than where it goes
+    let source = killed.staging.join("sub").join("a.txt");
+    fs::create_dir_all(source.parent().unwrap()).unwrap();
+    fs::rename(killed.staging.join("a.txt"), &source).unwrap();
+    fs::create_dir_all(&killed.apart).unwrap();
+    let new = fs::metadata(&source).unwrap();
+    let (target, old) = (killed.temp.dest.join("a.txt"), killed.apart.join("0"));
+    killed.log(serde_json::json!({ "Apart": [target, old, (new.len(), new.modified().unwrap()), source] }));
+    killed.set_apart("a.txt", 0);
+    fs::copy(&source, &target).unwrap();
+    fs::File::options().write(true).open(&target).unwrap().set_modified(new.modified().unwrap()).unwrap();
+
+    recover(&killed.temp.records);
+
+    assert_eq!(fs::read(&target).unwrap(), b"new a");
+    assert!(snapshot(&killed.temp.dest).values().any(|kept| kept.as_deref() == Some(b"old a".as_slice())));
+}
+
+#[test]
 fn a_journal_of_a_running_job_is_left_alone() {
     let killed = Killed::new();
     killed.intend("a.txt", 0);
@@ -379,4 +400,16 @@ fn a_journal_with_originals_set_aside_is_kept_when_another_drive_answers() {
     recover(&killed.temp.records);
 
     assert_eq!(fs::read_to_string(&killed.record).unwrap(), journal);
+}
+
+#[test]
+fn a_selection_made_inside_a_folder_lands_without_that_folder() {
+    let temp = Temp::new();
+    let published = staged(&temp, &[("a/b/one.txt", b"1"), ("a/b/two.txt", b"2")]).publish(Layout::Into(Conflict::Skip), Path::new("a/b")).unwrap();
+    assert_eq!(published.created.len(), 2);
+    assert_eq!(snapshot(&temp.dest), tree(&[("one.txt", Some(b"1")), ("two.txt", Some(b"2"))]));
+
+    let temp = Temp::new();
+    staged(&temp, &[("a/b/one.txt", b"1"), ("a/b/two.txt", b"2")]).publish(Layout::Smart { name: "pack" }, Path::new("a/b")).unwrap();
+    assert_eq!(snapshot(&temp.dest), tree(&[("pack", None), ("pack/one.txt", Some(b"1")), ("pack/two.txt", Some(b"2"))]));
 }

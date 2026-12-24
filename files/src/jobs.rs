@@ -37,11 +37,47 @@ pub struct Extract {
     /// Both hold for the first archive only.
     pub salvage: bool,
     pub trusted: bool,
+    pub only: Option<Only>,
+    /// The code page of the names of an old zip.
+    pub page: Option<u32>,
+    pub then: Then,
+}
+
+/// What was chosen from inside an archive.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Only {
+    /// The folder it was chosen in, which does not come out with it.
+    pub inside: PathBuf,
+    /// Empty takes everything in that folder.
+    pub chosen: Vec<PathBuf>,
+}
+
+/// What a copy taken out of an archive is for. All but `Keep` go to a folder of ours that nobody asked for.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub enum Then {
+    #[default]
+    Keep,
+    /// Opens the file, read-only since what is written there would not go back to the archive.
+    Open,
+    /// Opens this program, with everything it came with.
+    Run(PathBuf),
+    Clip,
+}
+
+impl Only {
+    fn indexes(&self, archive: &Archive) -> Vec<usize> {
+        let chosen: std::collections::HashSet<&Path> = self.chosen.iter().map(PathBuf::as_path).collect();
+        let wanted = |entry: &winarchy_archive::Entry| {
+            let path: PathBuf = entry.path.iter().collect();
+            path.starts_with(&self.inside) && (chosen.is_empty() || path.ancestors().any(|step| chosen.contains(step)))
+        };
+        archive.entries().iter().enumerate().filter(|(_, entry)| wanted(entry)).map(|(index, _)| index).collect()
+    }
 }
 
 impl Extract {
     pub fn here(archives: Vec<PathBuf>, folder: Folder) -> Self {
-        Self { archives, to: None, folder, conflict: None, choices: HashMap::new(), recycle_after: false, open_after: false, salvage: false, trusted: false }
+        Self { archives, to: None, folder, conflict: None, choices: HashMap::new(), recycle_after: false, open_after: false, salvage: false, trusted: false, only: None, page: None, then: Then::Keep }
     }
 }
 
@@ -55,6 +91,8 @@ pub struct Compress {
     pub level: Level,
     pub password: Option<String>,
     pub hide_names: bool,
+    /// Cuts the archive in files of this many bytes.
+    pub part: Option<u64>,
     pub each: bool,
     pub recycle_originals: bool,
 }
@@ -64,6 +102,8 @@ pub enum Work {
     Extract(Extract),
     Compress(Compress),
     Test(Vec<PathBuf>),
+    /// Only reads what the archive holds, to go inside it.
+    Open(Vec<PathBuf>, Option<u32>),
 }
 
 impl Work {
@@ -72,7 +112,7 @@ impl Work {
         match self {
             Work::Extract(extract) => &extract.archives,
             Work::Compress(compress) => &compress.sources,
-            Work::Test(archives) => archives,
+            Work::Test(archives) | Work::Open(archives, _) => archives,
         }
     }
 }
@@ -143,6 +183,7 @@ pub struct Report {
     pub recycled: usize,
     /// Archives read and found whole.
     pub sound: usize,
+    pub index: Option<Arc<crate::inside::Index>>,
 }
 
 impl Report {
@@ -254,12 +295,18 @@ impl Drop for Turn {
     }
 }
 
-fn ended(error: Error) -> End {
+// the engine says it after the name of the file it was reading
+fn translated(why: &str) -> String {
+    why.replace("a part is missing", tr("a part is missing"))
+}
+
+pub fn ended(error: Error) -> End {
     match error {
         Error::Canceled => End::Canceled,
         Error::DiskFull => End::Failed(Trouble::DiskFull),
         Error::Damaged(what) => End::Failed(Trouble::Damaged(what)),
         Error::Unsupported(what) => End::Failed(Trouble::Unsupported(what)),
+        Error::Missing(part) => End::Failed(Trouble::Other(format!("{}: {part}", tr("a part is missing")))),
         other => End::Failed(Trouble::Other(other.to_string())),
     }
 }
@@ -273,10 +320,22 @@ fn about(archive: &Path, error: Error) -> End {
     }
 }
 
+/// `x.7z` of `x.7z.001`.
+pub fn whole(name: &str) -> &str {
+    match name.rsplit_once('.') {
+        Some((whole, number)) if number.len() >= 3 && number.bytes().all(|b| b.is_ascii_digit()) => whole,
+        _ => name,
+    }
+}
+
 /// The archive's name without what says it is an archive.
 pub fn stem(archive: &Path) -> String {
-    let stem = archive.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
-    let stem = stem.strip_suffix(".tar").unwrap_or(&stem).trim_end_matches(['.', ' ']);
+    let name = archive.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = Path::new(whole(&name)).file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+    let rar = name.to_ascii_lowercase().ends_with(".rar");
+    let volume = stem.to_ascii_lowercase().rfind(".part").filter(|&at| rar && at + 5 < stem.len() && stem[at + 5..].bytes().all(|b| b.is_ascii_digit()));
+    let stem = &stem[..volume.unwrap_or(stem.len())];
+    let stem = stem.strip_suffix(".tar").unwrap_or(stem).trim_end_matches(['.', ' ']);
     if stem.is_empty() { "archive".to_owned() } else { stem.to_owned() }
 }
 
@@ -292,10 +351,17 @@ pub fn extension(kind: Kind) -> &'static str {
 }
 
 // What the person has to be asked before writing straight into a folder that may already hold these names.
-fn taken_names(archive: &Archive, destination: &Path) -> Vec<Taken> {
+fn taken_names(archive: &Archive, picked: Option<&[usize]>, inside: &Path, destination: &Path) -> Vec<Taken> {
     let mut seen = std::collections::BTreeMap::new();
-    for entry in archive.entries().iter().filter(|entry| entry.skip.is_none() && !entry.path.is_empty()) {
-        let target = entry.path.iter().fold(destination.to_path_buf(), |path, part| path.join(part));
+    let entries: Vec<&winarchy_archive::Entry> = match picked {
+        Some(picked) => picked.iter().map(|&index| &archive.entries()[index]).collect(),
+        None => archive.entries().iter().collect(),
+    };
+    for entry in entries.into_iter().filter(|entry| entry.skip.is_none() && !entry.path.is_empty()) {
+        let path: PathBuf = entry.path.iter().collect();
+        // the folder it was chosen in stays behind
+        let Some(inner) = path.strip_prefix(inside).ok().filter(|inner| !inner.as_os_str().is_empty()) else { continue };
+        let target = destination.join(inner);
         let Ok(there) = target.symlink_metadata() else { continue };
         if !(entry.dir && there.is_dir()) {
             seen.insert(target, (entry.size, entry.modified));
@@ -318,9 +384,16 @@ fn run(work: &mut Work, report: &mut Report, shared: &Shared, environment: &Envi
                 if damaged.is_empty() {
                     report.sound += 1;
                 }
-                report.problems.extend(damaged.iter().map(|damage| format!("{}: {}: {}", shown(&path), damage.name, damage.why)));
+                report.problems.extend(damaged.iter().map(|damage| format!("{}: {}: {}", shown(&path), damage.name, translated(&damage.why))));
                 archives.remove(0);
             }
+            Ok(())
+        }
+        Work::Open(archives, page) => {
+            let path = &archives[0];
+            shared.begin(path, 0);
+            let index = crate::inside::open(path, &environment.passwords, *page, &environment.records, &shared.control).map_err(|e| about(path, e))?;
+            report.index = Some(Arc::new(index));
             Ok(())
         }
     }
@@ -348,17 +421,32 @@ pub fn made_more(made: &mut Vec<(PathBuf, Snapshot)>, more: Vec<(PathBuf, Snapsh
     made.extend(more);
 }
 
+fn read_only(folder: &Path) {
+    for (path, _, _) in snapshot(folder) {
+        if let Ok(metadata) = path.metadata()
+            && metadata.is_file()
+        {
+            let mut permissions = metadata.permissions();
+            permissions.set_readonly(true);
+            let _ = fs::set_permissions(&path, permissions);
+        }
+    }
+}
+
 fn unpack(extract: &mut Extract, report: &mut Report, shared: &Shared, environment: &Environment) -> Result<(), End> {
     while let Some(path) = extract.archives.first().cloned() {
         shared.begin(&path, 0);
-        let archive = Archive::open(&path, &environment.passwords, true, &shared.control).map_err(|e| about(&path, e))?;
-        let cost = archive.cost(None);
+        let archive = Archive::open_in(&path, &environment.passwords, true, extract.page, &shared.control).map_err(|e| about(&path, e))?;
+        let picked = extract.only.as_ref().map(|only| only.indexes(&archive));
+        let own = archive.parts().to_vec();
+        let inside = extract.only.as_ref().map_or(PathBuf::new(), |only| only.inside.clone());
+        let cost = archive.cost(picked.as_deref());
         if cost.suspicious && !extract.trusted {
             return Err(End::Ask(Question::Suspicious { archive: path, files: cost.files, bytes: cost.bytes }));
         }
         let destination = extract.to.clone().or_else(|| path.parent().map(Path::to_path_buf)).ok_or_else(|| End::Failed(Trouble::Other("no destination".into())))?;
         if extract.folder == Folder::Loose && extract.conflict.is_none() {
-            let taken = taken_names(&archive, &destination);
+            let taken = taken_names(&archive, picked.as_deref(), &inside, &destination);
             if !taken.is_empty() {
                 return Err(End::Ask(Question::Conflicts { archive: path, taken }));
             }
@@ -377,7 +465,8 @@ fn unpack(extract: &mut Extract, report: &mut Report, shared: &Shared, environme
                 Request {
                     destination: &destination,
                     layout,
-                    selection: None,
+                    selection: picked.as_deref(),
+                    inside: &inside,
                     passwords: &environment.passwords,
                     salvage: extract.salvage.then_some(&salvaged),
                     trusted: extract.trusted,
@@ -386,7 +475,7 @@ fn unpack(extract: &mut Extract, report: &mut Report, shared: &Shared, environme
                 &shared.control,
             )
             .map_err(|error| match error {
-                Error::Damaged(why) if !extract.salvage => End::Ask(Question::Damaged { archive: path.clone(), why }),
+                Error::Damaged(why) if !extract.salvage => End::Ask(Question::Damaged { archive: path.clone(), why: translated(&why) }),
                 other => about(&path, other),
             })?;
         report.folder = match (&extract.folder, summary.published.created.first()) {
@@ -400,10 +489,19 @@ fn unpack(extract: &mut Extract, report: &mut Report, shared: &Shared, environme
         let clean = summary.omitted.is_empty() && summary.damaged.is_empty() && summary.published.skipped == 0;
         let file = shown(&path);
         report.problems.extend(summary.omitted.iter().map(|(entry, why)| format!("{file}: {entry}: {}", left_out(*why))));
-        report.problems.extend(summary.damaged.iter().map(|damage| format!("{file}: {}: {}", damage.name, damage.why)));
+        report.problems.extend(summary.damaged.iter().map(|damage| {
+            let why = translated(&damage.why);
+            if damage.name.is_empty() { format!("{file}: {why}") } else { format!("{file}: {}: {why}", damage.name) }
+        }));
         drop(archive);
+        if extract.then != Then::Keep {
+            if extract.then == Then::Open {
+                read_only(&destination);
+            }
+            crate::inside::note(&destination).map_err(|error| End::Failed(Trouble::Other(error.to_string())))?;
+        }
         // only an archive that gave up everything it had
-        if extract.recycle_after && clean && (environment.recycle)(std::slice::from_ref(&path)) {
+        if extract.recycle_after && extract.only.is_none() && clean && (environment.recycle)(&own) {
             report.recycled += 1;
         }
         extract.archives.remove(0);
@@ -423,11 +521,11 @@ fn pack(compress: &mut Compress, report: &mut Report, shared: &Shared, environme
         shared.begin(&group[0], 0);
         let items = create::gather(&group, &shared.control).map_err(ended)?;
         shared.begin(&group[0], items.bytes);
-        let options = Options { kind: compress.kind, level: compress.level, password: compress.password.as_deref(), hide_names: compress.hide_names };
+        let options = Options { kind: compress.kind, level: compress.level, password: compress.password.as_deref(), hide_names: compress.hide_names, part: compress.part };
         let wanted = compress.folder.join(format!("{name}{}", extension(compress.kind)));
         let made = create::create(&items, &wanted, &options, &shared.control).map_err(ended)?;
         report.folder = Some(compress.folder.clone());
-        report.made.push((made.clone(), snapshot(&made)));
+        report.made.extend(winarchy_archive::parts(&made).into_iter().map(|part| (part.clone(), snapshot(&part))));
         report.problems.extend(items.unreadable.iter().map(|path| format!("{}: {}", path.display(), tr("could not be read"))));
         report.problems.extend(items.skipped.iter().map(|path| format!("{}: {}", path.display(), tr("links are not followed"))));
         if compress.recycle_originals && items.unreadable.is_empty() && items.skipped.is_empty() {
@@ -514,9 +612,29 @@ mod tests {
             level: Level::Fast,
             password: password.map(str::to_owned),
             hide_names: false,
+            part: None,
             each: false,
             recycle_originals: false,
         }
+    }
+
+    #[test]
+    fn a_set_of_parts_is_one_archive() {
+        for (name, own) in [("x.7z.001", "x"), ("x.part1.rar", "x"), ("x.tar.gz.002", "x"), ("a.party.zip", "a.party"), ("x.part1.zip", "x.part1"), ("x.part.rar", "x.part"), ("v1.2.zip", "v1.2")] {
+            assert_eq!(stem(Path::new(name)), own, "{name}");
+        }
+        let temp = Temp::new("parts");
+        let mut work = compress(&temp, &["in"], None);
+        (work.part, work.level, work.recycle_originals) = (Some(100), Level::Store, true);
+        let (_, report, end) = finish(&temp, Work::Compress(work), &[]);
+        assert!(matches!(end, End::Done) && report.made.len() > 1 && report.recycled == 1, "{end:?} {}", report.made.len());
+        let parts: Vec<PathBuf> = report.made.iter().map(|(path, _)| path.clone()).collect();
+
+        let mut work = Extract::here(vec![parts[0].clone()], Folder::Smart);
+        work.recycle_after = true;
+        let (_, report, end) = finish(&temp, Work::Extract(work), &[]);
+        assert!(matches!(end, End::Done) && report.recycled == 1, "{end:?}");
+        assert!(temp.0.join("in").join("a.txt").is_file() && parts.iter().all(|part| !part.exists()));
     }
 
     #[test]
@@ -581,6 +699,56 @@ mod tests {
         assert_eq!(&snapshot(made), before);
         fs::write(made.join("c.txt"), "mine").unwrap();
         assert_ne!(&snapshot(made), before);
+    }
+
+    #[test]
+    fn what_was_chosen_inside_comes_out_alone_and_still_asks_about_taken_names() {
+        let temp = Temp::new("inside");
+        finish(&temp, Work::Compress(compress(&temp, &["in"], None)), &[]);
+        let only = Only { inside: "in".into(), chosen: vec!["in/a.txt".into()] };
+        let mut extract = Extract { to: Some(temp.0.join("out")), only: Some(only), recycle_after: true, ..Extract::here(vec![temp.0.join("pack.zip")], Folder::Loose) };
+        fs::create_dir(temp.0.join("out")).unwrap();
+        let (_, _, end) = finish(&temp, Work::Extract(extract.clone()), &[]);
+        assert!(matches!(end, End::Done), "{end:?}");
+        assert_eq!(fs::read_dir(temp.0.join("out")).unwrap().count(), 1);
+        assert_eq!(fs::read_to_string(temp.0.join("out").join("a.txt")).unwrap(), "alpha");
+        assert!(temp.0.join("pack.zip").exists(), "a part of the archive is never a reason to recycle it");
+        let (_, _, end) = finish(&temp, Work::Extract(extract.clone()), &[]);
+        assert!(matches!(&end, End::Ask(Question::Conflicts { taken, .. }) if taken.len() == 1 && taken[0].path == temp.0.join("out").join("a.txt")), "{end:?}");
+
+        extract.only = Some(Only { inside: "in".into(), chosen: Vec::new() });
+        extract.conflict = Some(Conflict::Replace);
+        let (_, _, end) = finish(&temp, Work::Extract(extract), &[]);
+        assert!(matches!(end, End::Done) && temp.0.join("out").join("b.txt").exists(), "{end:?}");
+    }
+
+    #[test]
+    fn a_copy_to_open_is_read_only_and_written_down() {
+        let temp = Temp::new("copy");
+        finish(&temp, Work::Compress(compress(&temp, &["in"], None)), &[]);
+        let to = temp.0.join("scratch");
+        fs::create_dir(&to).unwrap();
+        let only = Only { inside: "in".into(), chosen: vec!["in/a.txt".into()] };
+        let extract = Extract { to: Some(to.clone()), only: Some(only), then: Then::Open, conflict: Some(Conflict::KeepBoth), ..Extract::here(vec![temp.0.join("pack.zip")], Folder::Loose) };
+        let (_, report, end) = finish(&temp, Work::Extract(extract), &[]);
+        assert!(matches!(end, End::Done), "{end:?}");
+        assert_eq!(report.made.iter().map(|(path, _)| path.clone()).collect::<Vec<_>>(), [to.join("a.txt")]);
+        assert!(to.join("a.txt").metadata().unwrap().permissions().readonly());
+        assert!(fs::read_to_string(to.join(".made")).unwrap().contains("a.txt"));
+    }
+
+    #[test]
+    fn going_into_an_archive_with_hidden_names_asks_for_the_password() {
+        let temp = Temp::new("hidden");
+        let mut work = compress(&temp, &["in"], Some("clave"));
+        (work.kind, work.hide_names) = (Kind::SevenZ, true);
+        finish(&temp, Work::Compress(work), &[]);
+        let place = temp.0.join("pack.7z").join("in");
+        let (_, _, end) = finish(&temp, Work::Open(vec![place.clone()], None), &[]);
+        assert!(matches!(end, End::Ask(Question::Password { .. })), "{end:?}");
+        let (_, report, end) = finish(&temp, Work::Open(vec![place.clone()], None), &["clave"]);
+        assert!(matches!(end, End::Done), "{end:?}");
+        assert_eq!(report.index.unwrap().list(&place).unwrap().len(), 2);
     }
 
     #[test]

@@ -547,7 +547,7 @@ fn run_case(folder: &Path, case: &Sample, rng: &mut Rng, tally: &mut Tally) -> V
         if let Err(error) = archive.test(&passwords, &Control::default()) {
             errors.push(error.to_string());
         }
-        let request = Request { destination: &dest, layout: Layout::Into(Conflict::Replace), selection: None, passwords: &passwords, salvage, trusted: false, records: &records };
+        let request = Request { destination: &dest, layout: Layout::Into(Conflict::Replace), selection: None, inside: Path::new(""), passwords: &passwords, salvage, trusted: false, records: &records };
         match archive.extract(request, &Control::default()) {
             Ok(_) => tally.extracted += 1,
             Err(error) => {

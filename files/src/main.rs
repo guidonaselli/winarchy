@@ -7,6 +7,7 @@ mod i18n;
 mod pdf;
 mod clipboard;
 mod archive_view;
+mod inside;
 mod jobs;
 #[cfg(windows)]
 mod copy;
@@ -209,6 +210,25 @@ impl Explorer {
 
 impl Explorer {
     // The selected folder when exactly one is selected, otherwise the folder being shown.
+    // The sidebar stays real while the list shows an archive: its own rows can still be pinned.
+    fn allows(&self, message: &Message) -> bool {
+        inside_allows(message)
+            || matches!(message, Message::TogglePin | Message::ToggleFavorite)
+                && !self.selected.is_empty()
+                && !self.selected.iter().any(|path| self.entries.iter().any(|entry| entry.path == *path))
+    }
+
+    // The page of something inside an archive goes away with its copy.
+    fn pdf_page(&self, path: &Path, shown: &Path) -> Option<PathBuf> {
+        if path == shown {
+            return pdf::first_page(shown, &std::env::temp_dir());
+        }
+        let folder = shown.parent()?;
+        let page = pdf::first_page(shown, folder);
+        let _ = inside::note(folder);
+        page
+    }
+
     fn pin_target(&self) -> PathBuf {
         match self.selected.iter().next() {
             Some(path) if self.selected.len() == 1 => path.clone(),
@@ -228,7 +248,8 @@ impl Explorer {
         // Recycle Bin rows are the shell's `$R…` files: only Restore and Delete permanently are safe on them
         let in_bin = self.view == Place::RecycleBin;
         let editable = some && !binned;
-        let extractable = editable && self.selected.iter().all(|path| archive_view::is_archive(path));
+        let within = self.acts_inside();
+        let extractable = within || editable && self.selected.iter().all(|path| archive_view::is_archive(path));
         let command = |label: &str, message: Message, icon: Option<icons::Icon>, enabled: bool| Command {
             label: tr_dynamic(label),
             message: Some(message),
@@ -265,6 +286,7 @@ impl Explorer {
             command("Extract here", Message::Archive(Msg::Here(jobs::Folder::Smart)), Some(icons::Icon::FileZip), extractable),
             command("Extract into folder", Message::Archive(Msg::Here(jobs::Folder::Own)), Some(icons::Icon::FileZip), extractable),
             command("Extract to…", Message::Archive(Msg::ToDialog), Some(icons::Icon::FileZip), extractable),
+            command("Open as archive", Message::Archive(Msg::Browse), Some(icons::Icon::FileZip), one && editable && !within && self.selected.iter().all(|path| (archive_view::is_archive(path) || archive_view::may_be_archive(path)) && path.is_file())),
             command("Test archive", Message::Archive(Msg::Test), Some(icons::Icon::FileZip), extractable),
             command("Compress to zip", Message::Archive(Msg::Quick), Some(icons::Icon::FileZip), editable),
             command("Compress…", Message::Archive(Msg::CompressDialog), Some(icons::Icon::FileZip), editable),
@@ -347,6 +369,11 @@ impl Explorer {
         ];
         all.extend(apps);
         all.push(command("Choose another app…", Message::RunVerb("openas"), None, one && !self.selected.iter().any(|path| self.bin_origins.contains_key(path)) && self.selected.iter().all(|path| path.is_file())));
+        if within {
+            for command in &mut all {
+                command.enabled &= command.message.as_ref().is_none_or(|message| self.allows(message));
+            }
+        }
         all
     }
 }
@@ -713,7 +740,7 @@ enum Message {
     Clip(bool),
     Refresh,
     Focus(bool),
-    FocusList(bool),
+    FocusList,
     // Only sent while measuring: false once the list is laid out, true once it is on screen.
     Settled(bool),
     PromptFocused,
@@ -780,9 +807,34 @@ enum Message {
     FollowLink((usize, Place, PathBuf), PathBuf),
     LinkFailed((usize, Place, PathBuf), String),
     Parent,
-    Loaded(u64, PathBuf, Result<Vec<Entry>, String>),
+    Loaded(u64, PathBuf, Result<inside::Listing, String>),
+    /// What was unpacked to preview an item that is inside an archive.
+    Peeked(PathBuf, Option<PathBuf>),
     DirChanged(PathBuf, bool),
     Searched(u64, PathBuf, directory::Batch),
+}
+
+/// What can be done to something inside an archive. Every message is named, so that a new one has to say.
+fn inside_allows(message: &Message) -> bool {
+    use Message::*;
+    match message {
+        Dropped(_) | CreateFile | DeletePermanently | ShowInFolder | CreateShortcut | OpenTerminal | ToggleRecursive | RunVerb(_) | OpenWithApp(_) | Hash | FolderSize | TogglePin | ToggleFavorite
+        | OpenEditor | PasteShortcut | Git(_) | Share | Tag(_) | Clip(true) | Paste | CreateFolder | RenameSelected | DeleteSelected | TransferSelected(_) | NativeMenu | NativeMenuRun => false,
+        Ask(prompt) => !matches!(prompt, Prompt::NewFolder | Prompt::NewFile | Prompt::Rename | Prompt::CopyTo | Prompt::MoveTo | Prompt::Tags | Prompt::GitClone),
+        Archive(message) => !matches!(message, Msg::Quick | Msg::CompressDialog | Msg::Browse),
+        NewWindow | NewTab | Back | Forward | CopyPath(_) | CloseTab | CloseTabAt(_) | DuplicateTab | ReopenTab | CloseOtherTabs | NextTab | MoveTab(_) | RunPalette | IndexSearch | IndexSearched(..)
+        | SwitchTab(_) | ToggleHidden | ToggleExtensions | ToggleFastCopy | Command(_) | Crumb(_) | FocusDialog(_) | Ignore | EmptyRecycleBin | OpenRecycleBin | RestoreSelected | Hashed(..)
+        | FolderSized(..) | Thumbs(..) | Eject(_) | RefreshDrives | OpenView(_) | PinDown(_) | RevealItem(..) | PinLinks(_) | PinHover(_) | TogglePlaces | OpenPin(_) | MovePin(_) | OpenSettings
+        | OpenStorageSense | GitBranch(..) | GitDone(..) | SelectNone | InvertSelection | CycleLanguage | CycleLayout | CycleGroup | TogglePane | Confirm | CancelPrompt | EditAddress | Undo | Redo
+        | UndoComplete(_) | Sort(_) | Clip(false) | Refresh | Focus(_) | FocusList | Settled(_) | PromptFocused | RestoreAll | ConfirmPurge | CancelPurge | FocusPurge | Purged(_) | Resize(_)
+        | MarqueeStart(..) | MarqueeMove(_) | MarqueeEnd | ResizeStart(..) | ResizeDrag(..) | ResizeEnd | HandleHover(_) | CloseHover(_) | SubfoldersHover(_) | BarAnchor(..) | OpenDropdown(_)
+        | ContextItem(..) | ContextBackground(..) | ContextSide(..) | CloseMenu | MenuCommand(_) | SidebarStart(_) | SidebarDrag(..) | SidebarEnd | ResetColumns | Key(..) | RetryFocus | Filter(_)
+        | Address(_) | NewFolderName(_) | FolderCreated(..) | Selection(..) | SelectAll(_) | RenameComplete(..) | DeleteComplete(..) | TransferDestination(_) | TransferComplete(..) | Go | RowClick(_)
+        | OpenInTab(_) | RowHover(_) | RowDrag(_) | PinDrag(_) | DragStarted(..) | DragEnded(..) | DroppedOnSidebar(_) | ContextKey(..) | OpenFolder(_) | OpenFile(_) | OpenTarget(..) | FollowLink(..)
+        | LinkFailed(..) | Parent | Loaded(..) | Peeked(..) | DirChanged(..) | Searched(..) => true,
+        #[cfg(windows)]
+        ThemeChanged(_) => true,
+    }
 }
 
 struct Explorer {
@@ -829,6 +881,7 @@ struct Explorer {
     pin_drag: Option<PathBuf>,
     type_ahead: (String, std::time::Instant),
     filter_ref: ElementRef<TextBox>,
+    refresh_ref: ElementRef<Button>,
     hovered_handle: Option<Column>,
     hovered_close: Option<usize>,
     hovered_subfolders: bool,
@@ -960,6 +1013,7 @@ impl Component for Explorer {
             pin_drag: None,
             type_ahead: (String::new(), std::time::Instant::now()),
             filter_ref: ElementRef::new(),
+            refresh_ref: ElementRef::new(),
             hovered_handle: None,
             hovered_close: None,
             hovered_subfolders: false,
@@ -1035,6 +1089,25 @@ impl Component for Explorer {
 
     fn update(&mut self, message: Message, context: &ComponentContext<Self>) {
         self.sync_shell(context);
+        // the keys reach here where the menu entries are disabled
+        if self.acts_inside() && !self.allows(&message) {
+            // letting go of a drag over its own window is not asking for anything
+            if !matches!(message, Message::Dropped(_)) || !(self.drag_polling || self.last_drag_end.is_some_and(|end| end.elapsed() < OWN_DROP_WINDOW)) {
+                self.status = tr("That cannot be done inside an archive; extract it first").to_owned();
+            }
+            return;
+        }
+        self.handle(message, context);
+        self.peek(context);
+    }
+
+    fn view(&self, _input: &PathBuf, context: &mut ViewContext<Self>) -> View {
+        self.draw(context)
+    }
+}
+
+impl Explorer {
+    fn handle(&mut self, message: Message, context: &ComponentContext<Self>) {
         match message {
             Message::RevealItem(folder, item, replace) => {
                 let active = (self.tabs.get(self.active_tab) == Some(&folder)).then_some(self.active_tab);
@@ -1070,6 +1143,7 @@ impl Component for Explorer {
             Message::OpenFolder(path) | Message::OpenFile(path) | Message::OpenInTab(path) if self.bin_origins.contains_key(&path) => {
                 self.status = tr("Restore the items first").to_owned();
             }
+            Message::Clip(_) if self.acts_inside() => self.copy_from_inside(context),
             Message::Clip(cut) => {
                 if !self.selected.is_empty() {
                     self.clipboard = self.selected.iter().cloned().collect();
@@ -1227,7 +1301,7 @@ impl Component for Explorer {
                 }
                 if let Some(folder) = self.pin_links.get(&path) {
                     self.navigate(folder.clone(), context);
-                } else if path.is_dir() {
+                } else if path.is_dir() || archive_view::is_archive(&path) {
                     self.navigate(path, context);
                 } else {
                     self.update(Message::OpenFile(path), context);
@@ -1387,7 +1461,7 @@ impl Component for Explorer {
                         self.request_thumbs(context);
                         self.loaded = true;
                         self.refresh_status();
-                        self.update(Message::FocusList(false), context);
+                        self.update(Message::FocusList, context);
                     }
                     Err(error) => {
                         self.has_error = true;
@@ -1429,7 +1503,7 @@ impl Component for Explorer {
             }
             Message::NewWindow => {
                 let folder = match self.selected.iter().collect::<Vec<_>>()[..] {
-                    [path] if path.is_dir() && !self.bin_origins.contains_key(path) => path.clone(),
+                    [path] if self.is_folder(path) && !self.bin_origins.contains_key(path) => path.clone(),
                     _ => self.path.clone(),
                 };
                 let opened = std::env::current_exe()
@@ -1925,10 +1999,10 @@ impl Component for Explorer {
                 self.address = self.path.to_string_lossy().into_owned();
                 self.new_folder_name.clear();
             }
-            Message::FocusList(parked) => {
+            Message::FocusList => {
                 if self.prompt.is_none() && self.asking.is_none() && self.menu.is_none() && !self.editing_address {
-                    let _task = context.spawn_background(move |_| {
-                        scroll::focus_row(parked);
+                    let _task = context.spawn_background(|_| {
+                        scroll::focus_row();
                         Message::Focus(true)
                     });
                 }
@@ -2097,7 +2171,7 @@ impl Component for Explorer {
                 let window = std::time::Duration::from_millis(u64::from(unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() }));
                 let double = self.last_click.take().is_some_and(|(last, at)| last == path && now.duration_since(at) < window);
                 if double {
-                    let open = if path.is_dir() { Message::OpenFolder(path) } else { Message::OpenFile(path) };
+                    let open = if self.is_folder(&path) { Message::OpenFolder(path) } else { Message::OpenFile(path) };
                     self.update(open, context);
                     return;
                 }
@@ -2122,7 +2196,7 @@ impl Component for Explorer {
             }
             Message::OpenInTab(path) => {
                 let path = self.pin_links.get(&path).cloned().unwrap_or(path);
-                if path.is_dir() {
+                if self.is_folder(&path) || archive_view::is_archive(&path) {
                     self.tabs.push(path);
                     self.save_settings();
                 }
@@ -2175,9 +2249,16 @@ impl Component for Explorer {
                     self.refresh_status();
                 }
                 self.dragged = self.selected.clone();
-                let paths: Vec<PathBuf> = self.selected.iter().cloned().collect();
+                let mut paths: Vec<PathBuf> = self.selected.iter().cloned().collect();
                 // `$R…` files never leave the bin: no system drag, only a drop on one of our folders, which restores
                 let mut ghost = self.view == Place::RecycleBin;
+                if self.acts_inside() {
+                    // Windows wants the files to exist when the drag starts
+                    match self.copies_for_drag() {
+                        Some(copies) => paths = copies,
+                        None => ghost = true,
+                    }
+                }
                 if !ghost && let Err(error) = shell::xaml_drag(&paths) {
                     self.status = format!("{}: {error}", tr("Drag failed"));
                     self.has_error = true;
@@ -2219,6 +2300,10 @@ impl Component for Explorer {
                         let items = self.selected.iter().cloned().collect();
                         self.restore_items(items, Some(folder), context);
                     }
+                    return;
+                }
+                if self.acts_inside() {
+                    self.drop_from_inside((x, y), context);
                     return;
                 }
                 // the target app finishes the move after the release; refreshing sooner would cancel the drag still in flight
@@ -2295,6 +2380,8 @@ impl Component for Explorer {
                 }
             }
             Message::OpenFolder(path) => self.navigate(path, context),
+            Message::OpenFile(path) if archive_view::is_archive(&path) && (self.acts_inside() || path.is_file()) => self.navigate(path, context),
+            Message::OpenFile(path) if self.acts_inside() => self.open_from_inside(path, context),
             // como Explorer, un acceso directo a carpeta navega en esta ventana en vez de lanzar otra
             Message::OpenFile(path) if shell::is_link(&path) => {
                 let from = (self.active_tab, self.view, self.path.clone());
@@ -2338,9 +2425,11 @@ impl Component for Explorer {
             Message::Loaded(generation, path, result)
                 if generation == self.load_generation && path == self.path =>
             {
-                self.loaded = true;
+                self.loaded = !matches!(result, Ok(inside::Listing::Slow));
                 match result {
-                    Ok(entries) => {
+                    Ok(inside::Listing::Slow) => self.open_slowly(context),
+                    Ok(listing) => {
+                        let entries = self.take_listing(listing);
                         if !self.focus_requested {
                             self.focus_requested = true;
                             self.request_address_focus(context);
@@ -2358,6 +2447,7 @@ impl Component for Explorer {
                             self.status = notice;
                         }
                     }
+                    Err(error) if inside::locate(&self.path).is_some() => self.turn_back(error, true, context),
                     Err(error) => {
                         self.status = error;
                         self.has_error = true;
@@ -2365,6 +2455,7 @@ impl Component for Explorer {
                 }
             }
             Message::Loaded(_, _, _) => {}
+            Message::Peeked(path, copy) => self.peeked(path, copy),
             Message::Settled(false) => {
                 let _task = context.spawn_background(|_| {
                     shell::wait_frames(2);
@@ -2409,7 +2500,7 @@ impl Component for Explorer {
         }
     }
 
-    fn view(&self, _input: &PathBuf, context: &mut ViewContext<Self>) -> View {
+    fn draw(&self, context: &mut ViewContext<Self>) -> View {
         let place = self.path.file_name().map_or_else(|| self.path.display().to_string(), |name| name.to_string_lossy().into_owned());
         context.window_title(format!("{place} - Winarchy Files"));
         let pane = if self.pane_hidden() { 0.0 } else { PANE_WIDTH };
@@ -2675,6 +2766,7 @@ impl Component for Explorer {
         }
         if self.loaded && !self.has_error && visible.is_empty() {
             let message = match (self.filter.is_empty(), self.entries.is_empty()) {
+                (true, true) if self.acts_inside() => "There is nothing in here",
                 (true, true) => "This folder is empty",
                 (true, false) => "All items here are hidden",
                 _ => "No items match the filter",
@@ -2739,8 +2831,9 @@ impl Component for Explorer {
         }
         let ui_theme = self.theme.as_ref();
         let icon_button = |glyph: icons::Icon, name: &str, enabled: bool, column: i32, message: Message| {
-            Button::new()
-                .grid_column(column)
+            let button = Button::new().grid_column(column);
+            let button = if matches!(message, Message::Refresh) { button.element_ref(&self.refresh_ref) } else { button };
+            button
                 .automation_name(name)
                 .style(ButtonStyle::Subtle)
                 .is_enabled(enabled)
@@ -3167,7 +3260,9 @@ impl Explorer {
         match kind {
             MenuKind::Item if self.view == Place::RecycleBin => pick(&["Restore", "Delete permanently"]),
             MenuKind::Background if self.view == Place::RecycleBin => pick(&["Restore all", "Empty Recycle Bin"]),
-            MenuKind::Item => ["Cut", "Copy", "Paste here", "Rename selected", "Delete to Recycle Bin", "Extract here", "Extract to…", "Compress to zip", "Compress…", OPEN_WITH, ORGANIZE, "Properties", "Show more options"].iter().filter_map(|label| find(label)).filter(|command| command.enabled || !matches!(command.message, Some(Message::Archive(_)))).collect(),
+            MenuKind::Item if self.acts_inside() => pick(&["Copy", "Extract here", "Extract into folder", "Extract to…", "Copy path"]),
+            MenuKind::Background if self.acts_inside() => pick(&["Extract here", "Extract into folder", "Extract to…", "Test archive", "Copy path"]),
+            MenuKind::Item => ["Cut", "Copy", "Paste here", "Rename selected", "Delete to Recycle Bin", "Open as archive", "Extract here", "Extract to…", "Compress to zip", "Compress…", OPEN_WITH, ORGANIZE, "Properties", "Show more options"].iter().filter_map(|label| find(label)).filter(|command| command.enabled || !matches!(command.message, Some(Message::Archive(_)))).collect(),
             MenuKind::Organize => ["Copy path", "Share", "Add tags", "Add to favorites", "Remove from favorites", "Pin to sidebar", "Unpin from sidebar", "Terminal here"].iter().filter_map(|label| find(label)).collect(),
             MenuKind::OpenWith => commands.iter().filter(|command| matches!(command.message, Some(Message::OpenWithApp(_))) || command.label == tr_dynamic("Choose another app…")).collect(),
             MenuKind::Side => ["Open in new tab", "Pin to sidebar", "Unpin from sidebar", "Add to favorites", "Remove from favorites", "Copy path", "Properties", "Show more options"].iter().filter_map(|label| find(label)).collect(),
@@ -3297,7 +3392,7 @@ impl Explorer {
             keys::Key::ExtractHere | keys::Key::ExtractTo | keys::Key::CompressTo if self.menu.is_some() => {}
             keys::Key::ExtractHere => self.archive_message(Msg::Here(jobs::Folder::Smart), context),
             keys::Key::ExtractTo => self.archive_message(Msg::ToDialog, context),
-            keys::Key::CompressTo => self.archive_message(Msg::CompressDialog, context),
+            keys::Key::CompressTo => self.update(Message::Archive(Msg::CompressDialog), context),
             keys::Key::Copy => self.update(Message::Clip(false), context),
             keys::Key::Cut => self.update(Message::Clip(true), context),
             keys::Key::Paste => self.update(Message::Paste, context),
@@ -3379,16 +3474,16 @@ impl Explorer {
         }
     }
 
-    // Focus left on a removed field falls on the first sidebar button, where one more Enter would open it: the filter holds it until a row can.
+    // Focus left on a removed field falls on the first sidebar button, where one more Enter would open it. Refresh holds it until a row can: in a text field the next shortcut would be typed.
     fn leave_prompt(&mut self, context: &ComponentContext<Self>) {
         let editing = std::mem::take(&mut self.editing_address);
         if self.prompt.take().is_none() && !editing {
             return;
         }
-        let _ = self.filter_ref.request_focus();
+        let _ = self.refresh_ref.request_focus();
         let _task = context.spawn_background(|_| {
             std::thread::sleep(std::time::Duration::from_millis(60));
-            Message::FocusList(true)
+            Message::FocusList
         });
     }
 
@@ -3768,6 +3863,9 @@ impl Explorer {
     // Only the tile layouts show thumbnails. Rendering is sequential in a worker, a few at a time, so the list fills in as it goes.
     // shortcut: only the first THUMB_LIMIT entries of a folder get one, until thumbnails are requested for the visible rows only.
     fn request_thumbs(&mut self, context: &ComponentContext<Self>) {
+        if self.acts_inside() {
+            return;
+        }
         let previews = matches!(self.layout, Layout::Tiles | Layout::Grid);
         let jobs: Vec<thumbs::Job> = self
             .entries
@@ -3924,12 +4022,15 @@ impl Explorer {
                     self.details.push_str(&format!("
 {}: {}", tr("Tags"), tags.join(", ")));
                 }
-                self.preview = if directory::is_pdf(entry) || directory::is_image(entry) { String::new() } else { directory::preview(entry).unwrap_or_default() };
-                self.preview_image = if directory::is_image(entry) {
-                    Some(entry.path.clone())
-                } else {
-                    directory::is_pdf(entry).then(|| pdf::first_page(&entry.path)).flatten()
-                };
+                let copy = self.preview_copy(entry);
+                if let Some(shown) = &copy {
+                    self.preview = if directory::is_pdf(shown) || directory::is_image(shown) { String::new() } else { directory::preview(shown).unwrap_or_default() };
+                    self.preview_image = if directory::is_image(shown) {
+                        Some(shown.path.clone())
+                    } else {
+                        directory::is_pdf(shown).then(|| self.pdf_page(&entry.path, &shown.path)).flatten()
+                    };
+                }
                 // the pane already shows the item's details; the status only repeats them when the pane is hidden
                 if self.pane_hidden() {
                     let kind = tr(if entry.is_directory { "Folder" } else { "File" });
@@ -3954,6 +4055,7 @@ impl Explorer {
 
     fn load_path(&mut self, path: PathBuf, context: &ComponentContext<Self>) {
         self.asking = None;
+        self.leave_slow_opening(&path);
         self.path = path.clone();
         self.tabs[self.active_tab] = path.clone();
         self.notice = None;
@@ -4000,11 +4102,14 @@ impl Explorer {
         } else {
             let watched = path.clone();
             let _watch = context.spawn_background(move |_| {
-                let changed = directory::wait_for_change(&watched, token);
+                // inside an archive, what can change is the archive
+                let folder = inside::locate(&watched).and_then(|(file, _)| file.parent().map(Path::to_path_buf)).unwrap_or_else(|| watched.clone());
+                let changed = directory::wait_for_change(&folder, token);
                 Message::DirChanged(watched, changed)
             });
+            let (known, passwords, page) = self.for_listing(&path);
             let _task = context.spawn_background(move |_| {
-                let result = directory::read(&path).map_err(|error| format!("{}: {error}", path.display()));
+                let result = inside::list(&path, &known, || archive_view::with_saved(passwords), page);
                 Message::Loaded(generation, requested_path, result)
             });
         }
@@ -4672,7 +4777,7 @@ const ALL_COMMANDS: &str = "All commands…";
 // toolbar tools that move into the overflow menu in a narrow window
 const NARROW_HIDDEN: [&str; 2] = ["Copy path", "Share"];
 // empty labels are dividers
-const MORE_LABELS: [&str; 16] = ["Copy to…", "Move to…", "Compress to zip", "Compress…", "Extract here", "Extract into folder", "Extract to…", "Test archive", "Paste as shortcut", "", "Terminal here", "Pin to sidebar", "Unpin from sidebar", "", VIEW, ALL_COMMANDS];
+const MORE_LABELS: [&str; 17] = ["Copy to…", "Move to…", "Compress to zip", "Compress…", "Extract here", "Extract into folder", "Extract to…", "Open as archive", "Test archive", "Paste as shortcut", "", "Terminal here", "Pin to sidebar", "Unpin from sidebar", "", VIEW, ALL_COMMANDS];
 const NEW_LABELS: [&str; 4] = ["Create folder", "Create file", "Create shortcut", "Git clone"];
 const TOOL_LABELS: [&str; 7] = ["Cut", "Copy", "Copy path", "Paste here", "Rename selected", "Share", "Delete to Recycle Bin"];
 
@@ -4739,7 +4844,8 @@ fn launch_target() -> Option<(PathBuf, Option<PathBuf>)> {
     // `"D:\"` reaches us as `D:` once the shell's quoting eats the backslash
     let raw = if raw.len() == 2 && raw.ends_with(':') { format!("{raw}\\") } else { raw };
     let path = shell::resolve_address(&raw);
-    if path.is_dir() && !args.iter().any(|arg| arg.to_lowercase().starts_with("/select")) {
+    let place = path.is_dir() || archive_view::is_archive(&path) && path.is_file() || !path.exists() && inside::locate(&path).is_some();
+    if place && !args.iter().any(|arg| arg.to_lowercase().starts_with("/select")) {
         Some((path, None))
     } else if path.exists() {
         Some((path.parent()?.to_path_buf(), Some(path)))
@@ -4848,7 +4954,9 @@ fn main() {
     if let Some(records) = archive_view::records() {
         std::thread::spawn(move || winarchy_archive::publish::recover(&records));
     }
+    std::thread::spawn(|| inside::sweep(false));
     let outcome = App::run_component::<Explorer>(path);
+    inside::sweep(true);
     match outcome {
         Ok(_) => log("exit: window closed"),
         Err(error) => {
@@ -4880,6 +4988,32 @@ mod sort_tests {
         assert_eq!(display_name(&entries[3], false), r"Alfa.txt  ·  a");
         assert_eq!(display_name(&entry(r"a.b\c.tar.gz", false, 0), true), r"c.tar  ·  a.b");
         assert_eq!(display_name(&entry("solo.txt", false, 0), true), "solo");
+    }
+}
+
+#[cfg(test)]
+mod inside_tests {
+    use super::*;
+
+    #[test]
+    fn an_archive_is_only_read_while_it_is_browsed() {
+        let writes = [
+            Message::CreateFile, Message::CreateFolder, Message::RenameSelected, Message::DeleteSelected, Message::DeletePermanently, Message::Paste, Message::PasteShortcut, Message::Clip(true),
+            Message::CreateShortcut, Message::OpenTerminal, Message::Share, Message::TransferSelected(true), Message::Ask(Prompt::Rename), Message::Ask(Prompt::NewFolder),
+            Message::Archive(Msg::CompressDialog), Message::Archive(Msg::Quick),
+        ];
+        assert_eq!(writes.iter().filter(|message| inside_allows(message)).count(), 0);
+        let reads = [Message::Clip(false), Message::Back, Message::Parent, Message::Refresh, Message::NewTab, Message::Archive(Msg::ToDialog), Message::Archive(Msg::Here(jobs::Folder::Smart))];
+        assert!(reads.iter().all(inside_allows));
+    }
+
+    #[test]
+    fn no_key_goes_around_what_an_archive_allows() {
+        let source = include_str!("main.rs");
+        let keys = source.split("fn handle_key(").nth(1).and_then(|rest| rest.split("\n    fn ").next()).unwrap();
+        for call in keys.split("self.archive_message(").skip(1) {
+            assert!(["Msg::Dismiss", "Msg::Accept", "Msg::Here", "Msg::ToDialog"].iter().any(|allowed| call.starts_with(allowed)), "{}", &call[..40]);
+        }
     }
 }
 

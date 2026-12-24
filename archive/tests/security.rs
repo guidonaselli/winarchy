@@ -225,7 +225,7 @@ fn a_suspicious_archive_needs_trust() {
     assert!(matches!(extract(&temp, &archive, &[]), Err(Error::Unsupported(_))));
 
     let trusted = archive.extract(
-        Request { destination: &temp.dest, layout: Layout::Into(Conflict::Replace), selection: None, passwords: &[], salvage: None, trusted: true, records: &temp.records },
+        Request { destination: &temp.dest, layout: Layout::Into(Conflict::Replace), selection: None, inside: "".as_ref(), passwords: &[], salvage: None, trusted: true, records: &temp.records },
         &Control::default(),
     );
     // past the gate it fails for what it is: not enough disk, or sizes that are lies
@@ -344,7 +344,7 @@ fn salvage_keeps_the_good_files_in_the_salvage_folder() {
 
     let summary = archive
         .extract(
-            Request { destination: &temp.dest, layout: Layout::Into(Conflict::Replace), selection: None, passwords: &[], salvage: Some("Recovered"), trusted: false, records: &temp.records },
+            Request { destination: &temp.dest, layout: Layout::Into(Conflict::Replace), selection: None, inside: "".as_ref(), passwords: &[], salvage: Some("Recovered"), trusted: false, records: &temp.records },
             &Control::default(),
         )
         .unwrap();

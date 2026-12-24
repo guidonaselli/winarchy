@@ -6,6 +6,7 @@ use crate::{
     rar::Rar,
     sevenz::SevenZ,
     sink::Sink,
+    source::{self, Source},
     tar::{self, Codec, Tar},
     zip::Zip,
 };
@@ -29,7 +30,7 @@ pub enum Format {
 /// By content, never by the extension. Self-extracting programs count when `embedded`.
 pub fn detect(path: &Path, embedded: bool) -> Result<Format> {
     let mut start = Vec::with_capacity(1 << 16);
-    File::open(path)?.take(if embedded { 8 << 20 } else { 1 << 16 }).read_to_end(&mut start)?;
+    Source::open(path)?.take(if embedded { 8 << 20 } else { 1 << 16 }).read_to_end(&mut start)?;
     let signature = |at: &[u8]| match at {
         [b'P', b'K', 3 | 5 | 7, 4 | 6 | 8, ..] => Some(Format::Zip),
         [b'7', b'z', 0xBC, 0xAF, 0x27, 0x1C, ..] => Some(Format::SevenZ),
@@ -49,14 +50,14 @@ pub fn detect(path: &Path, embedded: bool) -> Result<Format> {
         if let Some(format) = (1..start.len()).find_map(|at| signature(&start[at..]).filter(|&f| f != Format::Zip)) {
             return Ok(format);
         }
-        if ::zip::ZipArchive::new(crate::source::Source::open(path)?).is_ok() {
+        if ::zip::ZipArchive::new(Source::open(path)?).is_ok() {
             return Ok(Format::Zip);
         }
     }
     Err(Error::Unsupported("this file is not a known archive".into()))
 }
 
-enum Reader {
+pub(crate) enum Reader {
     Zip(Zip),
     SevenZ(Box<SevenZ>),
     Tar(Tar),
@@ -65,8 +66,8 @@ enum Reader {
 
 pub struct Archive {
     pub format: Format,
-    reader: Reader,
-    path: std::path::PathBuf,
+    pub(crate) reader: Reader,
+    parts: Vec<std::path::PathBuf>,
 }
 
 /// What a person has to agree to before an extraction starts.
@@ -94,6 +95,8 @@ pub struct Request<'a> {
     pub layout: Layout<'a>,
     /// Indexes into `entries`; `None` is all of them.
     pub selection: Option<&'a [usize]>,
+    /// The folder of the archive the selection was made in: its contents land in the destination, not the folder.
+    pub inside: &'a Path,
     pub passwords: &'a [String],
     /// Keeps what can be read when some entries cannot, in a folder called like this.
     pub salvage: Option<&'a str>,
@@ -119,15 +122,52 @@ fn mark_of(archive: &Path) -> Option<Vec<u8>> {
 
 impl Archive {
     pub fn open(path: &Path, passwords: &[String], embedded: bool, control: &Control) -> Result<Self> {
-        let format = detect(path, embedded)?;
+        Self::open_in(path, passwords, embedded, None, control)
+    }
+
+    /// `page`: the code page of the names of an old zip.
+    pub fn open_in(path: &Path, passwords: &[String], embedded: bool, page: Option<u32>, control: &Control) -> Result<Self> {
+        if let Some(part) = source::gap(path) {
+            return Err(Error::Missing(part));
+        }
+        let found = detect(path, embedded);
+        let format = found.as_ref().ok().copied();
+        found.and_then(|format| Self::read(path, format, passwords, page, control)).map_err(|error| match error {
+            Error::Canceled | Error::NeedPassword | Error::WrongPassword | Error::Missing(_) | Error::DiskFull => error,
+            // the last piece of such a set seldom starts like a zip
+            _ if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) && path.with_extension("z01").is_file() => {
+                Error::Unsupported("this zip is split in .z01 parts, which only WinRAR and 7-Zip join".into())
+            }
+            Error::Unsupported(_) => error,
+            Error::Io(ref why) if why.kind() != std::io::ErrorKind::UnexpectedEof => error,
+            _ if matches!(format, None | Some(Format::Rar)) => error,
+            _ => source::cut_short(path).map_or(error, Error::Missing),
+        })
+    }
+
+    fn read(path: &Path, format: Format, passwords: &[String], page: Option<u32>, control: &Control) -> Result<Self> {
         let reader = match format {
-            Format::Zip => Reader::Zip(Zip::open(path)?),
+            Format::Zip => Reader::Zip(Zip::open(path, page)?),
             Format::SevenZ => Reader::SevenZ(Box::new(SevenZ::open(path, passwords)?)),
-            Format::Tar(codec) => Reader::Tar(Tar::open(path, codec, &|| Ok(control.advance(0)?))?),
+            Format::Tar(codec) => {
+                let tar = Tar::open(path, codec, &|| Ok(control.advance(0)?))?;
+                if (tar.cut.is_some() || codec == Codec::Plain && !tar::ends(path)?)
+                    && let Some(part) = source::cut_short(path)
+                {
+                    return Err(Error::Missing(part));
+                }
+                Reader::Tar(tar)
+            }
             Format::Single(codec) => Reader::Tar(Tar::single(path, codec)),
             Format::Rar => Reader::Rar(Rar::open(path, passwords, &|| Ok(control.advance(0)?))?),
         };
-        Ok(Self { format, reader, path: path.to_path_buf() })
+        let parts = if let Reader::Rar(rar) = &reader { rar.volumes.clone() } else { source::parts(path) };
+        Ok(Self { format, reader, parts })
+    }
+
+    /// The files it was read from, and no other that is only named like them.
+    pub fn parts(&self) -> &[std::path::PathBuf] {
+        &self.parts
     }
 
     pub fn entries(&self) -> &[Entry] {
@@ -139,6 +179,25 @@ impl Archive {
         }
     }
 
+    pub fn comment(&self) -> &str {
+        match &self.reader {
+            Reader::Zip(zip) => &zip.comment,
+            _ => "",
+        }
+    }
+
+    /// The letters of some name are a guess, so another code page may read them better.
+    pub fn guessed_names(&self) -> bool {
+        matches!(&self.reader, Reader::Zip(zip) if zip.guessed)
+    }
+
+    /// Only a zip reaches one entry without unpacking what comes before it.
+    pub fn cost_to_reach(&self, index: usize) -> u64 {
+        let entries = self.entries();
+        let read = if matches!(self.reader, Reader::Zip(_)) { &entries[index..=index] } else { &entries[..=index] };
+        read.iter().filter(|entry| !entry.dir).fold(0, |sum: u64, entry| sum.saturating_add(entry.size))
+    }
+
     pub fn cost(&self, selection: Option<&[usize]>) -> Cost {
         let wanted = wanted(selection, self.entries().len());
         let mut cost = Cost::default();
@@ -146,15 +205,12 @@ impl Archive {
             cost.files += 1;
             cost.bytes = cost.bytes.saturating_add(if entry.size == crate::UNKNOWN { 0 } else { entry.size });
         }
-        cost.packed = match &self.reader {
-            Reader::Rar(rar) => rar.size,
-            _ => self.path.metadata().map_or(0, |m| m.len()),
-        };
+        cost.packed = self.parts.iter().filter_map(|part| part.metadata().ok()).map(|m| m.len()).sum();
         cost.suspicious = wanted.iter().filter(|&&w| w).count() > 1_000_000 || cost.bytes > 10 << 30 && cost.bytes / cost.packed.max(1) > 200;
         cost
     }
 
-    fn pour(&self, wanted: &[bool], passwords: &[String], limit: u64, target: &dyn Target) -> Result<Vec<Damage>> {
+    pub(crate) fn pour(&self, wanted: &[bool], passwords: &[String], limit: u64, target: &dyn Target) -> Result<Vec<Damage>> {
         let pick = |i: usize| wanted[i];
         match &self.reader {
             Reader::Zip(zip) => zip.extract(&pick, passwords, target),
@@ -182,18 +238,18 @@ impl Archive {
         }
         let omitted = self.entries().iter().enumerate().filter(|&(i, _)| wanted[i]).filter_map(|(_, e)| Some((e.shown.clone(), e.skip?))).collect();
         let staging = Staging::new(request.destination, request.records)?;
-        let sink = Sink::new(&staging.folder, mark_of(&self.path), control)?;
+        let sink = Sink::new(&staging.folder, mark_of(&self.parts[0]), control)?;
         let limit = if request.trusted { u64::MAX } else { cost.packed.saturating_mul(200).max(10 << 30) };
         let damaged = self.pour(&wanted, request.passwords, limit, &sink)?;
         let renamed = sink.renamed();
         sink.close();
         let layout = match (damaged.first(), request.salvage) {
-            (Some(first), None) => return Err(Error::Damaged(format!("{}: {}", first.name, first.why))),
+            (Some(first), None) => return Err(Error::Damaged(if first.name.is_empty() { first.why.clone() } else { format!("{}: {}", first.name, first.why) })),
             (Some(_), Some(name)) => Layout::Folder { name },
             _ => request.layout,
         };
         control.advance(0)?;
-        Ok(Summary { published: staging.publish(layout)?, damaged, omitted, renamed })
+        Ok(Summary { published: staging.publish(layout, request.inside)?, damaged, omitted, renamed })
     }
 }
 

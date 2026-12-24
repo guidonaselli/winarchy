@@ -3,7 +3,7 @@
 use crate::{Checked, Damage, Entry, Error, Result, Skip, Target, UNKNOWN, source::Source};
 use std::{
     cell::Cell,
-    io::{self, BufReader, Read, Write},
+    io::{self, BufReader, Read, Seek, Write},
     path::Path,
     rc::Rc,
     time::{Duration, UNIX_EPOCH},
@@ -113,6 +113,16 @@ fn entry_of<R: Read>(item: &tar::Entry<R>) -> Entry {
         entry.skip = Some(Skip::Special);
     }
     entry
+}
+
+/// A plain tar says that it is whole with two empty records.
+pub(crate) fn ends(path: &Path) -> Result<bool> {
+    let mut source = Source::open(path)?;
+    let mut end = Vec::new();
+    if source.seek(io::SeekFrom::End(-1024)).is_ok() {
+        source.read_to_end(&mut end)?;
+    }
+    Ok(end.len() == 1024 && end.iter().all(|&byte| byte == 0))
 }
 
 // What a listing may hold in memory.

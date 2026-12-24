@@ -31,7 +31,7 @@ fn open_with(path: &Path, passwords: &[&str]) -> Result<Archive> {
 }
 
 fn request<'a>(temp: &'a Temp, selection: Option<&'a [usize]>, passwords: &'a [String], salvage: Option<&'a str>) -> Request<'a> {
-    Request { destination: &temp.dest, layout: Layout::Into(Conflict::Replace), selection, passwords, salvage, trusted: false, records: &temp.records }
+    Request { destination: &temp.dest, layout: Layout::Into(Conflict::Replace), selection, inside: Path::new(""), passwords, salvage, trusted: false, records: &temp.records }
 }
 
 fn select(temp: &Temp, archive: &Archive, names: &[&str]) -> Result<Summary> {
@@ -420,6 +420,10 @@ fn a_missing_volume_fails_and_leaves_nothing() {
         copy_parts(&temp, present);
         let result = open_with(&temp.root.join(format!("set.part{start}.rar")), &[]).and_then(|a| extract(&temp, &a, &[]));
         let left = snapshot(&temp.dest);
+        let gone = (1..=4).find(|n| !present.contains(n)).map(|n| format!("set.part{n}.rar")).unwrap();
+        if !matches!(&result, Err(error) if error.to_string().ends_with(&format!("a part is missing: {gone}"))) {
+            failures.push(format!("parts {present:?} from {start}: {:?}", result.as_ref().err()));
+        }
         if result.is_ok() || !left.is_empty() {
             let left: Vec<_> = left.iter().map(|(n, b)| (n.clone(), b.as_ref().map(Vec::len))).collect();
             failures.push(format!("parts {present:?} from {start}: ok={} left {left:?}", result.is_ok()));
@@ -450,6 +454,38 @@ fn volumes_named_by_the_writer_and_the_old_way_both_work() {
         let cut = open_with(&temp.root.join(names[0]), &[]).and_then(|a| extract(&temp, &a, &[]));
         assert!(cut.is_err(), "{format:?} without its last volume");
         assert_eq!(snapshot(&temp.dest), tree(&[]), "{format:?}");
+    }
+}
+
+#[test]
+fn what_an_older_set_left_beside_a_whole_archive_is_not_part_of_it() {
+    let temp = fresh();
+    let mut whole = Builder::new(Rar29).store(true);
+    add(&mut whole, "new.txt", b"new");
+    let path = temp.file("x.rar", &whole.to_bytes().unwrap());
+    let mut old = Builder::new(Rar29).store(true).volume_size(Some(2000));
+    add(&mut old, "old.bin", &noise(5000, 3));
+    for (name, bytes) in ["x.r00", "x.r01"].iter().zip(&old.build_volumes(None).unwrap()[1..]) {
+        temp.file(name, bytes);
+    }
+    let archive = open_with(&path, &[]).unwrap();
+    assert_eq!(archive.parts(), [path]);
+    extract(&temp, &archive, &[]).unwrap();
+    assert_eq!(snapshot(&temp.dest), tree(&[("new.txt", Some(b"new"))]));
+}
+
+#[test]
+fn a_missing_volume_is_told_wherever_the_cut_falls() {
+    for size in [1000, 1500, 1800, 1850, 1900, 1950] {
+        let temp = fresh();
+        let mut builder = Builder::new(Rar50).store(true).volume_size(Some(2000));
+        add(&mut builder, "one.bin", &noise(size, 3));
+        add(&mut builder, "two.bin", &noise(3000, 4));
+        let parts = builder.build_volumes(None).unwrap();
+        let path = temp.file("x.part1.rar", &parts[0]);
+        let error = open_with(&path, &[]).and_then(|a| extract(&temp, &a, &[])).err();
+        assert!(error.as_ref().is_some_and(|e| e.to_string().contains("x.part2.rar")), "{size}: {error:?}");
+        assert_eq!(snapshot(&temp.dest), tree(&[]), "{size}");
     }
 }
 

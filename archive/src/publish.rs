@@ -4,13 +4,20 @@
 use crate::{Error, Result, names};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{Read, Seek, SeekFrom, Write},
-    os::windows::ffi::OsStrExt,
+    fs::{self, File, Metadata, OpenOptions},
+    io::{ErrorKind, Read, Seek, SeekFrom, Write},
+    os::windows::{ffi::OsStrExt, fs::{FileTimesExt, MetadataExt}},
     path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
     time::{Duration, Instant},
 };
-use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, MoveFileExW, SetFileAttributesW};
+use windows_sys::Win32::{
+    Security::{DACL_SECURITY_INFORMATION, GetFileSecurityW, SetFileSecurityW},
+    Storage::FileSystem::{
+        FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_SYSTEM, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+        MoveFileExW, SetFileAttributesW,
+    },
+};
 
 const PREFIX: &str = ".winarchy-extract-";
 // an antivirus may hold a file just written for a moment
@@ -51,8 +58,8 @@ fn stamp_of(path: &Path) -> Option<Stamp> {
 #[derive(Serialize, Deserialize)]
 enum Line {
     Staging(PathBuf),
-    /// Target, where its original waits, and what the job was about to put there.
-    Apart(PathBuf, PathBuf, Option<Stamp>),
+    /// Target, where its original waits, what the job was about to put there, and from where.
+    Apart(PathBuf, PathBuf, Option<Stamp>, #[serde(default)] Option<PathBuf>),
     Done,
 }
 
@@ -82,7 +89,7 @@ fn set_attributes(path: &Path, attributes: u32) {
 }
 
 /// Never overwrites: a name that showed up meanwhile is an error.
-fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
     let deadline = Instant::now() + PATIENCE;
     loop {
         if unsafe { MoveFileExW(wide(from).as_ptr(), wide(to).as_ptr(), 0) } != 0 {
@@ -96,7 +103,71 @@ fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
-fn taken(path: &Path) -> bool {
+/// The permissions of a file, or `None` where the disk has none.
+fn rights(path: &Path) -> Option<Vec<u8>> {
+    let path = wide(path);
+    let mut needed = 0;
+    unsafe { GetFileSecurityW(path.as_ptr(), DACL_SECURITY_INFORMATION, std::ptr::null_mut(), 0, &mut needed) };
+    // u64 inside so the descriptor is aligned
+    let mut held = vec![0_u64; (needed as usize).div_ceil(8)];
+    let read = needed > 0 && unsafe { GetFileSecurityW(path.as_ptr(), DACL_SECURITY_INFORMATION, held.as_mut_ptr().cast(), needed, &mut needed) } != 0;
+    read.then(|| held.iter().flat_map(|part| part.to_ne_bytes()).collect())
+}
+
+/// Puts `new` in the place of `old`, with its permissions, creation date, attributes and Internet mark.
+/// `ReplaceFileW` does all that, but killed half way it leaves no file under that name.
+/// Refuses when `old` is no longer as it was in `before`.
+pub(crate) fn replace(new: &Path, old: &Path, before: &Metadata) -> std::io::Result<()> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let mark = |path: &Path| {
+        let mut stream = path.as_os_str().to_owned();
+        stream.push(":Zone.Identifier");
+        stream
+    };
+    match fs::read(mark(old)) {
+        Ok(bytes) => fs::write(mark(new), bytes)?,
+        // there is none, or the disk cannot have it
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::InvalidFilename | ErrorKind::InvalidInput | ErrorKind::Unsupported) => {}
+        Err(error) => return Err(error),
+    }
+    let file = OpenOptions::new().write(true).open(new)?;
+    file.set_times(fs::FileTimes::new().set_created(before.created()?))?;
+    file.sync_all()?;
+    drop(file);
+    if let Some(wanted) = rights(old)
+        && rights(new).as_ref() != Some(&wanted)
+    {
+        let aligned: Vec<u64> = wanted.as_chunks().0.iter().map(|part| u64::from_ne_bytes(*part)).collect();
+        if unsafe { SetFileSecurityW(wide(new).as_ptr(), DACL_SECURITY_INFORMATION, aligned.as_ptr().cast_mut().cast()) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    set_attributes(new, before.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED));
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let error = {
+            let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+            let now = old.metadata()?;
+            if now.len() != before.len() || now.modified()? != before.modified()? {
+                return Err(std::io::Error::new(ErrorKind::ResourceBusy, "the archive changed meanwhile"));
+            }
+            if unsafe { MoveFileExW(wide(new).as_ptr(), wide(old).as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) } != 0 {
+                return Ok(());
+            }
+            std::io::Error::last_os_error()
+        };
+        if Instant::now() > deadline {
+            return Err(error);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+pub(crate) fn encrypted(path: &Path) -> bool {
+    path.metadata().is_ok_and(|found| found.file_attributes() & FILE_ATTRIBUTE_ENCRYPTED != 0)
+}
+
+pub(crate) fn taken(path: &Path) -> bool {
     path.symlink_metadata().is_ok()
 }
 
@@ -143,9 +214,12 @@ impl Staging {
         Ok(Self { folder, destination: destination.to_path_buf(), record, journal: Some(journal), added: Vec::new() })
     }
 
-    pub fn publish(mut self, layout: Layout) -> Result<Published> {
+    pub fn publish(mut self, layout: Layout, inside: &Path) -> Result<Published> {
         let mut published = Published::default();
-        let items: Vec<fs::DirEntry> = fs::read_dir(&self.folder)?.collect::<std::io::Result<_>>()?;
+        let inner = self.folder.join(inside);
+        // two folders that differ only in case do not both keep their name
+        let root = if is_plain_folder(&inner) { inner } else { self.folder.clone() };
+        let items: Vec<fs::DirEntry> = fs::read_dir(&root)?.collect::<std::io::Result<_>>()?;
         match layout {
             Layout::Smart { .. } if items.len() == 1 => {
                 let name = items[0].file_name().to_string_lossy().into_owned();
@@ -153,11 +227,11 @@ impl Staging {
                 published.created.push(move_beside(&items[0].path(), &self.destination, &name, dir)?);
             }
             Layout::Smart { name } | Layout::Folder { name } => {
-                set_attributes(&self.folder, FILE_ATTRIBUTE_NORMAL);
-                published.created.push(move_beside(&self.folder, &self.destination, &names::component(name), true)?);
+                set_attributes(&root, FILE_ATTRIBUTE_NORMAL);
+                published.created.push(move_beside(&root, &self.destination, &names::component(name), true)?);
             }
-            Layout::Into(conflict) => self.merge_all(&|_| conflict, &mut published)?,
-            Layout::Chosen(choices) => self.merge_all(&|target| choices.get(target).copied().unwrap_or(Conflict::KeepBoth), &mut published)?,
+            Layout::Into(conflict) => self.merge_all(&root, &|_| conflict, &mut published)?,
+            Layout::Chosen(choices) => self.merge_all(&root, &|target| choices.get(target).copied().unwrap_or(Conflict::KeepBoth), &mut published)?,
         }
         self.commit();
         Ok(published)
@@ -169,10 +243,10 @@ impl Staging {
         name.into()
     }
 
-    fn merge_all(&mut self, conflict: &dyn Fn(&Path) -> Conflict, published: &mut Published) -> Result<()> {
+    fn merge_all(&mut self, from: &Path, conflict: &dyn Fn(&Path) -> Conflict, published: &mut Published) -> Result<()> {
         let apart = self.apart();
-        let (from, to) = (self.folder.clone(), self.destination.clone());
-        self.merge(&from, &to, conflict, &apart, published)
+        let to = self.destination.clone();
+        self.merge(from, &to, conflict, &apart, published)
     }
 
     fn merge(&mut self, from: &Path, to: &Path, conflict: &dyn Fn(&Path) -> Conflict, apart: &Path, published: &mut Published) -> Result<()> {
@@ -193,7 +267,7 @@ impl Staging {
                     Conflict::Replace if same_kind => {
                         fs::create_dir_all(apart)?;
                         let old = apart.join(format!("{}", published.replaced));
-                        write_line(self.journal.as_mut().unwrap(), &Line::Apart(target.clone(), old.clone(), stamp_of(&source)))?;
+                        write_line(self.journal.as_mut().unwrap(), &Line::Apart(target.clone(), old.clone(), stamp_of(&source), Some(source.clone())))?;
                         move_new(&target, &old)?;
                         move_new(&source, &target)?;
                         published.replaced += 1;
@@ -278,13 +352,15 @@ fn roll_back(record: &Path, mut journal: &File, crashed: bool) {
     }
     let mut clean = true;
     for (index, line) in lines.iter().enumerate().rev() {
-        let Line::Apart(target, old, put) = line else { continue };
+        let Line::Apart(target, old, put, source) = line else { continue };
         if done || !taken(old) || !old.starts_with(&apart) {
             continue;
         }
         // what the job put there goes back to staging before the original returns
         let destination = staging.parent().unwrap_or(&staging);
-        let moved = target.strip_prefix(destination).is_ok_and(|inside| !taken(&staging.join(inside)));
+        // journals of 3.5 and before do not name the source
+        let source = source.clone().or_else(|| target.strip_prefix(destination).ok().map(|inside| staging.join(inside)));
+        let moved = source.is_some_and(|source| !taken(&source));
         let changed = crashed && put.is_some() && stamp_of(target) != *put;
         if taken(target) && (!moved || changed) {
             // not ours, or edited since: the original comes back beside it
