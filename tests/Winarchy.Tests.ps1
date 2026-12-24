@@ -2482,6 +2482,36 @@ Describe 'Menu actions on the window in front' {
         }
     }
 
+    It 'starts komorebi itself only right after sign-in, clearing what the last session left' {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        $box = Join-Path $TestDrive 'early'
+        foreach ($dir in 'pf\komorebi\bin', 'local\komorebi', 'repo\state', 'repo\config\komorebi') { New-Item -ItemType Directory (Join-Path $box $dir) -Force | Out-Null }
+        Copy-Item "$env:WINDIR\System32\whoami.exe" "$box\pf\komorebi\bin\komorebi.exe"
+        Set-Content "$box\local\komorebi\komorebi.sock", "$box\repo\state\game-mode.flag", "$box\local\komorebi\komorebi.err.log" 'old'
+        $early = (Get-AhkFunction 'StartKomorebiEarly') -replace 'A_ProgramFiles', "'$box\pf'" -replace "EnvGet\('LOCALAPPDATA'\)", "'$box\local'" -replace 'WinarchyKomorebiStart', 'WinarchyKomorebiTest' `
+            -replace "(?m)^\s+DllCall\('(keybd_event|SystemParametersInfoW)'.*$", '' -replace "ProcessExist\('komorebi.exe'\)", 'Running'
+        $result = Invoke-Ahk -Functions 'SignInAge' -Body @"
+RepoRoot := '$box\repo', StateDir := RepoRoot '\state', Running := 0
+WLog(text) => Say(RegExReplace(text, '\d+', 'N'))
+SignedIn(seconds) {
+    global ShellLogonIdentity
+    DllCall('GetSystemTimeAsFileTime', 'int64*', &now := 0)
+    ShellLogonIdentity := Format('{:016x}-{:016x}', 1, now - seconds * 10000000)
+}
+Sock() => FileExist('$box\local\komorebi\komorebi.sock') ? 'kept' : 'gone'
+ShellLogonIdentity := ''
+Say(SignInAge() > 120)
+SignedIn(300), StartKomorebiEarly(), Say(Sock())
+Running := 1, SignedIn(5), StartKomorebiEarly(), Say(Sock())
+Running := 0, StartKomorebiEarly(), Say(Sock())
+$early
+"@
+        $result | Should -Be '1', 'kept', 'kept', 'komorebi started N s after sign-in', 'gone'
+        Test-Path "$box\repo\state\game-mode.flag" | Should -BeFalse
+        Get-Content "$box\local\komorebi\komorebi.err.log.1" | Should -Be 'old'
+        (Get-Item "$box\local\komorebi\komorebi.err.log").Length | Should -BeGreaterThan 0   # whoami no entiende --log-level: su error prueba la redirección
+    }
+
     It 'paints the palette with readable colors, also from a theme.ini without the newer keys' {
         if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
         $colors = "[colors]`nbackground=#101010`nforeground=#ffffff`naccent=#336699`nmuted=#999999`n"
@@ -3572,6 +3602,22 @@ Describe 'Autostart' {
             }
         }
         finally { $env:KOMOREBI_CONFIG_HOME = $old }
+    }
+
+    It 'starts AHK straight from its task with the native shell, and through the launcher without it' {
+        InModuleScope Winarchy {
+            Mock Get-WinarchyAhkExe { 'C:\Program Files\AutoHotkey\v2\AutoHotkey64.exe' }
+            Mock Get-WinarchyShellExe { 'C:\shell.exe' }
+            foreach ($bar in 'native', 'yasb') {
+                Mock Get-WinarchyActiveBar { $bar }.GetNewClosure()
+                $ahk = Get-WinarchyAutostartComponents | Where-Object Key -eq 'ahk'
+                if ($bar -eq 'native') {
+                    $ahk.Exe | Should -BeLike '*\AutoHotkey64.exe'
+                    $ahk.Arguments | Should -Match '^"[^"]+\\config\\ahk\\winarchy\.ahk"$'
+                }
+                else { $ahk.Arguments | Should -Match 'Start-Ahk\.ps1' }
+            }
+        }
     }
 
     It 'derives the komorebi config path inside its launcher' {
@@ -5939,7 +5985,7 @@ Describe 'Session process isolation' {
         $lookup | Should -Match '(?s)if \(commandLine = ''''\)\s+return -1'
         $startup = [regex]::Match($ahk, '(?ms)^if FileExist[^\r\n]*assistant\.enabled[^\r\n]*\{.*?^\}').Value
         $startup | Should -Match '(?s)if legacyPid > 0 \{\s+try \{\s+ProcessClose\(legacyPid\)'
-        $startup | Should -Match '(?s)if \(assistantCandidate = 0\) \{\s+for exe.*?Run\('
+        $startup | Should -Match '(?s)if \(assistantCandidate = 0\) \{\s+for exe.*?Run\.Bind\('
     }
 
     It 'AHK shell migration discovery is limited to an absent session status file' {
@@ -5954,7 +6000,7 @@ Describe 'Session process isolation' {
         $ahk = Get-Content (Join-Path $script:Root 'config\ahk\winarchy.ahk') -Raw
         $startup = [regex]::Match($ahk, '(?ms)^if FileExist[^\r\n]*assistant\.enabled[^\r\n]*\{.*?^\}').Value
         $startup | Should -Match ([regex]::Escape("legacyPid := !FileExist(AssistantPidFile) ? FindSessionProcessPid('winarchy-assistant.exe', [RepoRoot '\state\bin\winarchy-assistant.exe', RepoRoot '\assistant\target\release\winarchy-assistant.exe'], 'serve') : 0"))
-        $startup | Should -Match '(?s)if legacyPid > 0 \{.*?ProcessClose\(legacyPid\).*?ProcessWaitClose\(legacyPid, 1\).*?assistantCandidate := !GetAssistantPid\(\) \? FindSessionProcessPid\(.*?if \(assistantCandidate = 0\) \{.*?Run\('
+        $startup | Should -Match '(?s)if legacyPid > 0 \{.*?ProcessClose\(legacyPid\).*?ProcessWaitClose\(legacyPid, 1\).*?assistantCandidate := !GetAssistantPid\(\) \? FindSessionProcessPid\(.*?if \(assistantCandidate = 0\) \{.*?Run\.Bind\('
         [regex]::Matches($startup, "FindSessionProcessPid\('winarchy-assistant\.exe', [^\r\n]*?\], 'serve'\)").Count | Should -Be 2
         $startup | Should -Not -Match ([regex]::Escape('\\.\pipe\winarchy-assistant'))
     }
@@ -6478,6 +6524,30 @@ Describe 'Session shell launcher readiness' {
         It 'does not launch a child when the readiness wait consumes the deadline' {
             Invoke-LauncherReadinessCheck $Launcher -RetryLoop | Should -Be 0
         }
+    }
+
+    It 'retries komorebi when the one AHK started dies early' {
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $script:Root 'scripts\Start-Komorebi.ps1'), [ref]$null, [ref]$null)
+        $loop = ($ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.WhileStatementAst] } | Select-Object -Last 1).Extent.Text
+        $run = {
+            param($text, $dies)
+            $script:launched = 0
+            $overallDeadline = (Get-Date).AddMinutes(5)
+            $errLog = $outLog = 'missing'; $exe = 'missing\komorebi.exe'
+            $early = [pscustomobject]@{ HasExited = $dies; ExitCode = 1; StartTime = (Get-Date).AddMinutes(-1) }
+            function Write-Log { }
+            function Test-Path { $false }
+            function Get-Item { }
+            function Test-KomorebiRunning { -not $dies -or $script:launched -gt 0 }
+            function Test-ShellReady { $true }
+            function Reset-ForegroundLock { }
+            function Start-Sleep { }
+            function Start-Process { $script:launched++; [pscustomobject]@{ HasExited = $false; StartTime = (Get-Date).AddMinutes(-1) } }
+            & ([scriptblock]::Create($text.Replace('[Win.Fg]::SystemParametersInfo(0x2001, 0, [System.IntPtr]::Zero, 0x3) | Out-Null', '').Replace('exit 0', 'return')))
+            $script:launched
+        }
+        & $run $loop $true | Should -Be 1
+        & $run $loop $false | Should -Be 0
     }
 
     It 'starts the session apps once komorebi answers, or after the limit without it' {

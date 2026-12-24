@@ -58,7 +58,7 @@ if FileExist(StateDir "\assistant.enabled") && !GetAssistantPid() {
         for exe in [StateDir "\bin\winarchy-assistant.exe", RepoRoot "\assistant\target\release\winarchy-assistant.exe"] {
             if FileExist(exe) {
                 EnvSet("WINARCHY_ROOT", RepoRoot)
-                Run('"' exe '" serve', , "Hide")
+                SetTimer(Run.Bind('"' exe '" serve', , 'Hide'), SignInAge() < 60 ? -12000 : -1)   ; carga modelos: recién iniciada la sesión le saca disco a la shell
                 break
             }
         }
@@ -1412,11 +1412,20 @@ GetShellLogonIdentity() {
     return Format('{:08x}{:08x}-{:016x}', high, low, logonTime)
 }
 
+; Segundos desde el inicio de sesión; sin identidad cuenta como sesión vieja.
+SignInAge() {
+    global ShellLogonIdentity
+    if !ShellLogonIdentity
+        return 86400
+    DllCall('GetSystemTimeAsFileTime', 'int64*', &now := 0)
+    return (now - Integer('0x' StrSplit(ShellLogonIdentity, '-')[2])) // 10000000
+}
+
 
 ; --- Native shell watchdog ----------------------------------------------------------
 ; Same policy as YasbWatch: two missed checks (a reload restarts it within seconds), at most 3 relaunches in 5 min.
 ; A check is "missing" (no process) or "hung" (a visible window of it does not answer WM_NULL within 2 s).
-ShellMisses := 0
+ShellMisses := SignInAge() < 60 ? -10 : 0   ; recién iniciada la sesión AHK llega antes que la shell: 50 s más antes de darla por muerta
 ShellWatchBusy := false
 ShellLifecycleStopping := false
 ShellRecoveryAttempted := false
@@ -1440,8 +1449,45 @@ SessionAutostart() {
     if !active
         return
     SetTimer(SessionAutostart, 0)
+    try StartKomorebiEarly()
+    catch as komorebiError
+        LogAhkError(komorebiError, 'Exit')
     Run('powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' RepoRoot '\scripts\Start-SessionAutostart.ps1" -Identity "' ShellLogonIdentity '"', , 'Hide')
 }
+
+; PowerShell tarda más de 10 s en arrancar con el inicio de sesión: komorebi sale de acá y Start-Komorebi.ps1 lo controla y reintenta cuando llega.
+StartKomorebiEarly() {
+    global RepoRoot, StateDir
+    exe := A_ProgramFiles '\komorebi\bin\komorebi.exe', logs := EnvGet('LOCALAPPDATA') '\komorebi', config := RepoRoot '\config\komorebi'
+    if SignInAge() > 120 || !FileExist(exe) || !DirExist(logs) || FileExist(config '\komorebi.next.json')
+        return
+    handle := DllCall('CreateMutexW', 'ptr', 0, 'int', 0, 'str', 'Local\WinarchyKomorebiStart', 'ptr')
+    if !handle
+        return
+    wait := DllCall('WaitForSingleObject', 'ptr', handle, 'uint', 0, 'uint')
+    try {
+        if wait != 0 && wait != 0x80 || ProcessExist('komorebi.exe')
+            return
+        for stale in [logs '\komorebi.sock', logs '\komorebi.hwnd.json', StateDir '\game-mode.flag', StateDir '\game-mode-floated']
+            try FileDelete(stale)
+        out := logs '\komorebi.out.log', err := logs '\komorebi.err.log'
+        for file in [out, err]
+            try if FileGetSize(file)
+                FileMove(file, file '.1', true)
+        EnvSet('KOMOREBI_CONFIG_HOME', config)
+        ; sin esto Windows le niega el permiso de primer plano y komorebi se cierra
+        DllCall('SystemParametersInfoW', 'uint', 0x2001, 'uint', 0, 'ptr', 0, 'uint', 3)
+        DllCall('keybd_event', 'uchar', 0x12, 'uchar', 0, 'uint', 0, 'uptr', 0)
+        DllCall('keybd_event', 'uchar', 0x12, 'uchar', 0, 'uint', 2, 'uptr', 0)
+        RunWait(A_ComSpec ' /c start "" /b "' exe '" --log-level warn > "' out '" 2> "' err '"', , 'Hide')
+        WLog('komorebi started ' SignInAge() ' s after sign-in')
+    } finally {
+        if wait = 0 || wait = 0x80
+            DllCall('ReleaseMutex', 'ptr', handle)
+        DllCall('CloseHandle', 'ptr', handle)
+    }
+}
+
 AcquireShellLifecycleMutex() {
     global sessionId
     handle := DllCall('CreateMutexW', 'ptr', 0, 'int', 0, 'str', 'Local\WinarchyShellLifecycle-' sessionId, 'ptr')
