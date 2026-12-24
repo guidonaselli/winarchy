@@ -14,7 +14,7 @@ mod registry {
             Foundation::ERROR_SUCCESS,
             System::Registry::{
                 HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegDeleteTreeW,
-                RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+                RegDeleteValueW, RegOpenKeyExW, RegQueryInfoKeyW, RegQueryValueExW, RegSetValueExW,
             },
         },
         core::PCWSTR,
@@ -63,19 +63,29 @@ mod registry {
         }
     }
 
-    pub fn delete_default(key: &str) {
+    pub fn delete_value(key: &str, name: &str) {
         unsafe {
             let mut handle = HKEY::default();
             if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(wide(key).as_ptr()), None, KEY_WRITE, &mut handle) == ERROR_SUCCESS {
-                let _ = RegDeleteValueW(handle, PCWSTR::null());
+                let _ = RegDeleteValueW(handle, PCWSTR(wide(name).as_ptr()));
                 let _ = RegCloseKey(handle);
             }
         }
     }
 
-    // Removes the key only when it has no subkeys, so entries added by other programs survive.
+    // Entries added by other programs survive: RegDeleteKeyW alone would take their values.
     pub fn delete_if_empty(key: &str) {
         unsafe {
+            let mut handle = HKEY::default();
+            if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(wide(key).as_ptr()), None, KEY_READ, &mut handle) != ERROR_SUCCESS {
+                return;
+            }
+            let (mut keys, mut values) = (0, 0);
+            let asked = RegQueryInfoKeyW(handle, None, None, None, Some(&mut keys), None, None, Some(&mut values), None, None, None, None);
+            let _ = RegCloseKey(handle);
+            if asked != ERROR_SUCCESS || keys + values > 0 {
+                return;
+            }
             let _ = RegDeleteKeyW(HKEY_CURRENT_USER, PCWSTR(wide(key).as_ptr()));
         }
     }
@@ -90,7 +100,7 @@ mod registry {
         None
     }
     pub fn delete_tree(_: &str) {}
-    pub fn delete_default(_: &str) {}
+    pub fn delete_value(_: &str, _: &str) {}
     pub fn delete_if_empty(_: &str) {}
 }
 
@@ -141,7 +151,7 @@ fn unregister_at(classes: &str, backup: &str) -> Result<(), String> {
             registry::set(&command, "", &command_default)?;
         }
         if shell_default == ABSENT {
-            registry::delete_default(&shell);
+            registry::delete_value(&shell, "");
             registry::delete_if_empty(&shell);
         } else {
             registry::set(&shell, "", &shell_default)?;
@@ -152,9 +162,78 @@ fn unregister_at(classes: &str, backup: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// What Files offers to open. Windows keeps the choice of the default program to the person.
+const ARCHIVES: [&str; 14] = [".zip", ".7z", ".rar", ".tar", ".gz", ".tgz", ".xz", ".txz", ".zst", ".tzst", ".bz2", ".tbz2", ".001", ".cbz"];
+const PROGRAM: &str = "Winarchy.Archive";
+pub const APP_NAME: &str = "Winarchy Files";
+
+/// Only adds entries of its own, so there is nothing of anyone else to save or put back.
+pub fn register_archives(exe: &std::path::Path) -> Result<(), String> {
+    register_archives_at("Software", exe)?;
+    crate::shell::associations_changed();
+    Ok(())
+}
+
+pub fn unregister_archives() {
+    unregister_archives_at("Software");
+    crate::shell::associations_changed();
+}
+
+fn register_archives_at(software: &str, exe: &std::path::Path) -> Result<(), String> {
+    let program = format!(r"{software}\Classes\{PROGRAM}");
+    let capabilities = format!(r"{software}\Winarchy\Files\Capabilities");
+    registry::set(&program, "", crate::i18n::tr("Compressed archive"))?;
+    registry::set(&format!(r"{program}\DefaultIcon"), "", &format!("\"{}\",0", exe.display()))?;
+    registry::set(&format!(r"{program}\shell\open\command"), "", &format!("\"{}\" --archive \"%1\"", exe.display()))?;
+    registry::set(&capabilities, "ApplicationName", APP_NAME)?;
+    registry::set(&capabilities, "ApplicationDescription", crate::i18n::tr("Files and archives"))?;
+    for kind in ARCHIVES {
+        registry::set(&format!(r"{capabilities}\FileAssociations"), kind, PROGRAM)?;
+        registry::set(&format!(r"{software}\Classes\{kind}\OpenWithProgids"), PROGRAM, "")?;
+    }
+    registry::set(&format!(r"{software}\RegisteredApplications"), APP_NAME, &capabilities)
+}
+
+fn unregister_archives_at(software: &str) {
+    registry::delete_value(&format!(r"{software}\RegisteredApplications"), APP_NAME);
+    registry::delete_tree(&format!(r"{software}\Winarchy\Files\Capabilities"));
+    registry::delete_tree(&format!(r"{software}\Classes\{PROGRAM}"));
+    for kind in ARCHIVES {
+        let own = format!(r"{software}\Classes\{kind}");
+        registry::delete_value(&format!(r"{own}\OpenWithProgids"), PROGRAM);
+        registry::delete_if_empty(&format!(r"{own}\OpenWithProgids"));
+        registry::delete_if_empty(&own);
+    }
+    for parent in [r"Winarchy\Files", "Winarchy"] {
+        registry::delete_if_empty(&format!(r"{software}\{parent}"));
+    }
+}
+
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archives_register_beside_the_others_and_leave_no_trace() {
+        const SOFTWARE: &str = r"Software\Winarchy\TestArchives";
+        registry::delete_tree(SOFTWARE);
+        let zip = format!(r"{SOFTWARE}\Classes\.zip\OpenWithProgids");
+        registry::set(&zip, "WinRAR.ZIP", "").unwrap();
+        registry::set(&format!(r"{SOFTWARE}\Classes\.rar"), "", "WinRAR").unwrap();
+        let exe = std::path::Path::new(r"C:\Files app\winarchy-files.exe");
+        register_archives_at(SOFTWARE, exe).unwrap();
+        register_archives_at(SOFTWARE, exe).unwrap();
+        assert_eq!(registry::get(&format!(r"{SOFTWARE}\Classes\{PROGRAM}\shell\open\command"), "").unwrap(), r#""C:\Files app\winarchy-files.exe" --archive "%1""#);
+        let capabilities = registry::get(&format!(r"{SOFTWARE}\RegisteredApplications"), APP_NAME).unwrap();
+        assert_eq!(registry::get(&format!(r"{capabilities}\FileAssociations"), ".7z").as_deref(), Some(PROGRAM));
+        assert_eq!(registry::get(&zip, PROGRAM).as_deref(), Some(""));
+        assert_eq!(registry::get(&format!(r"{SOFTWARE}\Classes\.rar"), "").as_deref(), Some("WinRAR"));
+        unregister_archives_at(SOFTWARE);
+        assert_eq!((registry::get(&zip, "WinRAR.ZIP").as_deref(), registry::get(&zip, PROGRAM)), (Some(""), None));
+        assert_eq!(registry::get(&format!(r"{SOFTWARE}\Classes\.rar"), "").as_deref(), Some("WinRAR"));
+        assert!(registry::get(&format!(r"{SOFTWARE}\Classes\.7z\OpenWithProgids"), PROGRAM).is_none() && registry::get(&capabilities, "ApplicationName").is_none());
+        registry::delete_tree(SOFTWARE);
+    }
 
     const TEST_CLASSES: &str = r"Software\Winarchy\Test\Classes";
     const TEST_BACKUP: &str = r"Software\Winarchy\Test\Backup";

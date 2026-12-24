@@ -94,6 +94,53 @@ fn outside(path: &Path, password: Option<&str>) {
         let out = Command::new(exe).arg("t").arg(format!("-p{}", password.unwrap_or("none"))).arg(path).output().unwrap();
         assert!(out.status.success(), "{}: {}", path.display(), String::from_utf8_lossy(&out.stdout));
     }
+    if password.is_none() && path.extension().is_some_and(|e| e == "7z") {
+        let out = Command::new(tar()).arg("-tf").arg(path).output().unwrap();
+        assert!(out.status.success(), "tar, {}: {}", path.display(), String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+fn tar() -> PathBuf {
+    Path::new(&std::env::var_os("SystemRoot").unwrap()).join(r"System32\tar.exe")
+}
+
+#[test]
+fn a_seven_z_made_by_windows_stays_readable_by_it() {
+    let temp = Temp::new();
+    let from = temp.root.join("from");
+    fs::create_dir_all(from.join("sub")).unwrap();
+    for (name, text) in [("nota.txt", "a note"), ("vieja.txt", "old"), ("sub/c.txt", "gamma")] {
+        fs::write(from.join(name), text).unwrap();
+    }
+    let path = temp.root.join("x.7z");
+    assert!(Command::new(tar()).arg("-C").arg(&from).arg("-a").arg("-cf").arg(&path).args(["nota.txt", "vieja.txt", "sub"]).status().unwrap().success());
+    change(&temp, &path, &Wanted { add: &[("new.txt", b"new")], ..Default::default() }).unwrap();
+    contents(&path, &[]);
+    change(&temp, &path, &Wanted { remove: &["vieja.txt"], folders: &["empty"], ..Default::default() }).unwrap();
+    contents(&path, &[]);
+
+    let bare = temp.file("bare.7z", &seven(&[OLD], None, false));
+    change(&temp, &bare, &Wanted { add: &[("new.txt", b"new")], ..Default::default() }).unwrap();
+    contents(&bare, &[]);
+}
+
+#[test]
+fn hidden_and_read_only_are_kept() {
+    let temp = Temp::new();
+    let from = temp.root.join("from");
+    fs::create_dir(&from).unwrap();
+    fs::write(from.join("h.txt"), "h").unwrap();
+    let attrib = |flags: [&str; 2]| assert!(Command::new("attrib").args(flags).arg(from.join("h.txt")).status().unwrap().success());
+    attrib(["+h", "+r"]);
+    let items = create::gather(std::slice::from_ref(&from), &Control::default()).unwrap();
+    for (kind, name) in [(create::Kind::Zip, "x.zip"), (create::Kind::SevenZ, "x.7z")] {
+        let path = temp.root.join(name);
+        create::create(&items, &path, &create::Options { kind, level: Level::Normal, password: None, hide_names: false, part: None }, &Control::default()).unwrap();
+        let archive = open(&path);
+        assert_eq!(archive.entries()[index(&archive, "from/h.txt")].attributes, 3, "{name}");
+        outside(&path, None);
+    }
+    attrib(["-h", "-r"]);
 }
 
 fn only(temp: &Temp, names: &[&str]) {
@@ -467,7 +514,7 @@ fn killed_at_any_moment_it_is_whole() {
     for path in both(&temp, &[("stays.txt", b"stays"), ("noise", &noise), ("turn.txt", &filler)]) {
         let started = path.metadata().unwrap().modified().unwrap();
         for moment in 0..50_u64 {
-            let mut child = Command::new(std::env::current_exe().unwrap()).args(["--ignored", "--exact", "--nocapture", "edits_forever"]).env("EDITED", &path).stdout(std::process::Stdio::null()).spawn().unwrap();
+            let mut child = Command::new(std::env::current_exe().unwrap()).args(["--ignored", "--exact", "--nocapture", "edits_forever"]).env("EDITED", &path).env("TMP", &temp.dest).stdout(std::process::Stdio::null()).spawn().unwrap();
             let end = Instant::now() + Duration::from_millis(120 + moment * 7);
             while Instant::now() < end {
                 assert!(child.try_wait().unwrap().is_none(), "the editing process ended by itself");

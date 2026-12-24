@@ -27,6 +27,9 @@ pub struct Settings {
     pub places_list: bool,
     #[serde(default)]
     pub fast_copy: bool,
+    /// What double-clicking an archive outside Files does: extract it there instead of showing it.
+    #[serde(default)]
+    pub extract_on_open: bool,
     #[serde(default)]
     pub terminal: String,
     #[serde(default)]
@@ -52,6 +55,7 @@ pub struct Settings {
 pub fn location() -> Option<PathBuf> {
     std::env::var_os("WINARCHY_FILES_SETTINGS")
         .map(PathBuf::from)
+        .or_else(|| crate::theme::Theme::stack_settings(&std::env::current_exe().ok()?))
         .or_else(|| {
             std::env::var_os("LOCALAPPDATA")
                 .map(|base| PathBuf::from(base).join("winarchy-files").join("settings.json"))
@@ -109,9 +113,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_program_of_the_stack_finds_its_settings_by_itself() {
+        let root = std::env::temp_dir().join(format!("winarchy-stack-{}", std::process::id()));
+        fs::create_dir_all(root.join("config/files")).unwrap();
+        fs::write(root.join("config/files/theme.json"), "{}").unwrap();
+        assert_eq!(crate::theme::Theme::stack_settings(&root.join("state/bin/winarchy-files.exe")), Some(root.join("state/files-settings.json")));
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(crate::theme::Theme::stack_settings(&root.join("state/bin/winarchy-files.exe")), None);
+    }
+
+    #[test]
     fn tolerates_partial_and_invalid_json() {
         let partial: Settings = serde_json::from_str(r#"{"show_hidden": true}"#).unwrap();
-        assert_eq!(partial, Settings { show_hidden: true, sort: String::new(), descending: false, language: String::new(), hide_extensions: false, layout: String::new(), group: String::new(), hide_pane: false, places_list: false, fast_copy: false, terminal: String::new(), sidebar_width: 0.0, size_width: 0.0, modified_width: 0.0, pinned: Vec::new(), favorites: Vec::new(), tags: Default::default(), compress_format: String::new(), compress_level: String::new(), extract_to: Vec::new() });
+        assert_eq!(partial, Settings { show_hidden: true, sort: String::new(), descending: false, language: String::new(), hide_extensions: false, layout: String::new(), group: String::new(), hide_pane: false, places_list: false, fast_copy: false, extract_on_open: false, terminal: String::new(), sidebar_width: 0.0, size_width: 0.0, modified_width: 0.0, pinned: Vec::new(), favorites: Vec::new(), tags: Default::default(), compress_format: String::new(), compress_level: String::new(), extract_to: Vec::new() });
         assert!(serde_json::from_str::<Settings>("not json").is_err());
     }
 

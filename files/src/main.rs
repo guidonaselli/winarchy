@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod directory;
+mod edit;
 mod group;
 mod handler;
 mod i18n;
@@ -26,6 +27,7 @@ mod xaml_drag;
 
 use archive_view::Msg;
 use directory::Entry;
+use edit::{Change, Edit};
 use group::{Group, Line};
 use std::{
     collections::HashSet,
@@ -213,6 +215,7 @@ impl Explorer {
     // The sidebar stays real while the list shows an archive: its own rows can still be pinned.
     fn allows(&self, message: &Message) -> bool {
         inside_allows(message)
+            || changes_archive(message) && self.changeable()
             || matches!(message, Message::TogglePin | Message::ToggleFavorite)
                 && !self.selected.is_empty()
                 && !self.selected.iter().any(|path| self.entries.iter().any(|entry| entry.path == *path))
@@ -276,7 +279,7 @@ impl Explorer {
             command("Rename selected", Message::Ask(Prompt::Rename), Some(icons::Icon::PencilSimple), editable && idle),
             command("Copy to…", Message::Ask(Prompt::CopyTo), Some(icons::Icon::Copy), editable && idle),
             command("Move to…", Message::Ask(Prompt::MoveTo), Some(icons::Icon::Scissors), editable && idle),
-            command("Delete to Recycle Bin", Message::DeleteSelected, Some(icons::Icon::Trash), editable && idle),
+            command("Delete to Recycle Bin", Message::DeleteSelected, Some(icons::Icon::Trash), editable && idle && !within),
             command("Delete permanently", Message::DeletePermanently, Some(icons::Icon::Trash), some && idle),
             command("Copy path", Message::CopyPath(false), Some(icons::Icon::LinkSimple), !binned),
             command("Copy path with quotes", Message::CopyPath(true), Some(icons::Icon::LinkSimple), !binned),
@@ -353,6 +356,8 @@ impl Explorer {
             command("Invert selection", Message::InvertSelection, None, true),
             command(if self.hide_extensions { "Extensions: hidden" } else { "Extensions: shown" }, Message::ToggleExtensions, None, true),
             command(if self.fast_copy { "Fast copy: on" } else { "Fast copy: off" }, Message::ToggleFastCopy, None, true),
+            command(if self.extract_on_open { "Archives opened from other apps: extract there" } else { "Archives opened from other apps: show inside" }, Message::ToggleExtractOnOpen, None, true),
+            command("Use Files for archives", Message::UseForArchives, None, true),
             command(if self.show_hidden { "Hidden: shown" } else { "Hidden: off" }, Message::ToggleHidden, None, true),
             command(if self.recursive { "Subfolders: on" } else { "Subfolders: off" }, Message::ToggleRecursive, None, listing),
             command("New window", Message::NewWindow, None, true),
@@ -686,6 +691,8 @@ enum Message {
     ToggleHidden,
     ToggleExtensions,
     ToggleFastCopy,
+    ToggleExtractOnOpen,
+    UseForArchives,
     Command(String),
     Crumb(String),
     Archive(archive_view::Msg),
@@ -814,7 +821,13 @@ enum Message {
     Searched(u64, PathBuf, directory::Batch),
 }
 
-/// What can be done to something inside an archive. Every message is named, so that a new one has to say.
+/// What is also possible inside an archive that can be changed.
+fn changes_archive(message: &Message) -> bool {
+    use Message::*;
+    matches!(message, Dropped(_) | Paste | CreateFolder | RenameSelected | DeleteSelected | DeletePermanently | Ask(Prompt::NewFolder | Prompt::Rename))
+}
+
+/// What can be done to something inside an archive that is only read. Every message is named, so that a new one has to say.
 fn inside_allows(message: &Message) -> bool {
     use Message::*;
     match message {
@@ -823,7 +836,7 @@ fn inside_allows(message: &Message) -> bool {
         Ask(prompt) => !matches!(prompt, Prompt::NewFolder | Prompt::NewFile | Prompt::Rename | Prompt::CopyTo | Prompt::MoveTo | Prompt::Tags | Prompt::GitClone),
         Archive(message) => !matches!(message, Msg::Quick | Msg::CompressDialog | Msg::Browse),
         NewWindow | NewTab | Back | Forward | CopyPath(_) | CloseTab | CloseTabAt(_) | DuplicateTab | ReopenTab | CloseOtherTabs | NextTab | MoveTab(_) | RunPalette | IndexSearch | IndexSearched(..)
-        | SwitchTab(_) | ToggleHidden | ToggleExtensions | ToggleFastCopy | Command(_) | Crumb(_) | FocusDialog(_) | Ignore | EmptyRecycleBin | OpenRecycleBin | RestoreSelected | Hashed(..)
+        | SwitchTab(_) | ToggleHidden | ToggleExtensions | ToggleFastCopy | ToggleExtractOnOpen | UseForArchives | Command(_) | Crumb(_) | FocusDialog(_) | Ignore | EmptyRecycleBin | OpenRecycleBin | RestoreSelected | Hashed(..)
         | FolderSized(..) | Thumbs(..) | Eject(_) | RefreshDrives | OpenView(_) | PinDown(_) | RevealItem(..) | PinLinks(_) | PinHover(_) | TogglePlaces | OpenPin(_) | MovePin(_) | OpenSettings
         | OpenStorageSense | GitBranch(..) | GitDone(..) | SelectNone | InvertSelection | CycleLanguage | CycleLayout | CycleGroup | TogglePane | Confirm | CancelPrompt | EditAddress | Undo | Redo
         | UndoComplete(_) | Sort(_) | Clip(false) | Refresh | Focus(_) | FocusList | Settled(_) | PromptFocused | RestoreAll | ConfirmPurge | CancelPurge | FocusPurge | Purged(_) | Resize(_)
@@ -859,6 +872,7 @@ struct Explorer {
     show_hidden: bool,
     hide_extensions: bool,
     fast_copy: bool,
+    extract_on_open: bool,
     language: &'static str,
     layout: Layout,
     group: Group,
@@ -986,6 +1000,7 @@ impl Component for Explorer {
             show_hidden: saved.show_hidden,
             hide_extensions: saved.hide_extensions,
             fast_copy: saved.fast_copy,
+            extract_on_open: saved.extract_on_open,
             language: i18n::choice(),
             layout: Layout::from_name(&saved.layout),
             group: Group::from_name(&saved.group),
@@ -1069,6 +1084,13 @@ impl Component for Explorer {
             list_width: DEFAULT_LIST_WIDTH,
         };
         app.queue_load(path, context);
+        let _task = context.spawn_background(|_| {
+            inside::sweep(false);
+            Message::Archive(Msg::Found(inside::abandoned()))
+        });
+        if let Some(archive) = launch_extracts(&launch_args(), saved.extract_on_open) {
+            app.extract_beside(archive, context);
+        }
         match keys::install() {
             Ok(receiver) => app.watch_keys(receiver, context),
             Err(error) => {
@@ -1090,10 +1112,14 @@ impl Component for Explorer {
     fn update(&mut self, message: Message, context: &ComponentContext<Self>) {
         self.sync_shell(context);
         // the keys reach here where the menu entries are disabled
-        if self.acts_inside() && !self.allows(&message) {
-            // letting go of a drag over its own window is not asking for anything
-            if !matches!(message, Message::Dropped(_)) || !(self.drag_polling || self.last_drag_end.is_some_and(|end| end.elapsed() < OWN_DROP_WINDOW)) {
-                self.status = tr("That cannot be done inside an archive; extract it first").to_owned();
+        // letting go of a drag over its own window is not asking for anything
+        let own_drop = matches!(message, Message::Dropped(_)) && self.own_drag();
+        if self.acts_inside() && (own_drop || !self.allows(&message)) {
+            if !own_drop {
+                self.status = match self.read_only_here().filter(|_| changes_archive(&message)) {
+                    Some(why) => format!("{}: {}", tr("This archive can only be read"), tr(why)),
+                    None => tr("That cannot be done inside an archive; extract it first").to_owned(),
+                };
             }
             return;
         }
@@ -1107,6 +1133,23 @@ impl Component for Explorer {
 }
 
 impl Explorer {
+    fn own_drag(&self) -> bool {
+        self.drag_polling || self.last_drag_end.is_some_and(|end| end.elapsed() < OWN_DROP_WINDOW)
+    }
+
+    /// The folder, zip or 7z in the list that takes what is dropped on the row with that name. Favorites, recent
+    /// files and search results can show the same name twice, and then it is said and none does.
+    fn taker(&mut self, name: &str) -> Result<Option<std::sync::Arc<Entry>>, ()> {
+        let mut named = self.entries.iter().filter(|entry| entry.name == name && (entry.is_directory || archive_view::takes_files(&entry.path)));
+        let found = named.next().cloned();
+        if named.next().is_some() {
+            self.status = tr("Several items here have that name: open the folder of the one you want").to_owned();
+            self.has_error = true;
+            return Err(());
+        }
+        Ok(found)
+    }
+
     fn handle(&mut self, message: Message, context: &ComponentContext<Self>) {
         match message {
             Message::RevealItem(folder, item, replace) => {
@@ -1164,7 +1207,21 @@ impl Explorer {
             Message::Paste => self.paste(context),
             Message::Undo => self.step_history(false, context),
             Message::Redo => self.step_history(true, context),
+            Message::Dropped(DroppedData::StorageItems(items)) if self.acts_inside() => {
+                let sources = items.into_iter().map(|item| PathBuf::from(item.path)).collect();
+                self.edit_archive(self.change_here(Change::Add { sources, recycle: false }), context);
+            }
             Message::Dropped(DroppedData::StorageItems(items)) => {
+                let takers = !self.own_drag() && self.view != Place::RecycleBin && self.entries.iter().any(|entry| archive_view::takes_files(&entry.path));
+                let (x, y) = shell::cursor_pos();
+                if takers && let Some((_, _, name, _)) = scroll::locate(x, y) {
+                    let Ok(taker) = self.taker(&name) else { return };
+                    if let Some(archive) = taker.filter(|entry| !entry.is_directory) {
+                        let sources = items.into_iter().map(|item| PathBuf::from(item.path)).collect();
+                        self.edit_archive(Some(Edit::new(archive.path.clone(), PathBuf::new(), Change::Add { sources, recycle: false })), context);
+                        return;
+                    }
+                }
                 // in the Recycle Bin `path` is still the folder left behind
                 if !(self.deleting || self.transferring || self.view == Place::RecycleBin) {
                     // dragging items out of this folder and releasing over the window must not duplicate them
@@ -1713,6 +1770,10 @@ impl Explorer {
             Message::ConfirmPurge => {
                 let paths: Vec<PathBuf> = match self.asking.take() {
                     Some(Erase::Items(items)) => items.into_iter().filter(|path| self.bin_origins.contains_key(path)).collect(),
+                    Some(Erase::Inside(edit)) => {
+                        self.edit_archive(Some(*edit), context);
+                        return;
+                    }
                     Some(Erase::Everything) if !(self.deleting || self.transferring) => {
                         if let Err(error) = shell::empty_recycle_bin() {
                             self.status = format!("{}: {error}", tr("Could not run"));
@@ -1772,6 +1833,23 @@ impl Explorer {
                 let on = !self.fast_copy;
                 self.fast_copy = on;
                 self.store(|saved| saved.fast_copy = on);
+            }
+            Message::ToggleExtractOnOpen => {
+                let on = !self.extract_on_open;
+                self.extract_on_open = on;
+                self.store(|saved| saved.extract_on_open = on);
+            }
+            Message::UseForArchives => {
+                let page = format!("ms-settings:defaultapps?registeredAppUser={}", handler::APP_NAME.replace(' ', "%20"));
+                let done = std::env::current_exe().map_err(|error| error.to_string()).and_then(|exe| handler::register_archives(&exe));
+                let done = done.and_then(|()| if shell::explorer_is_shell() { shell::execute("open", &page, None) } else { Ok(()) });
+                self.has_error = done.is_err();
+                match done {
+                    Err(error) => self.status = format!("{}: {error}", tr("Could not run")),
+                    // Settings does not open without Explorer
+                    Ok(()) if !shell::explorer_is_shell() => self.status = tr("Files is in the list of Open with. To make it the default, choose it in Settings > Default apps from a session with Explorer").to_owned(),
+                    Ok(()) => {}
+                }
             }
             Message::SelectNone => {
                 self.selected.clear();
@@ -2332,13 +2410,18 @@ impl Explorer {
                             self.store(|saved| saved.pinned = pinned);
                         }
                     }
-                } else if let Some(target) = self.entries.iter().find(|entry| entry.is_directory && entry.name == name && !dragged.contains(&entry.path)) {
-                    let destination = target.path.clone();
-                    self.begin_transfer(dragged, true, destination, tr("Moving selected items…"), context);
+                } else if let Ok(Some(taker)) = self.taker(&name)
+                    && !dragged.contains(&taker.path)
+                {
+                    if taker.is_directory {
+                        self.begin_transfer(dragged, true, taker.path.clone(), tr("Moving selected items…"), context);
+                    } else {
+                        self.edit_archive(Some(Edit::new(taker.path.clone(), PathBuf::new(), Change::Add { sources: dragged, recycle: false })), context);
+                    }
                 }
             }
             // a drag that started in this window is resolved by DragEnded, which knows where in the sidebar it ended
-            Message::DroppedOnSidebar(_) if self.drag_polling || self.last_drag_end.is_some_and(|end| end.elapsed() < OWN_DROP_WINDOW) => {}
+            Message::DroppedOnSidebar(_) if self.own_drag() => {}
             Message::DroppedOnSidebar(DroppedData::StorageItems(items)) => {
                 self.pinned = settings::load().pinned;
                 for item in items {
@@ -2470,7 +2553,7 @@ impl Explorer {
                 if !changed || path != self.path || self.recursive || self.view != Place::Folder {
                     return;
                 }
-                if self.drag_polling || self.last_drag_end.is_some_and(|end| end.elapsed() < OWN_DROP_WINDOW) {
+                if self.own_drag() {
                     let _task = context.spawn_background(move |_| {
                         std::thread::sleep(OWN_DROP_WINDOW);
                         Message::DirChanged(path, true)
@@ -3260,8 +3343,8 @@ impl Explorer {
         match kind {
             MenuKind::Item if self.view == Place::RecycleBin => pick(&["Restore", "Delete permanently"]),
             MenuKind::Background if self.view == Place::RecycleBin => pick(&["Restore all", "Empty Recycle Bin"]),
-            MenuKind::Item if self.acts_inside() => pick(&["Copy", "Extract here", "Extract into folder", "Extract to…", "Copy path"]),
-            MenuKind::Background if self.acts_inside() => pick(&["Extract here", "Extract into folder", "Extract to…", "Test archive", "Copy path"]),
+            MenuKind::Item if self.acts_inside() => pick(&["Copy", "Extract here", "Extract into folder", "Extract to…", "Rename selected", "Delete permanently", "Copy path"]),
+            MenuKind::Background if self.acts_inside() => pick(&["Paste here", "Create folder", "Extract here", "Extract into folder", "Extract to…", "Test archive", "Copy path"]),
             MenuKind::Item => ["Cut", "Copy", "Paste here", "Rename selected", "Delete to Recycle Bin", "Open as archive", "Extract here", "Extract to…", "Compress to zip", "Compress…", OPEN_WITH, ORGANIZE, "Properties", "Show more options"].iter().filter_map(|label| find(label)).filter(|command| command.enabled || !matches!(command.message, Some(Message::Archive(_)))).collect(),
             MenuKind::Organize => ["Copy path", "Share", "Add tags", "Add to favorites", "Remove from favorites", "Pin to sidebar", "Unpin from sidebar", "Terminal here"].iter().filter_map(|label| find(label)).collect(),
             MenuKind::OpenWith => commands.iter().filter(|command| matches!(command.message, Some(Message::OpenWithApp(_))) || command.label == tr_dynamic("Choose another app…")).collect(),
@@ -3615,6 +3698,10 @@ impl Explorer {
                 return;
             }
         };
+        if self.acts_inside() {
+            self.edit_archive(self.change_here(Change::Add { sources: paths, recycle: cut }), context);
+            return;
+        }
         self.begin_transfer(paths, cut, self.path.clone(), tr("Pasting…"), context);
     }
 
@@ -3755,7 +3842,9 @@ impl Explorer {
             left.extend(bin_tool("Empty Recycle Bin", "Empty|bin", icons::Icon::Trash));
         } else {
             left.extend([("New", dropdown(icons::Icon::Plus, tr("New"), MenuKind::New)), ("New rule", separator())]);
-            left.extend(TOOL_LABELS.iter().filter(|label| !(narrow && NARROW_HIDDEN.contains(label))).filter_map(|label| Some((*label, tool(label)?))));
+            // nothing goes from inside an archive to the Recycle Bin
+            let shown = |label: &'static str| if label == RECYCLE && self.acts_inside() { "Delete permanently" } else { label };
+            left.extend(TOOL_LABELS.into_iter().filter(|label| !(narrow && NARROW_HIDDEN.contains(label))).map(shown).filter_map(|label| Some((label, tool(label)?))));
         }
         left.push(("Sort rule", separator()));
         left.push(("Sort", dropdown(icons::Icon::SortAscending, tr("Sort"), MenuKind::Sort)));
@@ -3927,6 +4016,7 @@ impl Explorer {
                 self.favorites = saved.favorites;
                 self.tags = saved.tags;
                 self.fast_copy = saved.fast_copy;
+                self.extract_on_open = saved.extract_on_open;
             }
             Err(error) => {
                 log(&format!("settings: {:?}", error.kind()));
@@ -4132,6 +4222,14 @@ impl Explorer {
             }
             return;
         }
+        if self.acts_inside() {
+            // an archive has no Recycle Bin, so both delete keys ask
+            let paths = self.selected.iter().map(|path| self.inside_path(path)).collect();
+            if let Some(edit) = self.change_here(Change::Remove(paths)) {
+                self.ask_before_erasing(Erase::Inside(Box::new(edit)), context);
+            }
+            return;
+        }
         let paths: Vec<_> = self.selected.iter().cloned().collect();
         let parent = self.path.clone();
         self.deleting = true;
@@ -4181,6 +4279,14 @@ impl Explorer {
                 let target = match items.iter().next() {
                     Some(path) if items.len() == 1 => self.shown_name(path),
                     _ => format!("{} {}", items.len(), tr("items")),
+                };
+                ("Delete permanently?", target, "Delete permanently", "Confirm permanent delete")
+            }
+            Erase::Inside(edit) => {
+                let target = match &edit.change {
+                    Change::Remove(paths) if paths.len() != 1 => format!("{} {}", paths.len(), tr("items")),
+                    Change::Remove(paths) => file_label(&paths[0]).unwrap_or_default(),
+                    _ => String::new(),
                 };
                 ("Delete permanently?", target, "Delete permanently", "Confirm permanent delete")
             }
@@ -4404,6 +4510,13 @@ impl Explorer {
             return;
         }
 
+        if self.acts_inside() {
+            let pair = (self.inside_path(&source), self.inside_path(&target));
+            self.new_folder_name.clear();
+            self.edit_archive(self.change_here(Change::Rename(vec![pair])), context);
+            return;
+        }
+
         let name = name.to_owned();
         self.status = tr("Renaming…").to_owned();
         self.has_error = false;
@@ -4425,6 +4538,12 @@ impl Explorer {
         let visible = self.visible_entries();
         let chosen = visible.iter().filter(|entry| self.selected.contains(&entry.path)).map(|entry| (entry.path.as_path(), entry.is_directory));
         let pairs = numbered_names(chosen, &stem);
+        if self.acts_inside() {
+            let pairs = pairs.iter().map(|(from, to)| (self.inside_path(from), self.inside_path(to))).collect();
+            self.new_folder_name.clear();
+            self.edit_archive(self.change_here(Change::Rename(pairs)), context);
+            return;
+        }
         let sources: std::collections::HashSet<_> = pairs.iter().map(|(from, _)| from.as_os_str().to_ascii_lowercase()).collect();
         if let Some((_, taken)) = pairs.iter().find(|(_, to)| !sources.contains(&to.as_os_str().to_ascii_lowercase()) && to.exists()) {
             self.status = format!("{}: {}", tr("Cannot rename this item"), taken.display());
@@ -4454,6 +4573,11 @@ impl Explorer {
         let parent = self.path.clone();
         let folder = parent.join(&name);
         self.new_folder_name.clear();
+        if self.acts_inside() {
+            let folder = self.inside_path(&folder);
+            self.edit_archive(self.change_here(Change::Folder(folder)), context);
+            return;
+        }
         self.status = tr("Creating folder…").to_owned();
         self.has_error = false;
         let _task = context.spawn_background(move |_| {
@@ -4558,6 +4682,8 @@ const THUMB_BATCH: usize = 6;
 // What the open confirmation would erase for good.
 enum Erase {
     Items(HashSet<PathBuf>),
+    /// Something inside an archive.
+    Inside(Box<Edit>),
     Everything,
 }
 
@@ -4779,7 +4905,8 @@ const NARROW_HIDDEN: [&str; 2] = ["Copy path", "Share"];
 // empty labels are dividers
 const MORE_LABELS: [&str; 17] = ["Copy to…", "Move to…", "Compress to zip", "Compress…", "Extract here", "Extract into folder", "Extract to…", "Open as archive", "Test archive", "Paste as shortcut", "", "Terminal here", "Pin to sidebar", "Unpin from sidebar", "", VIEW, ALL_COMMANDS];
 const NEW_LABELS: [&str; 4] = ["Create folder", "Create file", "Create shortcut", "Git clone"];
-const TOOL_LABELS: [&str; 7] = ["Cut", "Copy", "Copy path", "Paste here", "Rename selected", "Share", "Delete to Recycle Bin"];
+const RECYCLE: &str = "Delete to Recycle Bin";
+const TOOL_LABELS: [&str; 7] = ["Cut", "Copy", "Copy path", "Paste here", "Rename selected", "Share", RECYCLE];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MenuKind {
@@ -4830,16 +4957,35 @@ fn raw_launch_path(args: &[String]) -> Option<String> {
             Some("") => select_next = true,
             Some(path) => return Some(path.trim_matches('"').to_owned()),
             None if select_next => return Some(arg.trim_matches('"').to_owned()),
-            None if arg.starts_with('/') => {}
+            None if arg.starts_with('/') || [ARCHIVE, EXTRACT].contains(&arg.as_str()) => {}
             None => return Some(arg.clone()),
         }
     }
     None
 }
 
+/// How Windows opens an archive with Files.
+const ARCHIVE: &str = "--archive";
+/// How the menu of Winarchy asks to extract one.
+const EXTRACT: &str = "--extract-here";
+
+fn launch_args() -> Vec<String> {
+    std::env::args_os().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect()
+}
+
+// The archive to extract as soon as the window opens.
+fn launch_extracts(args: &[String], on_open: bool) -> Option<PathBuf> {
+    let flag = args.first()?;
+    let path = shell::resolve_address(args.get(1)?);
+    ((flag == EXTRACT || flag == ARCHIVE && on_open) && path.is_file()).then_some(path)
+}
+
 // The folder to show and the item to leave selected in it.
 fn launch_target() -> Option<(PathBuf, Option<PathBuf>)> {
-    let args: Vec<String> = std::env::args_os().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect();
+    let args = launch_args();
+    if let Some(archive) = launch_extracts(&args, settings::load().extract_on_open) {
+        return Some((archive.parent()?.to_path_buf(), Some(archive)));
+    }
     let raw = raw_launch_path(&args)?;
     // `"D:\"` reaches us as `D:` once the shell's quoting eats the backslash
     let raw = if raw.len() == 2 && raw.ends_with(':') { format!("{raw}\\") } else { raw };
@@ -4860,6 +5006,11 @@ fn handler_command() -> Option<i32> {
     let outcome = match flag.as_str() {
         "--register-handler" => handler::register(&std::env::current_exe().ok()?).map(|()| "Files is now the folder handler for this user".to_owned()),
         "--unregister-handler" => handler::unregister().map(|()| "Folder handler restored".to_owned()),
+        "--register-archives" => handler::register_archives(&std::env::current_exe().ok()?).map(|()| "Files can now open archives".to_owned()),
+        "--unregister-archives" => {
+            handler::unregister_archives();
+            Ok("Files no longer opens archives".to_owned())
+        }
         "--install" => install().map(|folder| format!("Installed in {}", folder.display())),
         "--handler-status" => {
             let registered = handler::is_registered(&std::env::current_exe().ok()?);
@@ -4954,7 +5105,6 @@ fn main() {
     if let Some(records) = archive_view::records() {
         std::thread::spawn(move || winarchy_archive::publish::recover(&records));
     }
-    std::thread::spawn(|| inside::sweep(false));
     let outcome = App::run_component::<Explorer>(path);
     inside::sweep(true);
     match outcome {
@@ -5005,6 +5155,8 @@ mod inside_tests {
         assert_eq!(writes.iter().filter(|message| inside_allows(message)).count(), 0);
         let reads = [Message::Clip(false), Message::Back, Message::Parent, Message::Refresh, Message::NewTab, Message::Archive(Msg::ToDialog), Message::Archive(Msg::Here(jobs::Folder::Smart))];
         assert!(reads.iter().all(inside_allows));
+        // the ones an archive that can be changed also takes; none of them reaches the disk as a folder
+        assert_eq!(writes.iter().filter(|message| changes_archive(message)).count(), 7);
     }
 
     #[test]
@@ -5039,7 +5191,7 @@ mod log_tests {
 
 #[cfg(test)]
 mod launch_tests {
-    use super::raw_launch_path;
+    use super::{launch_extracts, raw_launch_path};
 
     fn parse(args: &[&str]) -> Option<String> {
         raw_launch_path(&args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>())
@@ -5053,7 +5205,18 @@ mod launch_tests {
         assert_eq!(parse(&["/select,", r"C:\Temp\a.txt"]).as_deref(), Some(r"C:\Temp\a.txt"));
         assert_eq!(parse(&[r"/root,C:\"]).as_deref(), Some(r"C:\"));
         assert_eq!(parse(&["/e"]), None);
+        assert_eq!(parse(&["--archive", r"C:\Temp\a.zip"]).as_deref(), Some(r"C:\Temp\a.zip"));
         assert_eq!(parse(&[]), None);
+    }
+
+    #[test]
+    fn an_archive_is_extracted_only_when_asked() {
+        let here = std::env::current_exe().unwrap();
+        let extracts = |flag: &str, path: &str, on_open| launch_extracts(&[flag.to_owned(), path.to_owned()], on_open).is_some();
+        let file = here.to_str().unwrap();
+        assert!(extracts("--extract-here", file, false) && extracts("--archive", file, true));
+        assert!(!extracts("--archive", file, false) && !extracts("--extract-here", here.parent().unwrap().to_str().unwrap(), true));
+        assert!(launch_extracts(&["--extract-here".to_owned()], true).is_none() && launch_extracts(&[file.to_owned()], true).is_none());
     }
 }
 

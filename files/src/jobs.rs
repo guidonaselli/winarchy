@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}},
     time::{Duration, SystemTime},
 };
-use crate::i18n::tr;
+use crate::{edit::{self, Edit}, i18n::tr};
 use winarchy_archive::{
     Archive, Conflict, Control, Error, Layout, Request, Skip,
     create::{self, Items, Kind, Level, Options},
@@ -59,6 +59,8 @@ pub enum Then {
     Keep,
     /// Opens the file, read-only since what is written there would not go back to the archive.
     Open,
+    /// Opens the file, which can go back to the archive once it is saved.
+    Edit,
     /// Opens this program, with everything it came with.
     Run(PathBuf),
     Clip,
@@ -104,6 +106,7 @@ pub enum Work {
     Test(Vec<PathBuf>),
     /// Only reads what the archive holds, to go inside it.
     Open(Vec<PathBuf>, Option<u32>),
+    Edit(Edit),
 }
 
 impl Work {
@@ -113,6 +116,7 @@ impl Work {
             Work::Extract(extract) => &extract.archives,
             Work::Compress(compress) => &compress.sources,
             Work::Test(archives) | Work::Open(archives, _) => archives,
+            Work::Edit(edit) => std::slice::from_ref(&edit.archive),
         }
     }
 }
@@ -124,6 +128,8 @@ pub enum Question {
     Suspicious { archive: PathBuf, files: u64, bytes: u64 },
     Damaged { archive: PathBuf, why: String },
     Conflicts { archive: PathBuf, taken: Vec<Taken> },
+    /// Changing it means packing this many bytes again.
+    Repacks { archive: PathBuf, bytes: u64 },
 }
 
 #[derive(Debug)]
@@ -142,12 +148,14 @@ pub enum Trouble {
     Other(String),
 }
 
-/// A name already taken, with what the archive would put there.
+/// A name already taken, with what would be put there.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Taken {
     pub path: PathBuf,
     pub size: u64,
     pub modified: Option<SystemTime>,
+    /// What an archive has under that name; otherwise it is a file on disk.
+    pub there: Option<(u64, Option<SystemTime>)>,
 }
 
 /// A file or a folder as it was left, so that Undo only takes back what nobody touched since.
@@ -184,12 +192,21 @@ pub struct Report {
     /// Archives read and found whole.
     pub sound: usize,
     pub index: Option<Arc<crate::inside::Index>>,
+    /// What an edit left inside the archive, as it is shown.
+    pub touched: Vec<PathBuf>,
+    /// How the copy an update sent back was when it was read.
+    pub packed: Option<crate::inside::Stat>,
 }
 
 impl Report {
     /// Nothing that was there before is gone, so removing what was made is a full undo.
     pub fn undoable(&self) -> bool {
         !self.made.is_empty() && self.replaced == 0 && self.recycled == 0
+    }
+
+    pub fn left_out(&mut self, items: &Items) {
+        self.problems.extend(items.unreadable.iter().map(|path| format!("{}: {}", path.display(), tr("could not be read"))));
+        self.problems.extend(items.skipped.iter().map(|path| format!("{}: {}", path.display(), tr("links are not followed"))));
     }
 }
 
@@ -206,7 +223,7 @@ pub struct Shared {
 }
 
 impl Shared {
-    fn begin(&self, path: &Path, total: u64) {
+    pub fn begin(&self, path: &Path, total: u64) {
         *self.item.lock().unwrap() = path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         self.base.store(self.control.done(), Ordering::Relaxed);
         self.total.store(total, Ordering::Relaxed);
@@ -306,12 +323,13 @@ pub fn ended(error: Error) -> End {
         Error::DiskFull => End::Failed(Trouble::DiskFull),
         Error::Damaged(what) => End::Failed(Trouble::Damaged(what)),
         Error::Unsupported(what) => End::Failed(Trouble::Unsupported(what)),
+        Error::TooBig(what) => End::Failed(Trouble::Other(format!("{}: {what}", tr("This disk (FAT32) does not take files over 4 GB")))),
         Error::Missing(part) => End::Failed(Trouble::Other(format!("{}: {part}", tr("a part is missing")))),
         other => End::Failed(Trouble::Other(other.to_string())),
     }
 }
 
-fn about(archive: &Path, error: Error) -> End {
+pub fn about(archive: &Path, error: Error) -> End {
     let archive = archive.to_path_buf();
     match error {
         Error::NeedPassword => End::Ask(Question::Password { archive, wrong: false }),
@@ -367,7 +385,7 @@ fn taken_names(archive: &Archive, picked: Option<&[usize]>, inside: &Path, desti
             seen.insert(target, (entry.size, entry.modified));
         }
     }
-    seen.into_iter().map(|(path, (size, modified))| Taken { path, size, modified }).collect()
+    seen.into_iter().map(|(path, (size, modified))| Taken { path, size, modified, there: None }).collect()
 }
 
 fn run(work: &mut Work, report: &mut Report, shared: &Shared, environment: &Environment) -> Result<(), End> {
@@ -396,6 +414,7 @@ fn run(work: &mut Work, report: &mut Report, shared: &Shared, environment: &Envi
             report.index = Some(Arc::new(index));
             Ok(())
         }
+        Work::Edit(edit) => edit::run(edit, report, shared, environment),
     }
 }
 
@@ -407,7 +426,7 @@ fn left_out(why: Skip) -> &'static str {
     }
 }
 
-fn shown(path: &Path) -> String {
+pub fn shown(path: &Path) -> String {
     path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned())
 }
 
@@ -439,6 +458,10 @@ fn unpack(extract: &mut Extract, report: &mut Report, shared: &Shared, environme
         let archive = Archive::open_in(&path, &environment.passwords, true, extract.page, &shared.control).map_err(|e| about(&path, e))?;
         let picked = extract.only.as_ref().map(|only| only.indexes(&archive));
         let own = archive.parts().to_vec();
+        let origin = picked.as_ref().and_then(|picked| picked.first()).filter(|_| extract.then == Then::Edit).map(|&index| {
+            let entry = &archive.entries()[index];
+            crate::inside::Origin { copy: PathBuf::new(), archive: path.clone(), name: entry.path.iter().collect(), page: extract.page, was: (entry.size, entry.modified), settled: None }
+        });
         let inside = extract.only.as_ref().map_or(PathBuf::new(), |only| only.inside.clone());
         let cost = archive.cost(picked.as_deref());
         if cost.suspicious && !extract.trusted {
@@ -498,7 +521,11 @@ fn unpack(extract: &mut Extract, report: &mut Report, shared: &Shared, environme
             if extract.then == Then::Open {
                 read_only(&destination);
             }
-            crate::inside::note(&destination).map_err(|error| End::Failed(Trouble::Other(error.to_string())))?;
+            // the name may not be the one in the archive, if Windows does not take that one
+            let copy = summary.published.created.first().and_then(|copy| copy.file_name()).map(PathBuf::from).unwrap_or_default();
+            let origin = origin.map(|origin| crate::inside::Origin { copy, ..origin });
+            let written = crate::inside::note(&destination).and_then(|()| origin.map_or(Ok(()), |origin| origin.write(&destination)));
+            written.map_err(|error| End::Failed(Trouble::Other(error.to_string())))?;
         }
         // only an archive that gave up everything it had
         if extract.recycle_after && extract.only.is_none() && clean && (environment.recycle)(&own) {
@@ -526,8 +553,7 @@ fn pack(compress: &mut Compress, report: &mut Report, shared: &Shared, environme
         let made = create::create(&items, &wanted, &options, &shared.control).map_err(ended)?;
         report.folder = Some(compress.folder.clone());
         report.made.extend(winarchy_archive::parts(&made).into_iter().map(|part| (part.clone(), snapshot(&part))));
-        report.problems.extend(items.unreadable.iter().map(|path| format!("{}: {}", path.display(), tr("could not be read"))));
-        report.problems.extend(items.skipped.iter().map(|path| format!("{}: {}", path.display(), tr("links are not followed"))));
+        report.left_out(&items);
         if compress.recycle_originals && items.unreadable.is_empty() && items.skipped.is_empty() {
             shared.begin(&made, items.bytes);
             if holds(&made, compress.password.as_deref(), &items, &group, &shared.control).map_err(ended)? && (environment.recycle)(&group) {
@@ -552,9 +578,20 @@ fn holds(made: &Path, password: Option<&str>, items: &Items, sources: &[PathBuf]
     if !archive.test(&passwords, control)?.is_empty() || archive.entries().iter().filter(|entry| !entry.dir).count() as u64 != items.files {
         return Ok(false);
     }
+    unchanged(&seen(items), sources, control)
+}
+
+type Seen = Vec<(String, u64, Option<SystemTime>)>;
+
+pub fn seen(items: &Items) -> Seen {
+    // a folder's own date moves when anything inside does
+    items.list.iter().map(|item| (item.name.clone(), item.size, item.modified.filter(|_| !item.dir))).collect()
+}
+
+/// Nothing was changed, added or removed in `sources` since they were listed.
+pub fn unchanged(before: &Seen, sources: &[PathBuf], control: &Control) -> winarchy_archive::Result<bool> {
     let again = create::gather(sources, control)?;
-    let seen = |items: &Items| items.list.iter().map(|item| (item.name.clone(), item.size, item.modified.filter(|_| !item.dir))).collect::<Vec<_>>();
-    Ok(again.unreadable.is_empty() && again.skipped.is_empty() && seen(&again) == seen(items))
+    Ok(again.unreadable.is_empty() && again.skipped.is_empty() && seen(&again) == *before)
 }
 
 /// The name a single source gives its archive: a folder keeps its dots, a file loses its extension.
@@ -564,13 +601,13 @@ pub fn own_name(source: &Path) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    struct Temp(PathBuf);
+    pub struct Temp(pub PathBuf);
 
     impl Temp {
-        fn new(name: &str) -> Self {
+        pub fn new(name: &str) -> Self {
             let path = std::env::temp_dir().join(format!("winarchy-jobs-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&path);
             fs::create_dir_all(path.join("in")).unwrap();
@@ -586,7 +623,7 @@ mod tests {
         }
     }
 
-    fn finish(temp: &Temp, work: Work, passwords: &[&str]) -> (Work, Report, End) {
+    pub fn finish(temp: &Temp, work: Work, passwords: &[&str]) -> (Work, Report, End) {
         static ID: AtomicU64 = AtomicU64::new(1);
         let environment = Environment {
             records: temp.0.join("records"),
@@ -603,7 +640,7 @@ mod tests {
         }
     }
 
-    fn compress(temp: &Temp, sources: &[&str], password: Option<&str>) -> Compress {
+    pub fn compress(temp: &Temp, sources: &[&str], password: Option<&str>) -> Compress {
         Compress {
             sources: sources.iter().map(|name| temp.0.join(name)).collect(),
             folder: temp.0.clone(),
@@ -657,6 +694,23 @@ mod tests {
         work.conflict = Some(Conflict::Replace);
         let (_, _, end) = finish(&temp, Work::Extract(work), &[]);
         assert!(matches!(end, End::Ask(Question::Conflicts { archive, .. }) if archive.ends_with("two.zip")));
+    }
+
+    #[test]
+    fn saved_passwords_are_sealed_and_a_damaged_file_gives_none() {
+        let temp = Temp::new("sealed");
+        let file = temp.0.join("new").join("passwords");
+        let saved = ["clave ñ".to_owned(), "otra".to_owned()];
+        crate::shell::protect_lines(&file, &saved).unwrap();
+        let mut sealed = fs::read(&file).unwrap();
+        assert!(!sealed.windows(4).any(|part| part == b"otra" || part == b"clav"));
+        assert_eq!(crate::shell::unprotect_lines(&file), saved);
+        let middle = sealed.len() / 2;
+        sealed[middle] ^= 1;
+        fs::write(&file, sealed).unwrap();
+        assert!(crate::shell::unprotect_lines(&file).is_empty());
+        fs::remove_file(&file).unwrap();
+        assert!(crate::shell::unprotect_lines(&file).is_empty());
     }
 
     #[test]
@@ -734,7 +788,7 @@ mod tests {
         assert!(matches!(end, End::Done), "{end:?}");
         assert_eq!(report.made.iter().map(|(path, _)| path.clone()).collect::<Vec<_>>(), [to.join("a.txt")]);
         assert!(to.join("a.txt").metadata().unwrap().permissions().readonly());
-        assert!(fs::read_to_string(to.join(".made")).unwrap().contains("a.txt"));
+        assert!(fs::read_to_string(to.with_extension("made")).unwrap().contains("a.txt"));
     }
 
     #[test]

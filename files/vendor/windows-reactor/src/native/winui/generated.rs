@@ -169,7 +169,15 @@ impl Handle {
                 bindings::VariableSizedWrapGrid::new().map_err(native_error)?,
             ),
             MountedKind::Grid => Self::Grid(bindings::Grid::new().map_err(native_error)?),
-            MountedKind::TextBox => Self::TextBox(bindings::TextBox::new().map_err(native_error)?),
+            MountedKind::TextBox => {
+                let control = bindings::TextBox::new().map_err(native_error)?;
+                // local change: every box here takes a name or a path, which Windows would autocorrect as prose
+                control
+                    .cast::<bindings::ITextBox>()
+                    .and_then(|control| control.SetIsSpellCheckEnabled(false))
+                    .map_err(native_error)?;
+                Self::TextBox(control)
+            }
             MountedKind::AutoSuggestBox => {
                 Self::AutoSuggestBox(bindings::AutoSuggestBox::new().map_err(native_error)?)
             }

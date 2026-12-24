@@ -1,12 +1,13 @@
-<#
+﻿<#
 .SYNOPSIS
   files/tools/uitest.ps1 in a disposable Windows Sandbox, so it does not take the mouse and the focus of this PC.
 .DESCRIPTION
   Maps the release build of Files, its tools, its theme and this PC's PowerShell 7 (read-only). A Files window the
   suite did not open is left running first and must still be there at the end. Results land in <Out>\<timestamp>-files-ui\.
+  -Light runs it with a light theme. -Network gives it a network: without one Windows does not open even its own shares.
 #>
 [CmdletBinding()]
-param([string]$Only, [string]$Out = (Join-Path $env:TEMP 'winarchy-sandbox'))
+param([string]$Only, [switch]$Light, [switch]$Network, [string]$Out = (Join-Path $env:TEMP 'winarchy-sandbox'))
 $ErrorActionPreference = 'Stop'
 $root = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $wsb = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\wsb.exe'
@@ -30,7 +31,7 @@ $maps = [ordered]@{
     $runtimes                    = 'C:\runtimes'
 }
 $folders = $maps.GetEnumerator() | ForEach-Object { "<MappedFolder><HostFolder>$($_.Key)</HostFolder><SandboxFolder>$($_.Value)</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>" }
-$config = "<Configuration><vGPU>Disable</vGPU><Networking>Disable</Networking><MemoryInMB>4096</MemoryInMB><MappedFolders><MappedFolder><HostFolder>$run</HostFolder><SandboxFolder>C:\sandbox</SandboxFolder><ReadOnly>false</ReadOnly></MappedFolder>$(-join $folders)</MappedFolders></Configuration>"
+$config = "<Configuration><ClipboardRedirection>Disable</ClipboardRedirection><vGPU>Disable</vGPU><Networking>$(if ($Network) { 'Default' } else { 'Disable' })</Networking><MemoryInMB>4096</MemoryInMB><MappedFolders><MappedFolder><HostFolder>$run</HostFolder><SandboxFolder>C:\sandbox</SandboxFolder><ReadOnly>false</ReadOnly></MappedFolder>$(-join $folders)</MappedFolders></Configuration>"
 $id = ((& $wsb start --raw -c $config | Out-String) | ConvertFrom-Json).Id
 if (-not $id) { throw 'Windows Sandbox did not start: only one can run at a time, and one may be open already.' }
 Write-Host "Sandbox $id, results in $run"
@@ -46,7 +47,7 @@ try {
         $installed = & $wsb exec --raw --id $id -r $as -c "`"$inside`" $quiet" 2>&1 | Out-String
         Write-Host "$($setup.Name): $($installed.Trim())"
     }
-    $result = & $wsb exec --raw --id $id -r ExistingLogin -c "C:\pwsh\pwsh.exe -NoProfile -ExecutionPolicy Bypass -File C:\sandbox\Probe-FilesUi.ps1 $Only" 2>&1 | Out-String
+    $result = & $wsb exec --raw --id $id -r ExistingLogin -c "C:\pwsh\pwsh.exe -NoProfile -ExecutionPolicy Bypass -File C:\sandbox\Probe-FilesUi.ps1 $(if ($Only) { "-Only $Only" }) $(if ($Light) { '-Light' })" 2>&1 | Out-String
     try { $code = ($result | ConvertFrom-Json).ExitCode } catch { throw "wsb exec failed: $result" }
     Get-Content (Join-Path $run 'files-ui.log') -ErrorAction SilentlyContinue
     if ($code -ne 0) { throw "files UI probe exited $code; see $run" }

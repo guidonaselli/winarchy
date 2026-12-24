@@ -666,7 +666,9 @@ mod tests {
         let base = PathBuf::from(std::env::var_os("WINARCHY_COPY_VICTIM").unwrap());
         let to = std::env::var_os("WINARCHY_COPY_TO").map_or_else(|| base.join("to"), PathBuf::from);
         println!("go");
-        println!("{:?}", copy(&["a", "b", "c"].map(|name| base.join("from").join(name)), &to, &base.join("records"), &mut |_, _| true));
+        let start = std::time::Instant::now();
+        let outcome = copy(&["a", "b", "c"].map(|name| base.join("from").join(name)), &to, &base.join("records"), &mut |_, _| true);
+        println!("{outcome:?} in {} ms", start.elapsed().as_millis());
     }
 
     #[test]

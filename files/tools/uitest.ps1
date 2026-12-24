@@ -1,12 +1,12 @@
-# End-to-end checks of the release build through UI Automation and real input.
-# Usage: pwsh -File tools/uitest.ps1 [-Only views,instance,bin,commands,copy,thumbs,handler,keys,archives,inside]
-param([string[]]$Only = @('views', 'instance', 'bin', 'commands', 'copy', 'thumbs', 'handler', 'keys', 'archives', 'inside'))
+﻿# End-to-end checks of the release build through UI Automation and real input.
+# Usage: pwsh -File tools/uitest.ps1 [-Only views,instance,bin,commands,copy,thumbs,handler,keys,archives,inside,edit,outside,places]
+param([string[]]$Only = @('views', 'instance', 'bin', 'commands', 'copy', 'thumbs', 'handler', 'keys', 'archives', 'inside', 'edit', 'outside'))
 $ErrorActionPreference = 'Stop'
 $Only = $Only -split ','
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
 Add-Type @"
 using System; using System.Runtime.InteropServices;
-public static class Win { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r); [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern void mouse_event(int f, int x, int y, int d, int e); public struct R { public int L, T, Rt, B; } }
+public static class Win { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n); [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r); [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int t, bool r); [DllImport("user32.dll")] public static extern void mouse_event(int f, int x, int y, int d, int e); public struct R { public int L, T, Rt, B; } }
 "@
 [void][Win]::SetProcessDPIAware()
 $AE = [Windows.Automation.AutomationElement]
@@ -49,6 +49,8 @@ function Press($element) {
     Start-Sleep -Milliseconds 700
 }
 function Click($element) {
+    # mounting a disk or closing another program can bring a different window to the front
+    [void][Win]::SetForegroundWindow($script:App.MainWindowHandle)
     $rect = $element.Current.BoundingRectangle
     [void][Win]::SetCursorPos([int]($rect.X + $rect.Width / 2), [int]($rect.Y + $rect.Height / 2))
     Start-Sleep -Milliseconds 300
@@ -73,8 +75,30 @@ function Field($name, $type = 'Edit') {
 # Keys go to whatever has the focus: never type into a window that is not the one under test.
 function Keys($keys) {
     $owner = 0; [void][Win]::GetWindowThreadProcessId([Win]::GetForegroundWindow(), [ref]$owner)
-    if ($owner -ne $script:App.Id) { throw "another window has the focus ($((Get-Process -Id $owner).Name)); nothing was typed" }
+    if ($owner -ne $script:App.Id) {
+        $class, $title = [Text.StringBuilder]::new(200), [Text.StringBuilder]::new(200)
+        [void][Win]::GetClassName([Win]::GetForegroundWindow(), $class, 200); [void][Win]::GetWindowText([Win]::GetForegroundWindow(), $title, 200)
+        throw "'$keys' not typed: the focus is in $((Get-Process -Id $owner).Name) $class '$title'"
+    }
     [Windows.Forms.SendKeys]::SendWait($keys); Start-Sleep -Milliseconds 500
+}
+# A fresh window can open behind another one, and Windows may refuse to raise it: bringing it back from minimized always does.
+function Raise {
+    $handle = $script:App.MainWindowHandle
+    [void][Win]::SetForegroundWindow($handle); Start-Sleep -Milliseconds 200
+    if ([Win]::GetForegroundWindow() -eq $handle) { return }
+    $window = $AE::FromHandle($handle).GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern); $state = $window.Current.WindowVisualState
+    $window.SetWindowVisualState('Minimized'); Start-Sleep 1; $window.SetWindowVisualState($state); Start-Sleep 1
+    if ([Win]::GetForegroundWindow() -ne $handle) { throw 'the window under test does not come to the front' }
+}
+function Drag($from, $to) {
+    Raise
+    $a, $b = $from.Current.BoundingRectangle, $to.Current.BoundingRectangle
+    $x, $y = [int]($a.X + 20), [int]($a.Y + $a.Height / 2)
+    [void][Win]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 300; [Win]::mouse_event(2, 0, 0, 0, 0); Start-Sleep -Milliseconds 200
+    foreach ($step in 1..20) { [void][Win]::SetCursorPos([int]($x + ($b.X + 20 - $x) * $step / 20), [int]($y + ($b.Y + $b.Height / 2 - $y) * $step / 20)); Start-Sleep -Milliseconds 60 }
+    Shot 'uitest-drag.png'
+    [Win]::mouse_event(4, 0, 0, 0, 0); Start-Sleep 3
 }
 function Menu($label) { if (-not (Find $label 1)) { Press (Need 'Más') }; Press (Need $label) }
 function Open-Window($folder) {
@@ -99,6 +123,13 @@ function Start-App($folder, $settings) {
     $script:Root = $AE::FromHandle($script:App.MainWindowHandle)
     [void][Win]::SetForegroundWindow($script:App.MainWindowHandle)
 }
+# Windows without a program for a file asks for one, and that window keeps the focus.
+function Open-Copy($name) {
+    $before = Get-Date
+    Click (Need $name); Keys '{ENTER}'; Start-Sleep 3
+    Get-Process OpenWith, notepad -ErrorAction SilentlyContinue | Where-Object StartTime -gt $before | Stop-Process
+    [void][Win]::SetForegroundWindow($script:App.MainWindowHandle); Start-Sleep 1
+}
 function Stop-App { Get-Mine | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }; Start-Sleep -Milliseconds 500 }
 function Shot($name) {
     $r = New-Object Win+R; [void][Win]::GetWindowRect($script:App.MainWindowHandle, [ref]$r)
@@ -110,6 +141,8 @@ function Status {
     $texts = $script:Root.FindAll('Descendants', (New-Object Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [Windows.Automation.ControlType]::Text)))
     ($texts | ForEach-Object { $_.Current.Name } | Where-Object { $_ -match 'elementos?\b|archivos?\b|SHA-256' } | Select-Object -Last 1)
 }
+function Says($part) { @($script:Root.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | Where-Object { $_.Current.Name -like "*$part*" }).Count -gt 0 }
+function Set-Copied($path) { $files = [Collections.Specialized.StringCollection]::new(); [void]$files.Add($path); [Windows.Forms.Clipboard]::SetFileDropList($files) }
 function New-Settings($layout = 'details') {
     $file = Join-Path $Work "settings-$layout.json"
     "{`"layout`":`"$layout`",`"hide_pane`":true,`"tabs`":[],`"pinned`":[],`"favorites`":[],`"tags`":{},`"sidebar_width`":220.0}" | Set-Content $file
@@ -205,10 +238,6 @@ try {
         Click (Need 'nota.txt'); Start-Sleep 2
         Check 'moving on deletes the copy of the preview' ((& $copied 'foto.png').Count -eq 0) ''
         Shot 'uitest-inside-text.png'
-        Keys '{DEL}'; Start-Sleep 1
-        Check 'Delete inside an archive only explains itself' ($null -ne (Find 'Eso no se puede hacer dentro de un comprimido; extraelo primero')) ''
-        Keys '^+n'; Start-Sleep 1
-        Check 'a new folder is not offered inside' ($null -eq (Find 'Nombre de la carpeta nueva' 1)) ''
         Click (Need 'nota.txt'); Keys '^c'; Start-Sleep 2
         $held = @([Windows.Forms.Clipboard]::GetFileDropList())
         Check 'Ctrl+C puts a real copy in the clipboard' ($held.Count -eq 1 -and (Get-Content $held[0]) -eq 'texto de la nota') "$held"
@@ -228,27 +257,37 @@ try {
         Click (Need 'programa.exe'); Keys '{ENTER}'
         Check 'a program asks before running' ($null -ne (Find 'Extraer todo y abrir')) ''
         Shot 'uitest-inside-program.png'; Keys '{ESC}'
-        $from = (Need 'nota.txt').Current.BoundingRectangle; $to = (Need 'otro').Current.BoundingRectangle
-        $x, $y = [int]($from.X + 20), [int]($from.Y + $from.Height / 2)
-        [void][Win]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 300; [Win]::mouse_event(2, 0, 0, 0, 0); Start-Sleep -Milliseconds 200
-        foreach ($step in 1..20) { [void][Win]::SetCursorPos([int]($x + ($to.X + 20 - $x) * $step / 20), [int]($y + ($to.Y + $to.Height / 2 - $y) * $step / 20)); Start-Sleep -Milliseconds 60 }
-        Shot 'uitest-inside-drag.png'
-        [Win]::mouse_event(4, 0, 0, 0, 0); Start-Sleep 3
+        Drag (Need 'nota.txt') (Need 'otro')
         Check 'dragging to a pinned folder extracts there' (Test-Path (Join-Path $root 'otro\nota.txt')) ''
+        # Explorer takes the drop in its own process, the way any other program does
+        $drop = Join-Path $root 'explorador'; New-Item -ItemType Directory $drop | Out-Null
+        $was = New-Object Win+R; [void][Win]::GetWindowRect($script:App.MainWindowHandle, [ref]$was)
+        $area = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea; $half = [int]($area.Width / 2)
+        $shell = New-Object -ComObject Shell.Application
+        Start-Process explorer.exe $drop
+        $end = (Get-Date).AddSeconds(20)
+        do { Start-Sleep -Milliseconds 500; $explorer = @($shell.Windows()) | Where-Object { $_.Document.Folder.Self.Path -eq $drop } | Select-Object -First 1 } until ($explorer -or (Get-Date) -gt $end)
+        if (-not $explorer) { throw 'Explorer did not open the folder' }
+        [void][Win]::MoveWindow([IntPtr]$explorer.HWND, $half, 0, $half, $area.Height, $true)
+        [void][Win]::MoveWindow($script:App.MainWindowHandle, 0, 0, $half, $area.Height, $true); Start-Sleep 2
+        Drag (Need 'nota.txt') @{ Current = @{ BoundingRectangle = [Windows.Rect]::new($half + $half * 0.6, $area.Height * 0.4, 40, $area.Height * 0.2) } }
+        Shot 'uitest-inside-explorer.png'
+        Check 'dragging to an Explorer window extracts there' ((Get-Content (Join-Path $drop 'nota.txt') -ErrorAction SilentlyContinue) -eq 'texto de la nota') "$(Get-ChildItem $drop -Name)"
+        $explorer.Quit()
+        [void][Win]::MoveWindow($script:App.MainWindowHandle, $was.L, $was.T, $was.Rt - $was.L, $was.B - $was.T, $true); Start-Sleep 1
         Check 'the archive keeps everything' (@(& $tar -tf (Join-Path $root 'cosas.zip')).Count -ge 5) ''
-        [void][Win]::SetForegroundWindow($script:App.MainWindowHandle)
-        $before = Get-Date
-        Click (Need 'nota.txt'); Keys '{ENTER}'; Start-Sleep 3
-        $opened = @(& $copied 'nota.txt' | Where-Object IsReadOnly)
-        Check 'a document opens from a read-only copy' ($opened.Count -eq 1) "$($opened.FullName)"
-        # Windows without a program for .txt asks for one, and that window keeps the focus
-        Get-Process OpenWith -ErrorAction SilentlyContinue | Where-Object StartTime -gt $before | Stop-Process
         [void][Win]::SetForegroundWindow($script:App.MainWindowHandle); Start-Sleep 1
         Keys '%{UP}'; Start-Sleep 1
         Check 'Alt+Up at the top leaves the archive' ($null -ne (Find 'cosas.tar')) ''
         Click (Need 'cosas.tar'); Keys '{ENTER}'
         Check 'a tar opens the same way' ($null -ne (Find 'nota.txt')) ''
         Shot 'uitest-inside-tar.png'
+        Click (Need 'nota.txt'); Keys '{DEL}'; Start-Sleep 1
+        Check 'Delete inside a tar only explains itself' ($null -ne (Find 'Este comprimido solo se puede leer: solo se pueden cambiar los zip y los 7z')) ''
+        Keys '^+n'; Start-Sleep 1
+        Check 'a new folder is not offered inside a tar' ($null -eq (Find 'Nombre de la carpeta nueva' 1)) ''
+        Open-Copy 'nota.txt'
+        Check 'a document of a tar opens from a read-only copy' (@(& $copied 'nota.txt' | Where-Object IsReadOnly).Count -eq 1) ''
         Keys '%{UP}'; Start-Sleep 1
         Click (Need 'roto.zip'); Keys '{ENTER}'; Start-Sleep 2
         Shot 'uitest-inside-broken.png'
@@ -281,6 +320,187 @@ try {
             Set-Clipboard ('clave-' + [char]0xF1); Keys '^v'; Keys '{ENTER}'; Start-Sleep 2
             Shot 'uitest-inside-rar.png'
             Check 'and shows what is inside with it' ($null -eq (Find 'Recordar en esta PC' 1) -and $null -ne (Find 'Extraer aquí')) ''
+        }
+    }
+
+    Section 'edit' {
+        $tar = "$env:SystemRoot\System32\tar.exe"
+        $copies = "$env:LOCALAPPDATA\winarchy\open"
+        foreach ($kind in 'zip', '7z') {
+            $began = Get-Date; $root = Join-Path $Work "edit-$kind"; $source = Join-Path $root 'origen'
+            New-Item -ItemType Directory -Force (Join-Path $source 'sub') | Out-Null
+            Set-Content (Join-Path $source 'nota.txt') 'texto de la nota'; Set-Content (Join-Path $source 'vieja.txt') 'vieja'; Set-Content (Join-Path $source 'sub\c.txt') 'gamma'
+            $pack = Join-Path $root "caja.$kind"
+            & $tar -C $source -a -cf $pack nota.txt vieja.txt sub
+            Remove-Item $source -Recurse
+            Set-Content (Join-Path $root 'suelto.txt') 'suelto'; Set-Content (Join-Path $root 'cortado.txt') 'cortado'
+            $list = { @(& $tar -tf $pack | ForEach-Object { $_.TrimEnd('/') } | Sort-Object) -join ' ' }
+            $read = { param($name) (& $tar -xOf $pack $name) -join '|' }
+            Start-App $root (New-Settings)
+
+            Drag (Need 'suelto.txt') (Need "caja.$kind")
+            Check "$kind`: dropping on the closed archive adds and keeps the original" ((& $list) -eq 'nota.txt sub sub/c.txt suelto.txt vieja.txt' -and (Test-Path (Join-Path $root 'suelto.txt'))) (& $list)
+            Click (Need 'cortado.txt'); Keys '^x'; Shot "uitest-edit-$kind-cut.png"
+            Click (Need "caja.$kind"); Keys '{ENTER}'; [void](Need 'vieja.txt')
+            Keys '^v'; Start-Sleep 3
+            Shot "uitest-edit-$kind-pasted.png"
+            Check "$kind`: pasting what was cut puts it in and takes it away" ((& $read 'cortado.txt') -eq 'cortado' -and -not (Test-Path (Join-Path $root 'cortado.txt'))) (& $list)
+            Check "$kind`: and the list shows it" ($null -ne (Find 'cortado.txt')) ''
+
+            Click (Need 'vieja.txt'); Keys '{F2}'; Start-Sleep 1; Shot "uitest-edit-$kind-rename.png"
+            Keys '^a'; Keys 'nueva.txt{ENTER}'; Start-Sleep 3
+            Check "$kind`: F2 renames" ((& $read 'nueva.txt') -eq 'vieja' -and (& $list) -notmatch 'vieja' -and $null -ne (Find 'nueva.txt')) (& $list)
+            Keys '^+n'; Start-Sleep 1; Keys 'carpeta{ENTER}'; Start-Sleep 3
+            Check "$kind`: a new folder" ((& $list) -match 'carpeta' -and $null -ne (Find 'carpeta')) (& $list)
+            Drag (Need 'nueva.txt') (Need 'carpeta')
+            Check "$kind`: dragging to a folder moves it there" ((& $read 'carpeta/nueva.txt') -eq 'vieja' -and $null -eq (Find 'nueva.txt' 1)) (& $list)
+
+            Click (Need 'cortado.txt'); Keys '{DEL}'; Start-Sleep 1; Shot "uitest-edit-$kind-delete.png"
+            Check "$kind`: deleting asks first" ($null -ne (Find '¿Eliminar definitivamente?')) ''
+            Keys '{ENTER}'; Start-Sleep 2
+            Check "$kind`: Enter on that question cancels" ((& $list) -match 'cortado') (& $list)
+            Click (Need 'cortado.txt'); Keys '{DEL}'; Start-Sleep 1; Keys '{TAB}{ENTER}'; Start-Sleep 3
+            Check "$kind`: and then deletes" ((& $list) -notmatch 'cortado' -and $null -eq (Find 'cortado.txt' 1)) (& $list)
+
+            Set-Copied (Join-Path $root 'suelto.txt'); Set-Content (Join-Path $root 'suelto.txt') 'otro texto'
+            [void][Win]::SetForegroundWindow($script:App.MainWindowHandle)
+            Click (Need 'sub'); Keys '^v'; Start-Sleep 2; Shot "uitest-edit-$kind-taken.png"
+            Check "$kind`: a name already there is asked" ((& $read 'suelto.txt') -eq 'suelto') ''
+            Press (Need 'Reemplazar'); Start-Sleep 3
+            Check "$kind`: and replaced" ((& $read 'suelto.txt') -eq 'otro texto') (& $read 'suelto.txt')
+
+            Open-Copy 'nota.txt'
+            $copy = @(Get-ChildItem $copies -Recurse -Filter nota.txt | Where-Object { -not $_.IsReadOnly -and $_.CreationTime -gt $began } | Sort-Object LastWriteTime)[-1].FullName
+            Set-Content $copy 'editada'; Start-Sleep 6; Shot "uitest-edit-$kind-saved.png"
+            Check "$kind`: a saved copy is offered back" ($null -ne (Find 'Actualizar en el comprimido')) "$copy"
+            Press (Need 'Actualizar en el comprimido'); Start-Sleep 3
+            Check "$kind`: and goes back" ((& $read 'nota.txt') -eq 'editada') (& $read 'nota.txt')
+            Start-Sleep 5
+            Check "$kind`: and is not offered again" ($null -eq (Find 'Actualizar en el comprimido' 1)) ''
+            Set-Content $copy 'aparte'; Start-Sleep 6
+            Press (Need 'Guardar una copia aparte'); Start-Sleep 2; Shot "uitest-edit-$kind-apart.png"
+            Check "$kind`: or is saved apart" ((Get-Content (Join-Path $root 'nota.txt')) -eq 'aparte' -and (& $read 'nota.txt') -eq 'editada') ''
+            Set-Content $copy 'tarde'
+            [void]$script:App.CloseMainWindow(); [void]$script:App.WaitForExit(10000)
+            Check "$kind`: closing keeps a copy with changes" ((Get-Content $copy) -eq 'tarde') ''
+            # before the window opens: a new folder moves the rows
+            $other = Join-Path $root 'afuera'; New-Item -ItemType Directory $other | Out-Null; Set-Content (Join-Path $other 'externo.txt') 'externo'
+            Start-App $root (New-Settings); Start-Sleep 5; Shot "uitest-edit-$kind-later.png"
+            Check "$kind`: and the next window offers it" ($null -ne (Find 'Actualizar en el comprimido')) ''
+            Keys '{ESC}'
+
+            $first, $firstRoot = $script:App, $script:Root
+            Click (Need "caja.$kind"); Keys '{ENTER}'; [void](Need 'carpeta')
+            $wide = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+            [void][Win]::MoveWindow($first.MainWindowHandle, 0, 0, [int]($wide.Width / 2), $wide.Height, $true)
+            Start-App $other (New-Settings)
+            [void][Win]::MoveWindow($script:App.MainWindowHandle, [int]($wide.Width / 2), 0, [int]($wide.Width / 2), $wide.Height, $true); Start-Sleep 1
+            $row = Need 'externo.txt'
+            $script:Root = $firstRoot; $folder = Need 'sub'; $script:Root = $AE::FromHandle($script:App.MainWindowHandle)
+            Drag $row $folder
+            Check "$kind`: dropping from another window adds it" ((& $list) -match 'externo' -and (Test-Path (Join-Path $other 'externo.txt'))) (& $list)
+            # the folder of the other window has the name of one inside the archive, and it is to the left
+            New-Item -ItemType Directory (Join-Path $other 'sub') | Out-Null; Start-Sleep 2
+            [void][Win]::MoveWindow($first.MainWindowHandle, [int]($wide.Width / 2), 0, [int]($wide.Width / 2), $wide.Height, $true)
+            [void][Win]::MoveWindow($script:App.MainWindowHandle, 0, 0, [int]($wide.Width / 2), $wide.Height, $true); Start-Sleep 1
+            $was = & $list; $folder = Need 'sub'; $second = $script:App
+            $script:App, $script:Root = $first, $firstRoot
+            [void][Win]::SetForegroundWindow($first.MainWindowHandle); Start-Sleep 1
+            Drag (Need 'externo.txt') $folder
+            Shot "uitest-edit-$kind-out.png"
+            $out = @(Get-ChildItem $other -Recurse -File | ForEach-Object Name) -join ' '
+            Check "$kind`: dragging out to a folder of the same name changes nothing inside" ((& $list) -eq $was) "$(& $list) / outside: $out"
+            $script:App = $second; Stop-App
+        }
+    }
+
+    # Disks that are full, old or on the network. It makes virtual disks, so it only runs in a disposable machine.
+    Section 'places' {
+        if ($env:USERNAME -ne 'WDAGUtilityAccount') { Write-Warning 'places skipped: it only runs in the Windows Sandbox'; return }
+        $disks = { param($lines) Set-Content C:\disk.txt $lines; $said = & diskpart.exe /s C:\disk.txt | Out-String; if ($LASTEXITCODE) { throw $said } }
+        & $disks 'create vdisk file=C:\old.vhdx maximum=9000 type=expandable', 'attach vdisk', 'create partition primary', 'format fs=fat32 quick label=VIEJO', 'assign letter=F'
+        & $disks 'create vdisk file=C:\small.vhdx maximum=60 type=expandable', 'attach vdisk', 'create partition primary', 'format fs=ntfs quick label=CHICO', 'assign letter=S'
+        $root = Join-Path $Work 'places'; New-Item -ItemType Directory -Force $root | Out-Null
+        $tar = "$env:SystemRoot\System32\tar.exe"
+        $bytes = New-Object byte[] (80MB); (New-Object Random 3).NextBytes($bytes)
+        [IO.File]::WriteAllBytes((Join-Path $root 'azar.bin'), $bytes); Set-Content (Join-Path $root 'nota.txt') 'texto'
+        $huge = [IO.File]::Create((Join-Path $root 'enorme.bin')); $huge.SetLength(4300MB); $huge.Dispose()
+        & $tar -C $root -a -cf (Join-Path $root 'azar.zip') azar.bin nota.txt
+        & $tar -C $root -a -cf (Join-Path $root 'enorme.zip') enorme.bin nota.txt
+        & $tar -C $root -a -cf (Join-Path $root 'chico.zip') nota.txt
+        Remove-Item (Join-Path $root 'enorme.bin')
+        $left = { param($drive) @(Get-ChildItem "${drive}:\" -Force | Where-Object Name -notin 'System Volume Information', '$RECYCLE.BIN').Name -join ' | ' }
+
+        Copy-Item (Join-Path $root 'chico.zip') F:\; Copy-Item (Join-Path $root 'enorme.zip') F:\
+        Start-App 'F:\' (New-Settings)
+        Click (Need 'chico.zip'); Keys '^e'; Start-Sleep 3
+        Check 'FAT32: extracting works' ((Get-Content F:\chico\nota.txt -ErrorAction SilentlyContinue) -eq 'texto' -or (Get-Content F:\nota.txt -ErrorAction SilentlyContinue) -eq 'texto') (& $left 'F')
+        $before = & $left 'F'
+        Click (Need 'enorme.zip'); Keys '^e'; Start-Sleep 3; Shot 'uitest-places-fat.png'
+        $said = @($script:Root.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name } | Where-Object { $_ -match 'FAT32' })
+        Check 'FAT32: a file over 4 GB is told before writing' ($said.Count -gt 0 -and (& $left 'F') -eq $before) "$said / $(& $left 'F')"
+        Click (Need 'chico.zip'); Keys '{ENTER}'; Click (Need 'nota.txt'); Keys '{F2}'; Start-Sleep 1; Keys '^a'; Keys 'otra.txt{ENTER}'; Start-Sleep 3
+        Check 'FAT32: a zip is changed in place' ((& $tar -tf F:\chico.zip) -join ' ' -eq 'otra.txt' -and -not ((& $left 'F') -match 'winarchy')) "$(& $tar -tf F:\chico.zip) / $(& $left 'F')"
+        Stop-App
+
+        Copy-Item (Join-Path $root 'nota.txt') S:\; Copy-Item (Join-Path $root 'chico.zip') S:\
+        [IO.File]::WriteAllBytes('S:\relleno.bin', [byte[]]::new(20MB))
+        Start-App $root (New-Settings)
+        Click (Need 'azar.zip'); Keys '^+e'; Click (Field 'Carpeta de destino'); Keys '^a'; Keys 'S:\'; Press (Field 'Extraer' 'Button'); Start-Sleep 4; Shot 'uitest-places-full.png'
+        Check 'full disk: extracting says so and leaves nothing' ((Says 'No hay espacio suficiente en el disco') -and (& $left 'S') -eq 'chico.zip | nota.txt | relleno.bin') (& $left 'S')
+        $sum = (Get-FileHash S:\chico.zip).Hash
+        Stop-App
+        Set-Copied (Join-Path $root 'azar.bin')
+        Start-App 'S:\' (New-Settings)
+        Click (Need 'chico.zip'); Keys '{ENTER}'; [void](Need 'nota.txt'); Keys '^v'; Start-Sleep 5; Shot 'uitest-places-full-edit.png'
+        Check 'full disk: a change that does not fit leaves the archive as it was' ((Get-FileHash S:\chico.zip).Hash -eq $sum -and (& $left 'S') -eq 'chico.zip | nota.txt | relleno.bin') (& $left 'S')
+        Check 'and says why' ((Says 'No hay espacio suficiente en el disco')) ''
+        Stop-App
+
+        $share = "\\localhost\C$\red"; New-Item -ItemType Directory C:\red -Force | Out-Null; Copy-Item (Join-Path $root 'chico.zip') C:\red
+        if (Test-Path $share) {
+            Start-App $share (New-Settings)
+            Click (Need 'chico.zip'); Keys '^e'; Start-Sleep 4; Shot 'uitest-places-network.png'
+            Check 'network: extracting works' (@(Get-ChildItem C:\red -Recurse -Filter nota.txt).Count -eq 1) "$(Get-ChildItem C:\red -Recurse -Name)"
+            Click (Need 'chico.zip'); Keys '{ENTER}'; Click (Need 'nota.txt'); Keys '{F2}'; Start-Sleep 1; Keys '^a'; Keys 'otra.txt{ENTER}'; Start-Sleep 4
+            Check 'network: a zip is changed in place' ((& $tar -tf C:\red\chico.zip) -join ' ' -eq 'otra.txt') "$(& $tar -tf C:\red\chico.zip)"
+        } else { Write-Warning 'network skipped: the Sandbox has none, run it with -Network' }
+    }
+
+    # How other programs reach Files: the entry Windows keeps for archives and the menu of Winarchy.
+    $registered = Get-ItemProperty 'HKCU:\Software\RegisteredApplications' -Name 'Winarchy Files' -ErrorAction SilentlyContinue
+    if ('outside' -in $Only -and $registered) { Write-Warning 'outside skipped: Files is registered for archives here and the test would undo that' }
+    else {
+        Section 'outside' {
+            $kinds = 'zip', '7z', 'rar', 'tar', 'gz', 'tgz', 'xz', 'txz', 'zst', 'tzst', 'bz2', 'tbz2', '001', 'cbz'
+            $state = { @('Software\Winarchy', 'Software\RegisteredApplications', 'Software\Classes\Winarchy.Archive') + ($kinds | ForEach-Object { "Software\Classes\.$_" }) | ForEach-Object { "$_"; & reg.exe query "HKCU\$_" /s 2>$null } | Out-String }
+            $root = Join-Path $Work 'outside'; $source = Join-Path $root 'con espacios y ñ'
+            New-Item -ItemType Directory -Force $source | Out-Null
+            Set-Content (Join-Path $source 'nota.txt') 'texto'; Set-Content (Join-Path $source 'otra.txt') 'texto'
+            $pack = Join-Path $root 'dos & más cosas.zip'
+            & "$env:SystemRoot\System32\tar.exe" -C $source -a -cf $pack nota.txt otra.txt
+            $before = & $state
+            Start-Process $Exe -ArgumentList '--register-archives' -Wait
+            $line = (Get-ItemProperty 'HKCU:\Software\Classes\Winarchy.Archive\shell\open\command' -ErrorAction SilentlyContinue).'(default)'
+            Check 'registering leaves a command for archives' ($line -like '"*winarchy-files.exe" --archive "%1"') "$line"
+            Check 'and offers Files for each kind' (@($kinds | Where-Object { (Get-Item "HKCU:\Software\Classes\.$_\OpenWithProgids").Property -contains 'Winarchy.Archive' }).Count -eq $kinds.Count) ''
+            Start-Process $Exe -ArgumentList '--unregister-archives' -Wait
+            $after = & $state
+            Check 'taking it away leaves the registry as it was' ($before -eq $after) (Compare-Object ($before -split "`n") ($after -split "`n") | Out-String)
+
+            Start-App "--archive `"$pack`"" (New-Settings)
+            Shot 'uitest-outside-open.png'
+            Check 'a program that opens an archive gets its inside' ($null -ne (Find 'otra.txt')) ''
+            Check 'and nothing is unpacked beside it' (@(Get-ChildItem $root).Count -eq 2) ''
+            Stop-App
+            Start-App "--extract-here `"$pack`"" (New-Settings); Start-Sleep 3
+            Shot 'uitest-outside-extract.png'
+            Check 'the menu extracts beside the archive' ((Get-Content (Join-Path $root 'dos & más cosas\nota.txt') -ErrorAction SilentlyContinue) -eq 'texto') "$(Get-ChildItem $root -Name)"
+            Check 'and the window shows it' ($null -ne (Find 'dos & más cosas')) ''
+            Stop-App
+            $settings = New-Settings; (Get-Content $settings -Raw).Replace('"tabs":[]', '"tabs":[],"extract_on_open":true') | Set-Content $settings
+            Start-App "--archive `"$pack`"" $settings; Start-Sleep 3
+            Check 'the choice to extract on opening is followed' (@(Get-ChildItem $root -Directory).Count -eq 3) "$(Get-ChildItem $root -Name)"
         }
     }
 
@@ -453,5 +673,5 @@ try {
     if ($komorebi) { & komorebic border enable 2>$null }
     Remove-Item (Join-Path $Work '*') -Recurse -ErrorAction SilentlyContinue
 }
-$script:Results | Format-Table -AutoSize -Wrap
+$script:Results | ForEach-Object { "$($_.Result) $($_.Check)$(if ($_.Detail) { " [$($_.Detail)]" })" }
 if ($script:Results.Result -contains 'FAIL') { exit 1 }

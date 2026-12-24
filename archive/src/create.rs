@@ -2,7 +2,7 @@
 //! crash leaves nothing, and it never replaces an existing one. Only a crash while a set of parts is being
 //! named can leave some of them.
 
-use crate::{Control, Error, Result, names, publish::{move_beside, move_new, taken}, sevenz::memory_budget, tar::Codec};
+use crate::{Control, Error, Result, archive::{free_bytes, largest_file}, names, publish::{move_beside, move_new, taken}, sevenz::memory_budget, tar::Codec};
 use flate2::{Compress, Compression, FlushCompress};
 use rayon::prelude::*;
 use sevenz_rust2::{
@@ -13,7 +13,7 @@ use std::{
     collections::HashSet,
     fs::{self, File, Metadata},
     io::{self, BufWriter, Cursor, Read, Seek, SeekFrom, Write},
-    os::windows::{fs::{FileExt, OpenOptionsExt}, io::AsRawHandle},
+    os::windows::{fs::{FileExt, MetadataExt, OpenOptionsExt}, io::AsRawHandle},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU32, Ordering},
     time::{SystemTime, UNIX_EPOCH},
@@ -26,6 +26,8 @@ use windows_sys::Win32::{
 use zip::{AesMode, CompressionMethod, DateTime, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 const BLOCK: usize = 1 << 20;
+/// Read-only, hidden, system, folder and archive.
+const KEPT_ATTRIBUTES: u32 = 0x37;
 /// Bytes of small files being compressed at once.
 const IN_FLIGHT: u64 = 256 << 20;
 /// From here a file is split in blocks among the cores.
@@ -56,6 +58,7 @@ pub struct Item {
     pub dir: bool,
     pub size: u64,
     pub modified: Option<SystemTime>,
+    pub attributes: u32,
 }
 
 /// What is going to be packed, listed before starting so its size can be shown.
@@ -119,13 +122,14 @@ fn walk(path: PathBuf, name: String, metadata: Metadata, items: &mut Items, cont
     }
     let dir = metadata.is_dir();
     let leftover = path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Thumbs.db") || n.eq_ignore_ascii_case("desktop.ini"));
-    if leftover && !dir {
+    // chosen by hand it is wanted, and an original may be recycled once it is packed
+    if leftover && !dir && name.contains('/') {
         return Ok(());
     }
     let size = if dir { 0 } else { metadata.len() };
     items.files += u64::from(!dir);
     items.bytes += size;
-    items.list.push(Item { path: path.clone(), name: name.clone(), dir, size, modified: metadata.modified().ok() });
+    items.list.push(Item { path: path.clone(), name: name.clone(), dir, size, modified: metadata.modified().ok(), attributes: metadata.file_attributes() & KEPT_ATTRIBUTES });
     if dir {
         let mut children = fs::read_dir(&path)?.collect::<io::Result<Vec<_>>>()?;
         children.sort_by_key(fs::DirEntry::file_name);
@@ -302,8 +306,12 @@ fn sweep(folder: &Path) {
 pub fn create(items: &Items, destination: &Path, options: &Options, control: &Control) -> Result<PathBuf> {
     let folder = destination.parent().ok_or_else(|| Error::Unsupported("there is no folder to write to".into()))?;
     let temporary = temporary_in(folder);
-    let (made, ()) = Output::make(&temporary, options.part, control, |output| write(items, output, &temporary, options, control))?;
     let name = destination.file_name().unwrap_or_default().to_string_lossy();
+    let (made, ()) = Output::make(&temporary, options.part, control, |output| write(items, output, &temporary, options, control)).map_err(|error| match error {
+        // a FAT disk says that it is full when only the file is
+        Error::DiskFull if largest_file(folder).is_some_and(|limit| free_bytes(folder) > Some(limit)) => Error::TooBig(name.to_string()),
+        error => error,
+    })?;
     let moved = if let [one] = &made[..] { move_beside(one, folder, &name, false) } else { move_parts(&made, folder, &name) };
     moved.inspect_err(|_| discard(&made))
 }
@@ -346,16 +354,26 @@ impl Read for Counted<'_> {
     }
 }
 
-/// Whether trying to compress the start of a file is worth it: photos, videos and archives are not.
-fn shrinks(start: &[u8]) -> bool {
-    let sample = &start[..start.len().min(1 << 16)];
+/// Whether trying to compress is worth it: photos, videos and archives are not. Looks at spots along the file, whose
+/// start may not be like the rest, and not at its tail, where videos keep an index that does shrink.
+fn shrinks(mut file: impl Read + Seek, size: u64) -> io::Result<bool> {
+    const SPOT: u64 = 1 << 14;
+    let mut sample = Vec::with_capacity(5 * SPOT as usize);
+    if size <= 5 * SPOT {
+        file.read_to_end(&mut sample)?;
+    } else {
+        for spot in 0..5 {
+            file.seek(SeekFrom::Start(size / 5 * spot))?;
+            file.by_ref().take(SPOT).read_to_end(&mut sample)?;
+        }
+    }
     if sample.len() < 1024 {
-        return true;
+        return Ok(true);
     }
     let mut out = Vec::with_capacity(sample.len());
     let mut deflate = Compress::new(Compression::fast(), false);
-    let done = deflate.compress_vec(sample, &mut out, FlushCompress::Finish);
-    matches!(done, Ok(flate2::Status::StreamEnd)) && out.len() < sample.len() / 100 * 96
+    let done = deflate.compress_vec(&sample, &mut out, FlushCompress::Finish);
+    Ok(matches!(done, Ok(flate2::Status::StreamEnd)) && out.len() < sample.len() / 100 * 96)
 }
 
 fn deflate_level(level: Level) -> u32 {
@@ -377,7 +395,7 @@ pub(crate) fn zip_failure(error: zip::result::ZipError) -> Error {
 }
 
 /// The wall clock of this PC, which is what a zip stores.
-fn dos_time(time: Option<SystemTime>) -> DateTime {
+pub(crate) fn dos_time(time: Option<SystemTime>) -> DateTime {
     let convert = || {
         let since_1970 = time?.duration_since(UNIX_EPOCH).ok()?;
         let ticks = since_1970.as_nanos() as u64 / 100 + 116_444_736_000_000_000;
@@ -391,9 +409,14 @@ fn dos_time(time: Option<SystemTime>) -> DateTime {
     convert().unwrap_or_default()
 }
 
+/// What a zip keeps of a file: what Windows reads below and what the others do above.
+pub(crate) fn external(attributes: u32) -> u32 {
+    (if attributes & 0x10 != 0 { 0o40755 } else { 0o100644 }) << 16 | attributes
+}
+
 fn zip_options(item: &Item, level: Level, compress: bool) -> SimpleFileOptions {
     let method = if compress && level != Level::Store { CompressionMethod::Deflated } else { CompressionMethod::Stored };
-    let options = SimpleFileOptions::default().compression_method(method).last_modified_time(dos_time(item.modified));
+    let options = SimpleFileOptions::default().compression_method(method).last_modified_time(dos_time(item.modified)).external_attributes(external(item.attributes));
     if method == CompressionMethod::Deflated { options.compression_level(Some(deflate_level(level).into())) } else { options }
 }
 
@@ -416,9 +439,8 @@ fn zip(list: &[&Item], file: &mut Output, temporary: &Path, options: &Options, c
 pub(crate) fn zip_into<W: Write + Seek>(main: &mut ZipWriter<W>, list: &[&Item], temporary: &Path, options: &Options, control: &Control) -> Result<()> {
     let level = options.level;
     let worth = |item: &Item| -> Result<bool> {
-        let mut sample = vec![0; 1 << 16];
-        let read = File::open(&item.path).and_then(|mut f| f.read(&mut sample)).map_err(|e| named(&item.path, e))?;
-        Ok(level != Level::Store && shrinks(&sample[..read]))
+        let worth = File::open(&item.path).and_then(|file| shrinks(file, item.size)).map_err(|e| named(&item.path, e))?;
+        Ok(level != Level::Store && worth)
     };
     // each small file becomes a zip of one entry on its own core, and is then copied as it is
     let small = |item: &&Item| -> Result<Vec<u8>> {
@@ -429,7 +451,7 @@ pub(crate) fn zip_into<W: Write + Seek>(main: &mut ZipWriter<W>, list: &[&Item],
             return Err(Error::Io(named(&item.path, io::Error::other("it changed while being packed"))));
         }
         let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
-        start(&mut writer, item, options, shrinks(&data), false)?;
+        start(&mut writer, item, options, shrinks(Cursor::new(&data), data.len() as u64)?, false)?;
         writer.write_all(&data)?;
         Ok(writer.finish().map_err(zip_failure)?.into_inner())
     };
@@ -680,7 +702,7 @@ fn seven(list: &[&Item], file: &mut Output, options: &Options, control: &Control
 
 pub(crate) fn seven_into<W: Write + Seek>(writer: &mut ArchiveWriter<W>, list: &[&Item], control: &Control) -> Result<()> {
     let failed = |e| seven_failure(e, control);
-    let entry = |item: &Item| ArchiveEntry::from_path(&item.path, item.name.clone());
+    let entry = |item: &Item| ArchiveEntry { has_windows_attributes: true, windows_attributes: item.attributes, ..ArchiveEntry::from_path(&item.path, item.name.clone()) };
     for item in list.iter().filter(|i| i.dir || i.size == 0) {
         writer.push_archive_entry::<&[u8]>(entry(item), None).map_err(failed)?;
         control.advance(0)?;

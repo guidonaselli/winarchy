@@ -295,6 +295,21 @@ fn only_empty_files_and_folders_roundtrip() {
 
 // ---- files over the parallel threshold ----
 
+#[test]
+fn a_file_that_only_starts_like_noise_still_shrinks() {
+    let temp = Temp::new();
+    let src = folder(&temp, "src");
+    // under and over the parallel threshold
+    for length in [4 << 20, 40 << 20] {
+        let mut data = noise(length / 4, 9);
+        data.extend(text(length - length / 4));
+        let source = put(&src, "mixed.bin", &data);
+        let made = make(&[source], &folder(&temp, "out").join(format!("{length}.zip")), Kind::Zip, Level::Normal, None, false).unwrap();
+        let size = fs::metadata(made).unwrap().len() as usize;
+        assert!(size < length / 3, "{size} of {length}");
+    }
+}
+
 fn big_files(kind: Kind, name: &str, level: Level, password: Option<&str>) {
     let _load = busy();
     let temp = Temp::new();
@@ -832,10 +847,14 @@ fn gather_leaves_out_thumbnail_caches_and_folder_settings() {
     }
     put(&src, "sub/kept.db", b"kept");
 
-    let items = create::gather(&[src], &Control::default()).unwrap();
+    let items = create::gather(std::slice::from_ref(&src), &Control::default()).unwrap();
 
     assert_eq!(items.list.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["src", "src/sub", "src/sub/kept.db"]);
     assert_eq!((items.files, items.bytes), (1, 4));
+
+    // chosen by hand it goes in: a cut and paste recycles the original
+    let chosen = create::gather(&[src.join("Thumbs.db")], &Control::default()).unwrap();
+    assert_eq!(chosen.list.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["Thumbs.db"]);
 }
 
 #[test]

@@ -31,5 +31,14 @@
 - **Lugares por defecto:** cuadrícula de íconos arriba (nombre en tooltip y nombre accesible); «…» → «Lugares del panel» vuelve a la lista.
 - **Anclados:** debajo, con ícono y nombre, y fondo `selection` al pasar el mouse. Un `.lnk` a carpeta se trata como carpeta y se muestra sin la extensión.
 
+## Comprimidos
+- **Formatos:** zip, 7z, tar (`gz`, `xz`, `zst`) se leen y se crean; `bz2` y RAR (4, 5, 7 y autoextraíbles) solo se leen. Se cambian en el lugar zip y 7z, salvo los que están en partes.
+- **Un comprimido es un lugar, no una carpeta:** Enter o doble clic lo abre en la misma pestaña, con migas y Atrás. Cada comando nuevo pasa por `Explorer::allows`; el que no aplica se ve deshabilitado.
+- **Abrir algo de adentro** usa una copia temporal. Si se guarda y el comprimido se puede cambiar, Files ofrece actualizarlo o guardar la copia aparte; una copia modificada nunca se borra sola, y si Files se cerró antes, la ofrece la próxima ventana.
+- **Trabajos:** una franja abajo con avance, pausa y cancelar; al terminar, Abrir y Deshacer. Cerrar la ventana con un trabajo en curso pregunta.
+- **Preguntas:** solo las que evitan perder algo (nombre repetido, clave, borrar de adentro, recomprimir mucho). El foco empieza en Cancelar cuando la pregunta no tiene campos.
+- **Soltar o pegar** sobre un zip o 7z cerrado agrega; arrastrar a una carpeta de adentro mueve; arrastrar afuera extrae al soltar.
+- **App predeterminada:** «Usar Files para comprimidos» solo suma a Files en «Abrir con» (HKCU) y abre la configuración de Windows, donde elige la persona. `--unregister-archives` lo quita sin tocar lo de otros programas.
+
 ## «Mostrar en carpeta»
 - Cada pestaña se registra en `IShellWindows`: si la carpeta ya está abierta se selecciona el archivo ahí; si no, en la ventana nueva.
