@@ -129,6 +129,19 @@ impl Control {
     }
 }
 
+/// Lets a cancel or a pause cut in while a decoder runs through data nobody is written.
+pub(crate) struct Checked<'c, R>(pub R, pub &'c dyn Fn() -> Result<()>);
+
+impl<R: io::Read> io::Read for Checked<'_, R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        match (self.1)() {
+            Ok(()) => self.0.read(out),
+            Err(Error::Canceled) => Err(io::Error::other(Marker::Canceled)),
+            Err(error) => Err(io::Error::other(error)),
+        }
+    }
+}
+
 /// Why an entry is not written to disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Skip {

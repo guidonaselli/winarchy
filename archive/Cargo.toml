@@ -67,7 +67,7 @@ rars = "=0.13.6"
 
 [dev-dependencies.windows-sys]
 version = "0.61"
-features = ["Win32_System_Diagnostics_ToolHelp"]
+features = ["Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus"]
 
 # the codecs are many times slower unoptimized, and the tests run them for real
 [profile.dev.package."*"]

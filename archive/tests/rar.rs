@@ -745,3 +745,18 @@ fn the_reader_runs_in_an_app_container() {
     assert!(!found.is_empty(), "no reader was seen");
     assert!(found.iter().all(|&inside| inside), "{found:?}");
 }
+
+#[test]
+fn salvage_reports_every_file_that_did_not_arrive() {
+    let temp = fresh();
+    // a cut archive makes the reader drop what it noted about the damaged member before the cut
+    let (mut bytes, data) = corrupt_middle();
+    bytes.truncate(find(&bytes, &data[2]) + 2000);
+
+    let summary = salvage(&temp, &bytes);
+
+    let mut reported: Vec<&str> = summary.damaged.iter().map(|d| d.name.as_str()).collect();
+    reported.sort();
+    assert_eq!(reported, ["last.bin", "middle.bin"]);
+    assert!(fs::read(temp.dest.join("rescued/first.bin")).unwrap() == data[0]);
+}

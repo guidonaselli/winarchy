@@ -150,7 +150,7 @@ impl Archive {
             Reader::Rar(rar) => rar.size,
             _ => self.path.metadata().map_or(0, |m| m.len()),
         };
-        cost.suspicious = cost.files > 1_000_000 || cost.bytes > 10 << 30 && cost.bytes / cost.packed.max(1) > 200;
+        cost.suspicious = wanted.iter().filter(|&&w| w).count() > 1_000_000 || cost.bytes > 10 << 30 && cost.bytes / cost.packed.max(1) > 200;
         cost
     }
 

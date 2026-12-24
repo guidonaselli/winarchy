@@ -1,6 +1,6 @@
 //! tar, plain or inside a compressor, and a single compressed file. Both are read from start to end.
 
-use crate::{Damage, Entry, Error, Result, Skip, Target, UNKNOWN, source::Source};
+use crate::{Checked, Damage, Entry, Error, Result, Skip, Target, UNKNOWN, source::Source};
 use std::{
     io::{self, BufReader, Read, Write},
     path::Path,
@@ -41,6 +41,9 @@ impl Codec {
 }
 
 fn read_failure(error: io::Error) -> Error {
+    if error.get_ref().is_some_and(|inner| inner.is::<crate::Marker>()) {
+        return error.into();
+    }
     match error.kind() {
         io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidInput | io::ErrorKind::Other => Error::Damaged(error.to_string()),
         _ => error.into(),
@@ -75,11 +78,11 @@ pub struct Tar {
     pub cut: Option<String>,
 }
 
-fn entry_of(item: &tar::Entry<'_, Box<dyn Read>>) -> Entry {
+fn entry_of<R: Read>(item: &tar::Entry<R>) -> Entry {
     let header = item.header();
     let kind = header.entry_type();
     let mut entry = Entry::new(&String::from_utf8_lossy(&item.path_bytes()), kind.is_dir(), item.size());
-    entry.modified = header.mtime().ok().map(|seconds| UNIX_EPOCH + Duration::from_secs(seconds));
+    entry.modified = header.mtime().ok().and_then(|seconds| UNIX_EPOCH.checked_add(Duration::from_secs(seconds)));
     if kind.is_symlink() || kind.is_hard_link() {
         entry.skip = Some(Skip::Link);
     } else if !kind.is_file() && !kind.is_dir() && !kind.is_contiguous() && !kind.is_gnu_sparse() {
@@ -88,14 +91,21 @@ fn entry_of(item: &tar::Entry<'_, Box<dyn Read>>) -> Entry {
     entry
 }
 
+// What a listing may hold in memory.
+const MOST: usize = 2_000_000;
+
 impl Tar {
     /// Lists a tar, which means reading it all; `check` is where a long one is canceled.
     pub fn open(path: &Path, codec: Codec, check: &dyn Fn() -> Result<()>) -> Result<Self> {
         let mut entries = Vec::new();
         let mut cut = None;
-        let mut archive = tar::Archive::new(codec.open(path)?);
+        let mut archive = tar::Archive::new(Checked(codec.open(path)?, check));
         for item in archive.entries().map_err(read_failure)? {
             check()?;
+            // shortcut: a header naming gigabytes is still read whole by the tar crate
+            if entries.len() >= MOST {
+                return Err(Error::Unsupported("too many entries to list".into()));
+            }
             match item {
                 Ok(item) => entries.push(entry_of(&item)),
                 Err(error) => {
@@ -140,7 +150,8 @@ impl Tar {
             return Ok(damaged);
         }
         let Some(last) = (0..self.entries.len()).rev().find(|&i| wanted(i) && self.entries[i].skip.is_none()) else { return Ok(damaged) };
-        let mut archive = tar::Archive::new(reader);
+        let check = || target.check();
+        let mut archive = tar::Archive::new(Checked(reader, &check));
         let mut items = archive.entries().map_err(read_failure)?;
         for index in 0..=last {
             target.check()?;

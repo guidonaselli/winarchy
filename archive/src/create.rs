@@ -61,6 +61,8 @@ pub struct Items {
     pub bytes: u64,
     /// Links, which are not followed.
     pub skipped: Vec<PathBuf>,
+    /// Files that could not be opened, left out.
+    pub unreadable: Vec<PathBuf>,
 }
 
 pub struct Options<'a> {
@@ -87,6 +89,18 @@ pub fn gather(sources: &[PathBuf], control: &Control) -> Result<Items> {
         }
         walk(source.clone(), name, metadata, &mut items, control)?;
     }
+    let locked: HashSet<PathBuf> = items.list.par_iter().filter(|i| !i.dir && File::open(&i.path).is_err()).map(|i| i.path.clone()).collect();
+    if !locked.is_empty() {
+        items.list.retain(|item| {
+            let kept = !locked.contains(&item.path);
+            if !kept {
+                items.files -= 1;
+                items.bytes -= item.size;
+                items.unreadable.push(item.path.clone());
+            }
+            kept
+        });
+    }
     Ok(items)
 }
 
@@ -97,6 +111,10 @@ fn walk(path: PathBuf, name: String, metadata: Metadata, items: &mut Items, cont
         return Ok(());
     }
     let dir = metadata.is_dir();
+    let leftover = path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Thumbs.db") || n.eq_ignore_ascii_case("desktop.ini"));
+    if leftover && !dir {
+        return Ok(());
+    }
     let size = if dir { 0 } else { metadata.len() };
     items.files += u64::from(!dir);
     items.bytes += size;
@@ -125,7 +143,12 @@ pub fn create(items: &Items, destination: &Path, options: &Options, control: &Co
     let temporary = folder.join(format!(".winarchy-new-{}-{}.tmp", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
     let mut file = fs::OpenOptions::new().access_mode(GENERIC_READ | GENERIC_WRITE | DELETE).create_new(true).open(&temporary)?;
     let deleting = doomed(&file, true);
-    let written = write(items, &mut file, &temporary, options, control).and_then(|()| Ok(control.advance(0)?));
+    let written = rayon::ThreadPoolBuilder::new()
+        .build()
+        .map_err(|e| Error::Io(io::Error::other(e)))
+        // its own pool: a paused job sleeps inside its threads
+        .and_then(|pool| pool.install(|| write(items, &mut file, &temporary, options, control)))
+        .and_then(|()| Ok(control.advance(0)?));
     if let Err(error) = written {
         drop(file);
         if !deleting {
@@ -252,7 +275,7 @@ fn zip(list: &[&Item], file: &mut File, temporary: &Path, options: &Options, con
     // each small file becomes a zip of one entry on its own core, and is then copied as it is
     let small = |item: &&Item| -> Result<Vec<u8>> {
         let mut data = Vec::with_capacity(item.size as usize);
-        Counted::new(&item.path, control).read_to_end(&mut data)?;
+        Counted::new(&item.path, control).take(item.size).read_to_end(&mut data)?;
         let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
         start(&mut writer, item, options, shrinks(&data), false)?;
         writer.write_all(&data)?;
@@ -298,7 +321,7 @@ fn zip(list: &[&Item], file: &mut File, temporary: &Path, options: &Options, con
             }
         } else {
             let (mut end, mut total) = (next, 0);
-            while end < list.len() && list[end].size <= BIG && (end == next || total + list[end].size <= IN_FLIGHT) {
+            while end < list.len() && end - next < 4096 && list[end].size <= BIG && (end == next || total + list[end].size <= IN_FLIGHT) {
                 total += list[end].size;
                 end += 1;
             }
@@ -316,15 +339,19 @@ fn zip(list: &[&Item], file: &mut File, temporary: &Path, options: &Options, con
 }
 
 /// A block deflated on its own, ending on a byte boundary so the next one can follow it.
-fn deflate_block(block: &[u8], level: u32, last: bool) -> (Vec<u8>, crc32fast::Hasher) {
+fn deflate_block(block: &[u8], level: u32, last: bool) -> io::Result<(Vec<u8>, crc32fast::Hasher)> {
     let mut deflate = Compress::new(Compression::new(level), false);
-    let mut out = Vec::with_capacity(block.len() + block.len() / 1000 + 1024);
+    // the fastest level has no way to store a block as it is, so data that does not shrink grows
+    let mut out = Vec::with_capacity(block.len() + block.len() / 8 + 1024);
     let flush = if last { FlushCompress::Finish } else { FlushCompress::Sync };
-    // the output has room for data that does not shrink, so one call takes it all
-    let _ = deflate.compress_vec(block, &mut out, flush);
+    let status = deflate.compress_vec(block, &mut out, flush).map_err(io::Error::other)?;
+    let ended = !last || status == flate2::Status::StreamEnd;
+    if deflate.total_in() != block.len() as u64 || !ended || out.len() == out.capacity() {
+        return Err(io::Error::other("a block did not fit once compressed"));
+    }
     let mut crc = crc32fast::Hasher::new();
     crc.update(block);
-    (out, crc)
+    Ok((out, crc))
 }
 
 // Header, deflated body (in a file) and directory: a zip of one entry that can be copied into another.
@@ -444,9 +471,10 @@ fn big(item: &Item, spool: &Path, level: Level, control: &Control) -> Result<Min
         }
         size += group.iter().map(|(b, _)| b.len() as u64).sum::<u64>();
         let parts: Vec<_> = group.par_iter().map(|(block, last)| deflate_block(block, deflate_level(level), *last)).collect();
-        for (bytes, part) in &parts {
-            crc.combine(part);
-            out.write_all(bytes)?;
+        for part in parts {
+            let (bytes, part) = part?;
+            crc.combine(&part);
+            out.write_all(&bytes)?;
             length += bytes.len() as u64;
         }
         if last {

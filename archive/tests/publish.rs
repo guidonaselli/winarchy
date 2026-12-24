@@ -323,3 +323,33 @@ fn a_journal_of_a_running_job_is_left_alone() {
     drop(running);
     killed.assert_recovers_to(b"old a", b"old b");
 }
+
+#[test]
+fn a_journal_whose_destination_is_not_reachable_is_kept() {
+    let temp = Temp::new();
+    let staging = temp.root.join("missing-drive").join(format!(".winarchy-extract-{ID}"));
+    let line = serde_json::json!({ "Staging": staging });
+    let record = temp.records.join(ID);
+    fs::write(&record, format!("{line}\n")).unwrap();
+
+    recover(&temp.records);
+
+    assert_eq!(fs::read_to_string(&record).unwrap(), format!("{line}\n"));
+}
+
+#[test]
+fn a_file_edited_after_the_crash_stays_and_the_original_returns_beside_it() {
+    let killed = Killed::new();
+    killed.intend("a.txt", 0);
+    killed.set_apart("a.txt", 0);
+    killed.put_new("a.txt");
+    let target = killed.temp.dest.join("a.txt");
+    fs::write(&target, b"edited a").unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+    fs::OpenOptions::new().write(true).open(&target).unwrap().set_modified(later).unwrap();
+
+    recover(&killed.temp.records);
+
+    assert_eq!(snapshot(&killed.temp.dest), tree(&[("a.txt", Some(b"edited a")), ("a (2).txt", Some(b"old a")), ("b.txt", Some(b"old b"))]));
+    assert_eq!(snapshot(&killed.temp.records), tree(&[]));
+}

@@ -210,3 +210,21 @@ fn reads_what_7zip_winrar_and_explorer_make() {
     run("powershell", &["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file.to_str().unwrap(), zip.to_str().unwrap(), source.to_str().unwrap()]);
     check("explorer.zip", &[]);
 }
+
+#[test]
+fn a_self_extracting_7z_opens_only_when_embedded_archives_count() {
+    let temp = Temp::new();
+    let mut bytes = b"MZ".to_vec();
+    bytes.resize(4096, 0);
+    bytes.extend(seven(&[&[("a.txt", b"inside")]], None, false));
+    let program = temp.file("setup.exe", &bytes);
+
+    let plain = Archive::open(&program, &[], false, &Control::default());
+    assert!(matches!(plain.map(drop), Err(Error::Unsupported(_))));
+    let archive = Archive::open(&program, &[], true, &Control::default()).unwrap();
+    assert_eq!(archive.format, Format::SevenZ);
+    assert_eq!(archive.entries().iter().map(|e| e.shown.as_str()).collect::<Vec<_>>(), ["a.txt"]);
+    extract(&temp, &archive, &[]).unwrap();
+
+    assert_eq!(snapshot(&temp.dest), tree(&[("a.txt", Some(b"inside"))]));
+}

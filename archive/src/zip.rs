@@ -1,6 +1,6 @@
 //! zip: the list comes from the central directory, and files are decompressed one per core.
 
-use crate::{Damage, Entry, Error, Result, Skip, Target, names, source::Source};
+use crate::{Checked, Damage, Entry, Error, Result, Skip, Target, names, source::Source};
 use std::{
     io::{self, Read, Write},
     path::Path,
@@ -104,12 +104,14 @@ impl Zip {
     }
 
     /// The first password that opens `index`. A wrong ZipCrypto one passes 1 in 256 times, so it reads to the sum.
-    fn password<'p>(&self, archive: &mut ZipArchive<Source>, index: usize, passwords: &'p [String]) -> Result<&'p str> {
+    fn password<'p>(&self, archive: &mut ZipArchive<Source>, index: usize, passwords: &'p [String], check: &dyn Fn() -> Result<()>) -> Result<&'p str> {
         for password in passwords {
             match archive.by_index_decrypt(index, password.as_bytes()) {
                 Ok(mut file) => {
                     let aes = file.get_metadata().aes_settings().is_some();
-                    if aes || io::copy(&mut file, &mut io::sink()).is_ok() {
+                    let sound = aes || io::copy(&mut Checked(&mut file, check), &mut io::sink()).is_ok();
+                    check()?;
+                    if sound {
                         return Ok(password);
                     }
                 }
@@ -121,10 +123,10 @@ impl Zip {
     }
 
     /// Fails before anything is written when no password opens the smallest protected file wanted.
-    pub fn check_password(&self, wanted: &dyn Fn(usize) -> bool, passwords: &[String]) -> Result<()> {
+    pub fn check_password(&self, wanted: &dyn Fn(usize) -> bool, passwords: &[String], check: &dyn Fn() -> Result<()>) -> Result<()> {
         let smallest = self.entries.iter().enumerate().filter(|(i, e)| e.encrypted && !e.dir && wanted(*i)).min_by_key(|(_, e)| e.packed);
         match smallest {
-            Some((index, _)) => self.password(&mut self.archive.clone(), index, passwords).map(drop),
+            Some((index, _)) => self.password(&mut self.archive.clone(), index, passwords, check).map(drop),
             None => Ok(()),
         }
     }
@@ -134,7 +136,7 @@ impl Zip {
         // ZipCrypto lets 1 in 256 wrong passwords in, and only the sum at the end tells
         let mut weak = false;
         let mut file = if entry.encrypted {
-            let password = if passwords.len() == 1 { &passwords[0] } else { self.password(archive, index, passwords)? };
+            let password = if passwords.len() == 1 { &passwords[0] } else { self.password(archive, index, passwords, &|| target.check())? };
             let file = archive.by_index_decrypt(index, password.as_bytes()).map_err(failure)?;
             weak = file.get_metadata().aes_settings().is_none();
             file
@@ -162,7 +164,7 @@ impl Zip {
     }
 
     pub fn extract(&self, wanted: &(dyn Fn(usize) -> bool + Sync), passwords: &[String], target: &dyn Target) -> Result<Vec<Damage>> {
-        self.check_password(wanted, passwords)?;
+        self.check_password(wanted, passwords, &|| target.check())?;
         let picked: Vec<usize> = (0..self.entries.len()).filter(|&i| wanted(i) && self.entries[i].skip.is_none()).collect();
         for &index in picked.iter().filter(|&&i| self.entries[i].dir) {
             target.directory(&self.entries[index])?;

@@ -485,10 +485,13 @@ fn locked_source(kind: Kind, name: &str, size: usize) {
     let src = folder(&temp, "src");
     put(&src, "fine.txt", b"fine");
     let locked = put(&src, "locked-one.txt", &text(size));
-    let held = fs::OpenOptions::new().read(true).share_mode(0).open(&locked).unwrap();
     let out = folder(&temp, "out");
+    let control = Control::default();
+    let items = create::gather(std::slice::from_ref(&src), &control).unwrap();
+    // locked after gathering: one locked before is only listed, see the next test
+    let held = fs::OpenOptions::new().read(true).share_mode(0).open(&locked).unwrap();
 
-    let result = make(std::slice::from_ref(&src), &out.join(name), kind, Level::Fast, None, false);
+    let result = create::create(&items, &out.join(name), &Options { kind, level: Level::Fast, password: None, hide_names: false }, &control);
     drop(held);
 
     let Err(Error::Io(error)) = result else { panic!("{name}: {result:?}") };
@@ -516,6 +519,22 @@ fn an_unreadable_file_fails_every_tar_and_leaves_nothing() {
     for (kind, name) in &KINDS[2..] {
         locked_source(*kind, name, 5000);
     }
+}
+
+#[test]
+fn a_file_locked_when_gathering_is_listed_and_the_rest_is_packed() {
+    let _load = busy();
+    let temp = Temp::new();
+    let src = folder(&temp, "src");
+    put(&src, "fine.txt", b"fine");
+    let locked = put(&src, "locked-one.txt", b"secret");
+    let held = fs::OpenOptions::new().read(true).share_mode(0).open(&locked).unwrap();
+    let control = Control::default();
+    let items = create::gather(std::slice::from_ref(&src), &control).unwrap();
+    drop(held);
+
+    assert_eq!(items.unreadable, vec![locked]);
+    assert_eq!((items.files, items.bytes), (1, 4));
 }
 
 // ---- cancel ----
@@ -780,4 +799,32 @@ fn a_destination_past_260_characters_works() {
         assert!(made.as_os_str().len() > 260 && made.is_file());
     }
     assert_eq!(names_in(&deep), ["a.7z", "a.zip"]);
+}
+
+#[test]
+fn zip_fast_a_big_file_that_starts_compressible_and_turns_to_noise_roundtrips() {
+    let _load = busy();
+    let temp = Temp::new();
+    let mut bytes = text(1 << 16);
+    bytes.extend(noise((32 << 20) + 1 - (1 << 16), 21));
+    let source = put(&folder(&temp, "src"), "mixed.bin", &bytes);
+
+    let made = make(&[source], &folder(&temp, "out").join("a.zip"), Kind::Zip, Level::Fast, None, false).unwrap();
+
+    check_own(&temp, &made, None, &tree(&[("mixed.bin", Some(&bytes))]), "mixed");
+}
+
+#[test]
+fn gather_leaves_out_thumbnail_caches_and_folder_settings() {
+    let temp = Temp::new();
+    let src = folder(&temp, "src");
+    for name in ["Thumbs.db", "desktop.ini", "sub/THUMBS.DB", "sub/Desktop.ini"] {
+        put(&src, name, b"leftover");
+    }
+    put(&src, "sub/kept.db", b"kept");
+
+    let items = create::gather(&[src], &Control::default()).unwrap();
+
+    assert_eq!(items.list.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["src", "src/sub", "src/sub/kept.db"]);
+    assert_eq!((items.files, items.bytes), (1, 4));
 }

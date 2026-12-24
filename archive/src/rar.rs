@@ -22,7 +22,7 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 use windows_sys::Win32::{
-    Foundation::{HANDLE, HANDLE_FLAG_INHERIT, LocalFree, SetHandleInformation},
+    Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, HANDLE_FLAG_INHERIT, LocalFree, SetHandleInformation},
     Security::{
         ACL,
         Authorization::{EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW, SE_FILE_OBJECT, SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_W},
@@ -33,12 +33,12 @@ use windows_sys::Win32::{
     Storage::FileSystem::{FILE_GENERIC_EXECUTE, FILE_GENERIC_READ},
     System::{
         JobObjects::{
-            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
         },
         Pipes::CreatePipe,
         Threading::{
-            CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, InitializeProcThreadAttributeList,
+            CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, EXTENDED_STARTUPINFO_PRESENT, InitializeProcThreadAttributeList,
             LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, ResumeThread,
             WaitForSingleObject,
             STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
@@ -61,6 +61,9 @@ pub fn set_worker(path: PathBuf) {
 
 #[derive(Serialize, Deserialize)]
 struct Ask {
+    /// Handles of the volumes, valid inside the reader.
+    #[serde(default)]
+    volumes: Vec<usize>,
     extract: Option<Vec<usize>>,
     password: Option<String>,
 }
@@ -248,12 +251,12 @@ fn serve(volumes: Vec<File>, ask: Ask, out: &Out) -> std::result::Result<Vec<(us
     Ok(failed)
 }
 
-/// The reader's whole life: what to do arrives by standard input, the handles of the volumes as arguments.
-pub fn worker(handles: impl Iterator<Item = String>) {
-    let volumes: Vec<File> = handles.filter_map(|h| h.parse::<usize>().ok()).map(|h| unsafe { File::from_raw_handle(h as _) }).collect();
+/// The reader's whole life: what to do, and the handles of the volumes, arrive by standard input.
+pub fn worker() {
     let mut asked = Vec::new();
     let Ok(_) = io::stdin().read_to_end(&mut asked) else { return };
     let Ok(ask) = serde_json::from_slice::<Ask>(&asked) else { return };
+    let volumes = ask.volumes.iter().map(|&h| unsafe { File::from_raw_handle(h as _) }).collect();
     let out: Out = Rc::new(RefCell::new(BufWriter::with_capacity(1 << 20, unsafe { File::from_raw_handle(io::stdout().as_raw_handle()) })));
     let reply = match serve(volumes, ask, &out) {
         Ok(failed) => Reply { stopped: None, failed },
@@ -324,6 +327,7 @@ fn pipe() -> io::Result<(File, File)> {
     Ok(unsafe { (File::from_raw_handle(read), File::from_raw_handle(write)) })
 }
 
+// shortcut: a process another thread starts without a handle list in this instant inherits these too
 fn inheritable(file: &File) -> io::Result<HANDLE> {
     let handle = file.as_raw_handle() as HANDLE;
     check(unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) })?;
@@ -349,7 +353,7 @@ impl Drop for Reader {
 }
 
 impl Reader {
-    fn start(volumes: &[PathBuf], ask: &Ask) -> io::Result<Self> {
+    fn start(volumes: &[PathBuf], mut ask: Ask) -> io::Result<Self> {
         let program = match WORKER.get() {
             Some(path) => path.clone(),
             None => std::env::current_exe()?,
@@ -357,21 +361,15 @@ impl Reader {
         let sid = container(&program)?;
         let files = volumes.iter().map(crate::source::open_shared).collect::<io::Result<Vec<File>>>()?;
         let ((child_in, mut to_child), (from_child, child_out)) = (pipe()?, pipe()?);
-        let mut inherit = vec![inheritable(&child_in)?, inheritable(&child_out)?];
-        let mut command = format!("\"{}\" {WORKER_ARGUMENT}", program.display());
-        for file in &files {
-            let handle = inheritable(file)?;
-            inherit.push(handle);
-            command.push_str(&format!(" {}", handle as usize));
-        }
-        let mut command = wide(command);
+        let inherit = [inheritable(&child_in)?, inheritable(&child_out)?];
+        let mut command = wide(format!("\"{}\" {WORKER_ARGUMENT}", program.display()));
         let program = wide(&program);
         unsafe {
             let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
             check(!job.is_null() as i32)?;
             let job = OwnedHandle::from_raw_handle(job);
             let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION | JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
             limits.BasicLimitInformation.ActiveProcessLimit = 1;
             limits.ProcessMemoryLimit = crate::sevenz::memory_budget().max(512 << 20) as usize;
             check(SetInformationJobObject(job.as_raw_handle(), JobObjectExtendedLimitInformation, (&raw const limits).cast(), size_of_val(&limits) as u32))?;
@@ -415,9 +413,18 @@ impl Reader {
                 TerminateProcess(process.hProcess, 1);
                 return Err(error);
             }
+            // duplicated into the suspended reader, so the volumes are never inheritable here
+            for file in &files {
+                let mut there = std::ptr::null_mut();
+                if let Err(error) = check(DuplicateHandle(GetCurrentProcess(), file.as_raw_handle() as HANDLE, process.hProcess, &mut there, 0, 0, DUPLICATE_SAME_ACCESS)) {
+                    TerminateProcess(process.hProcess, 1);
+                    return Err(error);
+                }
+                ask.volumes.push(there as usize);
+            }
             ResumeThread(thread.as_raw_handle());
             drop((child_in, child_out));
-            to_child.write_all(&serde_json::to_vec(ask)?)?;
+            to_child.write_all(&serde_json::to_vec(&ask)?)?;
             Ok(Self { job, out: BufReader::with_capacity(1 << 20, from_child), process: handle })
         }
     }
@@ -449,11 +456,20 @@ impl Reader {
                     std::thread::park_timeout(Duration::from_millis(50));
                 }
             });
+            // also on a panic, or the scope would wait for the watcher forever
+            let _done = Over(&over, watcher.thread().clone());
             let result = work(self);
-            over.store(true, Ordering::Relaxed);
-            watcher.thread().unpark();
             cancel().and(result)
         })
+    }
+}
+
+struct Over<'a>(&'a AtomicBool, std::thread::Thread);
+
+impl Drop for Over<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+        self.1.unpark();
     }
 }
 
@@ -519,7 +535,7 @@ impl Rar {
     }
 
     fn list(volumes: &[PathBuf], password: Option<String>, cancel: &(dyn Fn() -> Result<()> + Sync)) -> Result<Vec<Entry>> {
-        Reader::start(volumes, &Ask { extract: None, password })?.watched(cancel, |reader| {
+        Reader::start(volumes, Ask { volumes: Vec::new(), extract: None, password })?.watched(cancel, |reader| {
             let (mut entries, mut data) = (Vec::new(), Vec::new());
             loop {
                 match reader.next(&mut data)? {
@@ -529,7 +545,7 @@ impl Rar {
                         entry.packed = member.packed;
                         entry.attributes = member.attributes;
                         entry.encrypted = member.encrypted;
-                        entry.modified = member.modified.and_then(|(s, n)| Some(UNIX_EPOCH + Duration::new(u64::try_from(s).ok()?, n)));
+                        entry.modified = member.modified.and_then(|(s, n)| UNIX_EPOCH.checked_add(Duration::new(u64::try_from(s).ok()?, n)));
                         if member.link {
                             entry.skip = Some(Skip::Link);
                         }
@@ -567,8 +583,8 @@ impl Rar {
     }
 
     fn pour(&self, left: &mut HashSet<usize>, password: Option<String>, target: &dyn Target, damaged: &mut Vec<Damage>) -> Result<()> {
-        let ask = Ask { extract: Some(left.iter().copied().collect()), password };
-        let mut reader = Reader::start(&self.volumes, &ask)?;
+        let ask = Ask { volumes: Vec::new(), extract: Some(left.iter().copied().collect()), password };
+        let mut reader = Reader::start(&self.volumes, ask)?;
         let workers = std::thread::available_parallelism().map_or(4, usize::from);
         let (small, queue) = mpsc::sync_channel::<(usize, Vec<u8>)>(workers);
         let queue = Mutex::new(queue);
@@ -678,9 +694,15 @@ impl Rar {
             damaged.push(judged(failure)?);
         } else if let Some(error) = locked {
             return Err(error);
-        } else if let Some(&index) = left.iter().find(|&&i| !self.entries[i].dir) {
-            // never say an extraction is whole when something asked for did not arrive
-            damaged.push(Damage { name: self.entries[index].shown.clone(), why: "it could not be read".into() });
+        }
+        // never say an extraction is whole when something asked for did not arrive
+        let mut missing: Vec<usize> = left.iter().copied().filter(|&i| !self.entries[i].dir).collect();
+        missing.sort_unstable();
+        for index in missing {
+            let name = &self.entries[index].shown;
+            if !damaged.iter().any(|d| &d.name == name) {
+                damaged.push(Damage { name: name.clone(), why: "it could not be read".into() });
+            }
         }
         Ok(())
     }

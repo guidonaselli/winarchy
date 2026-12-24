@@ -1,10 +1,11 @@
 //! 7z: solid blocks are decoded in order, so blocks go one per core and a single block gets all of them,
 //! within a quarter of the memory of the PC.
 
-use crate::{Damage, Entry, Error, Result, Skip, Target, source::Source};
+use crate::{Checked, Damage, Entry, Error, Result, Skip, Target, source::Source};
 use sevenz_rust2::{Archive, BlockDecoder, EncoderMethod, Password};
 use std::{
-    io::{self, Seek, SeekFrom, Write},
+    fs::File,
+    io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
     sync::{
         Mutex,
@@ -65,9 +66,22 @@ fn protected(archive: &Archive, block: usize) -> bool {
     archive.blocks[block].coders.iter().any(|coder| coder.encoder_method_id() == EncoderMethod::ID_AES256_SHA256)
 }
 
+/// The signature header carries a sum of its own, so a stray match inside a program is not taken.
+pub(crate) fn header_at(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[b'7', b'z', 0xBC, 0xAF, 0x27, 0x1C]) && bytes.len() >= 32 && crc32fast::hash(&bytes[12..32]) == u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]])
+}
+
+// Zero, unless this is a program with the archive behind it.
+fn start_of(path: &Path) -> Result<u64> {
+    let mut start = Vec::new();
+    File::open(path)?.take(8 << 20).read_to_end(&mut start)?;
+    let found = start.starts_with(b"MZ").then(|| (1..start.len()).find(|&at| header_at(&start[at..]))).flatten();
+    Ok(found.unwrap_or(0) as u64)
+}
+
 impl SevenZ {
     pub fn open(path: &Path, passwords: &[String]) -> Result<Self> {
-        let mut source = Source::open(path)?;
+        let mut source = Source::open(path)?.skipping(start_of(path)?);
         let limit = (memory_budget() >> 10) as usize;
         let mut attempt = |password: &str| {
             source.seek(SeekFrom::Start(0))?;
@@ -118,12 +132,14 @@ impl SevenZ {
     }
 
     /// Which of several passwords opens a protected block: its first file has to decode and match its sum.
-    fn password_of(&self, block: usize, passwords: &[String]) -> Result<Password> {
+    fn password_of(&self, block: usize, passwords: &[String], check: &dyn Fn() -> Result<()>) -> Result<Password> {
         for password in passwords {
             let password = Password::from(password.as_str());
             let mut source = self.source.clone();
             let decoder = BlockDecoder::new_with_memory_limit(1, (memory_budget() >> 10) as usize, block, &self.archive, &password, &mut source);
-            if decoder.for_each_entries(&mut |_, reader| Ok(io::copy(reader, &mut io::sink()).map(|_| false)?)).is_ok() {
+            let sound = decoder.for_each_entries(&mut |_, reader| Ok(io::copy(&mut Checked(reader, check), &mut io::sink()).map(|_| false)?)).is_ok();
+            check()?;
+            if sound {
                 return Ok(password);
             }
         }
@@ -226,7 +242,7 @@ impl SevenZ {
                         }
                         let used = |i: usize| self.archive.stream_map.file_block_index[i] == Some(block) && wanted(i);
                         let one_of_several = passwords.len() > 1 && protected(&self.archive, block) && (0..self.entries.len()).any(used);
-                        let own = one_of_several.then(|| self.password_of(block, passwords)).transpose();
+                        let own = one_of_several.then(|| self.password_of(block, passwords, &|| target.check())).transpose();
                         let result = own.and_then(|own| self.block(block, threads, own.as_ref().unwrap_or(&password), wanted, target, &damaged));
                         if let Err(error) = result {
                             stopped.lock().unwrap().get_or_insert(error);

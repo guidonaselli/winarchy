@@ -5,9 +5,9 @@ use std::{
     fs,
     io::{Cursor, Write},
     os::windows::fs::MetadataExt,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
-use winarchy_archive::{Archive, Conflict, Control, Error, Layout, Request, Skip, UNKNOWN, sink::Sink, Entry, Target};
+use winarchy_archive::{Archive, Codec, Conflict, Control, Error, Layout, Output, Request, Skip, UNKNOWN, sink::Sink, Entry, Target, tar::Tar};
 use zip::{AesMode, ZipArchive, ZipWriter, unstable::write::FileOptionsExt};
 
 fn escaping_names(temp: &Temp) -> Vec<String> {
@@ -493,4 +493,66 @@ fn a_lone_file_that_keeps_growing_is_stopped() {
     let stopped = Tar::single(&path, Codec::Gz).extract(&|_| true, 1000, &Nowhere(&control));
     std::fs::remove_dir_all(&folder).unwrap();
     assert!(matches!(stopped, Err(Error::Unsupported(_))), "{stopped:?}");
+}
+
+#[test]
+fn an_entry_nested_deeper_than_256_levels_is_omitted() {
+    let temp = Temp::new();
+    let deepest = format!("{}f", "d/".repeat(255));
+    let too_deep = format!("{}f", "e/".repeat(256));
+    let archive = temp.file("a.zip", &zip_of(&[(&too_deep, b"x"), (&deepest, b"y")], stored()));
+
+    let summary = extract(&temp, &open(&archive), &[]).unwrap();
+
+    assert_eq!(summary.omitted, [(too_deep, Skip::Outside)]);
+    assert_eq!(fs::read(temp.dest.join(deepest)).unwrap(), b"y");
+    assert!(!temp.dest.join("e").exists());
+}
+
+// Listing or skipping one entry checks once per item: only reading through its content gets this far.
+fn cancel_at_the_fifth_check(checks: &AtomicUsize) -> winarchy_archive::Result<()> {
+    if checks.fetch_add(1, Ordering::Relaxed) < 4 { Ok(()) } else { Err(Error::Canceled) }
+}
+
+fn big_then_small(temp: &Temp) -> std::path::PathBuf {
+    let big = vec![0u8; 4 << 20];
+    temp.file("a.tar", &raw_tar(&[("big", &big), ("small", b"s")]))
+}
+
+#[test]
+fn canceling_while_listing_reads_past_a_large_entry_stops_the_listing() {
+    let temp = Temp::new();
+    let archive = big_then_small(&temp);
+    let checks = AtomicUsize::new(0);
+
+    let listed = Tar::open(&archive, Codec::Plain, &|| cancel_at_the_fifth_check(&checks));
+
+    assert!(matches!(listed.map(drop), Err(Error::Canceled)));
+}
+
+struct CancelSoon(AtomicUsize);
+
+impl Target for CancelSoon {
+    fn check(&self) -> winarchy_archive::Result<()> {
+        cancel_at_the_fifth_check(&self.0)
+    }
+
+    fn directory(&self, _: &Entry) -> winarchy_archive::Result<()> {
+        panic!("there is no folder to make")
+    }
+
+    fn file<'t>(&'t self, _: &Entry) -> winarchy_archive::Result<Box<dyn Output + 't>> {
+        panic!("the wanted file was reached despite the cancel")
+    }
+}
+
+#[test]
+fn canceling_while_skipping_a_large_unwanted_entry_stops_the_extraction() {
+    let temp = Temp::new();
+    let tar = Tar::open(&big_then_small(&temp), Codec::Plain, &|| Ok(())).unwrap();
+    let target = CancelSoon(AtomicUsize::new(0));
+
+    let result = tar.extract(&|index| index == 1, u64::MAX, &target);
+
+    assert!(matches!(result, Err(Error::Canceled)), "{result:?}");
 }

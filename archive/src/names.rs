@@ -2,6 +2,9 @@
 
 const RESERVED: [&str; 6] = ["con", "prn", "aux", "nul", "conin$", "conout$"];
 
+// deeper than this each level costs a held handle and nothing real goes there
+const DEPTH: usize = 256;
+
 /// The components to create for `name`, or `None` when it points outside the destination.
 pub fn clean(name: &str) -> Option<Vec<String>> {
     if name.starts_with(['/', '\\']) || name.as_bytes().get(1) == Some(&b':') && name.as_bytes()[0].is_ascii_alphabetic() {
@@ -12,6 +15,7 @@ pub fn clean(name: &str) -> Option<Vec<String>> {
         match part {
             "" | "." => {}
             ".." => return None,
+            _ if parts.len() == DEPTH => return None,
             _ => parts.push(component(part)),
         }
     }

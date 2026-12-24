@@ -5,12 +5,12 @@ use crate::{Error, Result, names};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{BufRead, BufReader, Write},
-    os::windows::{ffi::OsStrExt, fs::MetadataExt},
+    io::{Read, Seek, SeekFrom, Write},
+    os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
-use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, MoveFileExW, SetFileAttributesW};
+use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, MoveFileExW, SetFileAttributesW};
 
 const PREFIX: &str = ".winarchy-extract-";
 // an antivirus may hold a file just written for a moment
@@ -112,7 +112,8 @@ pub(crate) fn move_beside(from: &Path, folder: &Path, name: &str, dir: bool) -> 
 }
 
 fn is_plain_folder(path: &Path) -> bool {
-    path.symlink_metadata().is_ok_and(|m| m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
+    // links only: cloud folders are reparse points too, and are merged into
+    path.symlink_metadata().is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
 }
 
 impl Staging {
@@ -209,12 +210,12 @@ impl Staging {
 impl Drop for Staging {
     // canceled or failed: put back what was set aside and remove only what was extracted
     fn drop(&mut self) {
-        if self.journal.take().is_some() {
+        if let Some(journal) = self.journal.take() {
             // only in this process: after a crash they stay, since someone may have changed them since
             for (index, path) in self.added.iter().enumerate() {
                 let _ = move_new(path, &self.folder.join(format!(".added-{index}")));
             }
-            roll_back(&self.record);
+            roll_back(&self.record, &journal, false);
         }
     }
 }
@@ -236,9 +237,15 @@ fn ours(path: &Path, record: &Path, suffix: &str) -> bool {
     path.file_name().zip(record.file_name()).is_some_and(|(name, id)| name.to_str() == Some(&format!("{PREFIX}{}{suffix}", id.to_string_lossy())))
 }
 
-fn roll_back(record: &Path) {
-    let Ok(file) = File::open(record) else { return };
-    let lines: Vec<Line> = BufReader::new(file).lines().map_while(std::io::Result::ok).filter_map(|line| serde_json::from_str(&line).ok()).collect();
+// `crashed`: time has passed since the job died, so what it left may have been changed by hand.
+fn roll_back(record: &Path, mut journal: &File, crashed: bool) {
+    let mut text = Vec::new();
+    // a journal that cannot be read is left for another time
+    if journal.seek(SeekFrom::Start(0)).and_then(|_| journal.read_to_end(&mut text)).is_err() {
+        return;
+    }
+    let written = journal.metadata().and_then(|m| m.modified()).ok();
+    let lines: Vec<Line> = text.split(|&b| b == b'\n').filter_map(|line| serde_json::from_slice(line).ok()).collect();
     let Some(staging) = lines.iter().find_map(|line| match line {
         Line::Staging(path) if ours(path, record, "") => Some(path.clone()),
         _ => None,
@@ -246,6 +253,10 @@ fn roll_back(record: &Path) {
         let _ = fs::remove_file(record);
         return;
     };
+    // the drive is not there: nothing can be told apart from gone
+    if !staging.parent().is_some_and(Path::is_dir) {
+        return;
+    }
     let done = lines.iter().any(|line| matches!(line, Line::Done));
     let mut apart = staging.clone().into_os_string();
     apart.push("-old");
@@ -259,8 +270,9 @@ fn roll_back(record: &Path) {
         // what the job put there goes back to staging before the original returns
         let destination = staging.parent().unwrap_or(&staging);
         let moved = target.strip_prefix(destination).is_ok_and(|inside| !taken(&staging.join(inside)));
-        if taken(target) && !moved {
-            // not ours: someone else took the name, so the original comes back beside it
+        let changed = crashed && written.is_some_and(|at| target.symlink_metadata().is_ok_and(|m| m.modified().is_ok_and(|m| m > at) || m.created().is_ok_and(|c| c > at)));
+        if taken(target) && (!moved || changed) {
+            // not ours, or edited since: the original comes back beside it
             let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             clean &= target.parent().is_some_and(|folder| move_beside(old, folder, &name, false).is_ok());
             continue;
@@ -288,9 +300,9 @@ pub fn recover(records: &Path) {
             continue;
         }
         let newborn = file.metadata().is_ok_and(|m| m.len() == 0 && m.modified().is_ok_and(|at| at.elapsed().is_ok_and(|age| age < Duration::from_secs(60))));
-        drop(file);
         if !newborn {
-            roll_back(&record);
+            // the lock is held until the end, so no one else works on this journal
+            roll_back(&record, &file, true);
         }
     }
 }

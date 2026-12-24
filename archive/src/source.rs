@@ -16,6 +16,8 @@ pub struct Source {
     position: u64,
     buffer: Vec<u8>,
     start: u64,
+    /// Where the archive begins inside the file.
+    base: u64,
 }
 
 impl Source {
@@ -23,7 +25,14 @@ impl Source {
     pub fn open(path: &Path) -> io::Result<Self> {
         let file = open_shared(path)?;
         let length = file.metadata()?.len();
-        Ok(Self { file: Arc::new(file), length, position: 0, buffer: Vec::new(), start: 0 })
+        Ok(Self { file: Arc::new(file), length, position: 0, buffer: Vec::new(), start: 0, base: 0 })
+    }
+
+    /// Reads from `base` on, as if the file started there.
+    pub fn skipping(mut self, base: u64) -> Self {
+        self.length = self.length.saturating_sub(base);
+        self.base = base;
+        self
     }
 }
 
@@ -34,7 +43,7 @@ pub(crate) fn open_shared(path: impl AsRef<Path>) -> io::Result<File> {
 
 impl Clone for Source {
     fn clone(&self) -> Self {
-        Self { file: self.file.clone(), length: self.length, position: 0, buffer: Vec::new(), start: 0 }
+        Self { file: self.file.clone(), length: self.length, position: 0, buffer: Vec::new(), start: 0, base: self.base }
     }
 }
 
@@ -48,10 +57,10 @@ impl Read for Source {
                 out[..count].copy_from_slice(&rest[..count]);
                 count
             }
-            None if out.len() >= BUFFER => self.file.seek_read(out, self.position)?,
+            None if out.len() >= BUFFER => self.file.seek_read(out, self.base + self.position)?,
             None => {
                 self.buffer.resize(BUFFER, 0);
-                let count = self.file.seek_read(&mut self.buffer, self.position)?;
+                let count = self.file.seek_read(&mut self.buffer, self.base + self.position)?;
                 self.buffer.truncate(count);
                 self.start = self.position;
                 let taken = count.min(out.len());
