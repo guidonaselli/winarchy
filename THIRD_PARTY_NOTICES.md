@@ -29,3 +29,7 @@ SOFTWARE.
 ## find-my-files
 
 `index/vendor/` holds three crates of https://github.com/P4suta/find-my-files (commit af68904a4a2a280f27865d8a45265f1036ea57de), modified, and `winarchy-index.exe` is built with them. Copyright 2026 find-my-files contributors. Licensed under the Apache License 2.0: the full text is in `index/vendor/LICENSE` and the changes are listed in `index/vendor/CHANGES.md`.
+
+## Archive formats
+
+The archive engine in `archive/` is built with [rars](https://github.com/bitplane/rars) 0.13.6 (Apache License 2.0; it reads RAR archives and uses none of the unRAR source) and [sevenz-rust2](https://github.com/hasenbanck/sevenz-rust2) 0.30.0 (Apache License 2.0). The full license text is in `index/vendor/LICENSE`.

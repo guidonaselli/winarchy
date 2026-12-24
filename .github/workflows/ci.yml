@@ -73,6 +73,20 @@ jobs:
           name: winarchy-assistant
           path: assistant/target/release/winarchy-assistant.exe
 
+  archive:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: archive
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Clippy
+        run: cargo clippy --locked -- -D warnings
+
+      - name: Tests
+        run: cargo test --locked
+
   files:
     runs-on: windows-latest
     defaults:

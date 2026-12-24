@@ -1,0 +1,74 @@
+[package]
+name = "winarchy-archive"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rayon = "1"
+crc32fast = "1"
+windows-sys = { version = "0.61", features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Isolation",
+    "Win32_System_JobObjects",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_SystemServices",
+    "Win32_System_SystemInformation",
+    "Win32_System_Time",
+] }
+
+[dependencies.zip]
+version = "=9.10.1"
+default-features = false
+features = ["deflate-flate2-zlib-rs", "deflate64", "aes-crypto", "bzip2", "zstd", "lzma", "xz", "ppmd", "legacy-zip"]
+
+[dependencies.sevenz-rust2]
+version = "=0.30.0"
+default-features = false
+features = ["aes256", "bzip2", "compress", "deflate", "ppmd", "util", "zstd"]
+
+[dependencies.tar]
+version = "0.4"
+default-features = false
+
+[dependencies.flate2]
+version = "1"
+default-features = false
+features = ["zlib-rs"]
+
+[dependencies.lzma-rust2]
+version = "0.27"
+
+[dependencies.zstd]
+version = "0.14"
+
+[dependencies.bzip2]
+version = "0.6"
+
+[dependencies.rars]
+version = "=0.13.6"
+default-features = false
+features = ["parallel", "encryption"]
+
+# the RAR writer that makes the test fixtures
+[dev-dependencies]
+rars = "=0.13.6"
+
+[dev-dependencies.windows-sys]
+version = "0.61"
+features = ["Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus"]
+
+# the codecs are many times slower unoptimized, and the tests run them for real
+[profile.dev.package."*"]
+opt-level = 2

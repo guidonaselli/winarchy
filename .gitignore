@@ -25,6 +25,7 @@ config/wezterm/wezterm.lua
 /files/target/
 /files/dist/
 /index/target/
+/archive/target/
 
 # Overrides del usuario (locales a cada máquina)
 config/ahk/user.ahk
