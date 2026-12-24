@@ -112,7 +112,7 @@ namespace Winarchy
 
         void Refresh()
         {
-            if (Stamp() != loadedStamp || (runspace != null && runspace.RunspaceStateInfo.State != RunspaceState.Opened)) Load();
+            if (Stamp() != loadedStamp || runspace == null || runspace.RunspaceStateInfo.State != RunspaceState.Opened) Load();
         }
 
         static bool Take(Mutex busy)
@@ -195,20 +195,23 @@ $ErrorActionPreference = 'Continue'").AddArgument(Path.Combine(moduleDir, "Winar
             string cwd;
             string[] args;
             var variables = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            bool usable;
+            bool usable, color;
+            int width;
+            Encoding encoding;
             using (var limit = new CancellationTokenSource(2000))
             using (var request = new BinaryReader(new MemoryStream(Read(pipe, BitConverter.ToInt32(Read(pipe, 4, limit.Token), 0), limit.Token))))
             {
                 Func<string> text = () => Encoding.UTF8.GetString(request.ReadBytes(request.ReadInt32()));
                 if (request.ReadByte() != Protocol) { Refuse(pipe); return; }
-                bool color = request.ReadByte() == 1;
-                int width = request.ReadInt32(), codePage = request.ReadInt32();
+                color = request.ReadByte() == 1;
+                width = request.ReadInt32();
+                int codePage = request.ReadInt32();
+                encoding = CodePagesEncodingProvider.Instance.GetEncoding(codePage) ?? Encoding.GetEncoding(codePage);
                 usable = string.Equals(text(), root, StringComparison.OrdinalIgnoreCase);
                 cwd = text();
                 args = new string[request.ReadInt32()];
                 for (int i = 0; i < args.Length; i++) args[i] = text();
                 for (int i = request.ReadInt32(); i > 0; i--) { var name = text(); variables[name] = text(); }
-                host.Attach(pipe, CodePagesEncodingProvider.Instance.GetEncoding(codePage) ?? Encoding.GetEncoding(codePage), color, width);
             }
             if (!usable || runspace == null || !Serves(args) || !Directory.Exists(cwd) || Stamp() != loadedStamp || !Take(busy)) { Refuse(pipe); return; }
 
@@ -221,6 +224,7 @@ $ErrorActionPreference = 'Continue'").AddArgument(Path.Combine(moduleDir, "Winar
             int code = 1;
             try
             {
+                host.Attach(pipe, encoding, color, width);
                 Restore(variables);
                 Environment.CurrentDirectory = cwd;
                 Send(pipe, Accepted, new byte[0]);
