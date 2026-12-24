@@ -104,7 +104,7 @@ try {
     }
     if ('archive' -in $Only) {
         $ours = Get-Built 'archive' @('build', '--release', '--example', 'bench') 'bench'
-        $seven = (Get-Command 7z -ErrorAction SilentlyContinue).Source ?? "$env:ProgramFiles\7-Zip\7z.exe"
+        $seven = Get-Command 7z -ErrorAction SilentlyContinue | ForEach-Object Source; $seven ??= "$env:ProgramFiles\7-Zip\7z.exe"
         if ($seven -like '*\shims\*') { $seven = Join-Path (Split-Path (Split-Path $seven)) 'apps\7zip\current\7z.exe' }
         $rar = "$env:ProgramFiles\WinRAR\WinRAR.exe"
         $tar = "$env:SystemRoot\System32\tar.exe"
