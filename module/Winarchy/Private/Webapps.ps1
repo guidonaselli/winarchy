@@ -51,7 +51,7 @@ function Install-WinarchyWebapp {
     $apps[$Name] = @{ url = $Url; shortcut = $lnkPath; browser = $browser; created = (Get-Date -Format 'o') }
     Set-WinarchyFileAtomic -Path $registry -Value ($apps | ConvertTo-Json -Depth 5)
 
-    Write-WinarchyOk "Webapp '$Name' created → $Url (launcher in the Start Menu, visible to Flow Launcher)."
+    Write-WinarchyOk "Webapp '$Name' created → $Url (launcher in the Start Menu, visible to the menu)."
 }
 
 function Remove-WinarchyWebapp {

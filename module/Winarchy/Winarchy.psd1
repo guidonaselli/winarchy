@@ -3,7 +3,7 @@
     ModuleVersion     = '3.5.0'
     GUID              = 'b7e3a9c4-2f5d-4e8a-9c1b-6d0f4a7e2b58'
     Author            = 'Guido Naselli'
-    Description       = 'Winarchy — Omarchy-style integration layer for Windows 11 (komorebi + YASB + AHK + Flow Launcher + theme engine).'
+    Description       = 'Winarchy — Omarchy-style integration layer for Windows 11 (komorebi + YASB + AHK + theme engine).'
     PowerShellVersion = '7.0'
     FunctionsToExport = @(
         'Invoke-Winarchy', 'Write-WinarchyLog', 'Get-WinarchyBrowserExe',
@@ -26,7 +26,6 @@
         'Install-WinarchyWebapp', 'Remove-WinarchyWebapp', 'Get-WinarchyWebapps',
         'Invoke-WinarchyScreenshot',
         'Install-WinarchyShellProfile', 'Remove-WinarchyShellProfile',
-        'Initialize-WinarchyFlow', 'Set-WinarchyFlowIdentity', 'Set-WinarchyFlowKeywords',
         'Set-WinarchyShareXIdentity', 'Set-WinarchyArgusIdentity', 'Set-WinarchyEverythingIdentity',
         'Get-WinarchyExtras', 'Add-WinarchyExtra', 'Remove-WinarchyExtra',
         'Set-WinarchyDefenderExclusions', 'Remove-WinarchyDefenderExclusions',

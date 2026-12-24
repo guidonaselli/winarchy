@@ -1,15 +1,13 @@
 # Update.ps1 — `winarchy update`: actualiza SOLO lo que Winarchy declara; core solo con --core
 
-# Componentes pinneados: no los toca `winarchy update`, solo `--core`. Flow y AHK están acá
-# porque el stack depende de su comportamiento (ToggleFlow, dueño único de hotkeys) y un
-# major suyo no debe entrar sin que alguien mire el changelog.
+# Componentes pinneados: no los toca `winarchy update`, solo `--core`. AHK está acá porque
+# es el dueño único de hotkeys: un major suyo no debe entrar sin que alguien mire el changelog.
 $script:CoreWingetIds = @{
-    'LGUG2Z.komorebi'             = 'komorebi'
-    'AmN.yasb'                    = 'yasb'
-    'Flow-Launcher.Flow-Launcher' = 'flow'
-    'AutoHotkey.AutoHotkey'       = 'ahk'
-    'wez.wezterm'                 = 'wezterm'
-    'voidtools.Everything'        = 'everything'
+    'LGUG2Z.komorebi'       = 'komorebi'
+    'AmN.yasb'              = 'yasb'
+    'AutoHotkey.AutoHotkey' = 'ahk'
+    'wez.wezterm'           = 'wezterm'
+    'voidtools.Everything'  = 'everything'
 }
 
 function Get-WinarchyCoreVersions {
@@ -152,8 +150,6 @@ function Invoke-WinarchyUpdate {
     }
     $results = @($results)
 
-    $flowPlugins = if ($Core) { 0 } else { Update-WinarchyFlowPlugins }
-
     $scoopUpdated = 0
     # con --all, `scoop update *` ya cubre las declaradas
     if (-not $Core -and -not $All -and $lock.ContainsKey('scoop') -and (Get-Command scoop -ErrorAction SilentlyContinue)) {
@@ -203,7 +199,7 @@ function Invoke-WinarchyUpdate {
     $updated = @($results | Where-Object { $_.Status -eq 'updated' }).Count
     foreach ($m in $allFailed) { Write-WinarchyErr "--all: $m reported errors; run it directly to see why." }
     $failedCount = $failed.Count + $allFailed.Count
-    $summary = "$updated winget package(s) updated$(if ($scoopUpdated) { ", $scoopUpdated scoop app(s) checked" })$(if ($flowPlugins) { ", $flowPlugins Flow plugin(s) updated" })."
+    $summary = "$updated winget package(s) updated$(if ($scoopUpdated) { ", $scoopUpdated scoop app(s) checked" })."
     if ($failedCount -gt 0) { Write-WinarchyErr "Update finished with $failedCount failure(s); $summary" }
     else { Write-WinarchyOk "Update complete: $summary" }
 }
@@ -222,62 +218,4 @@ function Update-WinarchyLockfile {
         $content = [regex]::Replace($content, "(?m)^$name\s*=\s*`"[^`"]*`"", "$name = `"$($versions[$name])`"")
     }
     Set-Content -Path $LockPath -Value $content -Encoding UTF8 -NoNewline
-}
-
-$script:WinarchyFlowPluginsManifestUrl = 'https://raw.githubusercontent.com/Flow-Launcher/Flow.Launcher.PluginsManifest/main/plugins.json'
-
-function Get-WinarchyFlowPluginUpdates {
-    <# Plugins instalados con versión más nueva en el manifest oficial de Flow. #>
-    param([object[]]$Installed = @(), [object[]]$Manifest = @())
-    foreach ($p in $Installed) {
-        $m = $Manifest | Where-Object { $_.ID -eq $p.ID } | Select-Object -First 1
-        $have = $null; $latest = $null
-        if ($m -and [version]::TryParse($p.Version, [ref]$have) -and [version]::TryParse($m.Version, [ref]$latest) -and $latest -gt $have) {
-            [pscustomobject]@{ ID = $p.ID; Name = $p.Name; Dir = $p.Dir; From = $p.Version; To = $m.Version; Url = $m.UrlDownload }
-        }
-    }
-}
-
-function Update-WinarchyFlowPlugins {
-    <# Actualiza los plugins de usuario de Flow (%APPDATA%\FlowLauncher\Plugins) desde el
-       manifest oficial, con snapshot previo. Devuelve la cantidad actualizada. #>
-    $pluginsDir = Join-Path "$env:APPDATA\FlowLauncher" 'Plugins'
-    if (-not (Test-Path $pluginsDir)) { return 0 }
-    $installed = @(Get-ChildItem $pluginsDir -Directory | ForEach-Object {
-        $json = Join-Path $_.FullName 'plugin.json'
-        if (Test-Path $json) {
-            $j = Read-WinarchyFlowPlugin $json
-            if ($j) { [pscustomobject]@{ ID = $j.ID; Name = $j.Name; Version = $j.Version; Dir = $_.FullName } }
-        }
-    })
-    try { $manifest = Invoke-RestMethod -Uri $script:WinarchyFlowPluginsManifestUrl -TimeoutSec 30 }
-    catch {
-        Write-WinarchyWarn "Flow plugins: could not read the official manifest ($($_.Exception.Message))."
-        return 0
-    }
-    $staged = @(foreach ($u in @(Get-WinarchyFlowPluginUpdates -Installed $installed -Manifest $manifest)) {
-        $tmp = Join-Path ([System.IO.Path]::GetTempPath()) "winarchy-flow-plugin-$([guid]::NewGuid())"
-        try {
-            Invoke-WebRequest -Uri $u.Url -OutFile "$tmp.zip" -UseBasicParsing
-            Expand-Archive -Path "$tmp.zip" -DestinationPath $tmp -Force
-            $root = Get-ChildItem $tmp -Recurse -Filter plugin.json | Select-Object -First 1
-            if (-not $root) { throw 'plugin.json not found in the release zip' }
-            $u | Add-Member -NotePropertyName Source -NotePropertyValue $root.DirectoryName -PassThru |
-                Add-Member -NotePropertyName Tmp -NotePropertyValue $tmp -PassThru
-        }
-        catch { Write-WinarchyErr "Flow plugin $($u.Name): update to $($u.To) failed ($($_.Exception.Message))." }
-        finally { Remove-Item "$tmp.zip" -Force -ErrorAction SilentlyContinue }
-    })
-    if (-not $staged) { return 0 }
-    New-WinarchySnapshot -Label 'flow-plugins' -Path @($staged.Dir) | Out-Null
-    Save-WinarchyFlowSettings -WhileStopped {
-        foreach ($u in $staged) {
-            # el nuevo entra primero: si el Move falla, el plugin viejo sigue en su lugar
-            Move-Item $u.Source (Join-Path $pluginsDir ("$($u.Name)-$($u.To)" -replace '[\\/:*?"<>|]', '_'))
-            Remove-Item $u.Dir -Recurse -Force
-            Remove-Item $u.Tmp -Recurse -Force -ErrorAction SilentlyContinue
-            Write-Host ("  {0,-12} Flow plugin {1} {2} -> {3}" -f 'updated', $u.Name, $u.From, $u.To)
-        }
-    }
-    $staged.Count
 }

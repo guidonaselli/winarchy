@@ -295,16 +295,6 @@ public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwPro
     "$($proc.ProcessName).exe"
 }
 
-function Read-WinarchyFlowPlugin {
-    <# plugin.json es de terceros: uno roto o incompleto se saltea en vez de abortar el resto. #>
-    param([Parameter(Mandatory)][string]$Path)
-    try {
-        $plugin = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
-        if ($plugin.PSObject.Properties['ID'] -and $plugin.PSObject.Properties['Name'] -and $plugin.PSObject.Properties['Version']) { $plugin }
-    }
-    catch { Write-WinarchyWarn "Skipping unreadable ${Path}: $($_.Exception.Message)" }
-}
-
 function Get-WinarchyKomorebiJson {
     <# $null si komorebi no está o no contesta. #>
     param([Parameter(Mandatory)][string]$Query)

@@ -407,7 +407,7 @@ Describe 'CLI menu routing' {
 }
 
 Describe 'Command palette' {
-    It 'retains exactly the useful Flow commands without obsolete shortcuts' {
+    It 'retains exactly the useful commands without obsolete shortcuts' {
         InModuleScope Winarchy {
             @($script:PaletteCommands.Args | Sort-Object) | Should -Be @(
                 'agent launch', 'background gallery', 'clean', 'disk', 'doctor', 'layout apply', 'layout order',
@@ -422,7 +422,7 @@ Describe 'Command palette' {
         }
     }
 
-    It 'uses the same English and Spanish labels for shared Flow and AHK actions' {
+    It 'uses the same English and Spanish labels for shared shortcut and AHK actions' {
         InModuleScope Winarchy {
             $ahk = Get-Content (Join-Path (Get-WinarchyRoot) 'config\ahk\winarchy.ahk') -Raw
             $shared = @(
@@ -449,7 +449,7 @@ Describe 'Command palette' {
         }
     }
 
-    It 'refreshes Flow shortcuts during installation and self-update migration' {
+    It 'refreshes its shortcuts during installation and self-update migration' {
         $tokens = $null
         $errors = $null
         $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $script:Root 'install.ps1'), [ref]$tokens, [ref]$errors)
@@ -2027,7 +2027,7 @@ Describe 'WezTerm terminal' {
     It 'defaults to PowerShell 7 and keeps its own updater off' {
         $tpl = Get-Content (Join-Path $script:Root 'templates\wezterm.lua.tpl') -Raw
         $tpl | Should -Match "config\.default_prog = \{ 'pwsh\.exe'"
-        # Winarchy es el unico canal de updates, como con YASB y Flow.
+        # Winarchy es el unico canal de updates, como con YASB.
         $tpl | Should -Match 'config\.check_for_updates = false'
     }
 
@@ -2457,12 +2457,39 @@ Describe 'Menu actions on the window in front' {
         & $case "${colors}accent_text=#88aacc`non_accent=#ffffff`n" | Should -Be '88aacc ffffff 999999 404040'
     }
 
+    It 'falls back to Flow only when it is installed, and to a palette the same key closes otherwise' {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        Invoke-Ahk -Functions 'FallbackLauncher', 'OpenPalette' -Body @'
+Shown := ''
+PalClosed(mode) {
+    global Shown
+    same := Shown = mode, Shown := ''
+    return same
+}
+PalOpen(mode, items, title) {
+    global Shown := mode
+    Say('palette ' mode ' ' items.Length)
+}
+WindowTarget() => ''
+WinarchyMenuItemsWithUser() => [{text: 'Apps'}]
+ToggleFlow(*) => Say('flow')
+ToggleFlowScoped(prefix) => Say('flow [' prefix ']')
+EnvSet('LOCALAPPDATA', A_ScriptDir '\fallback')
+FallbackLauncher()
+FallbackLauncher('f ')
+Say('closed ' (Shown = ''))
+DirCreate(A_ScriptDir '\fallback\FlowLauncher')
+FileAppend('', A_ScriptDir '\fallback\FlowLauncher\Flow.Launcher.exe')
+FallbackLauncher()
+FallbackLauncher('f ')
+'@ | Should -Be @('palette all 1', 'closed 1', 'flow', 'flow [f ]')
+    }
+
     It 'opens the menu on Files, whose only row asks before turning the search on' {
         if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
         Invoke-Ahk -Functions 'OpenMainMenu' -Body @'
 WinarchyText(text) => text
-ToggleFlow(*) => 0
-ToggleFlowScoped(*) => 0
+FallbackLauncher(*) => 0
 OpenSystemPalette(*) => 0
 OpenPalette(*) => 0
 WindowRows(*) => []
@@ -3516,43 +3543,6 @@ Describe 'Runtime configuration environment' {
     }
 }
 
-Describe 'Flow restart focus' {
-    BeforeAll {
-        Add-Type -TypeDefinition @'
-public static class WinarchyFakeFg {
-    public static int Current, Restored, Checks;
-    public static void Reset() { Current = 42; Restored = 0; Checks = 0; }
-    public static System.IntPtr GetForegroundWindow() { return (System.IntPtr)Current; }
-    public static bool SetForegroundWindow(System.IntPtr h) { Restored = (int)h; return true; }
-    // en el primer sondeo el usuario cambia de ventana; recién después toma el foco el proceso nuevo
-    public static int HiddenForegroundProcessId() { if (++Checks == 1) { Current = 43; return 0; } if (Checks == 2) return 0; Current = 99; return 7; }
-}
-'@
-    }
-
-    It 'gives the focus back to the last window in front when the hidden window is <Owner>' -ForEach @(
-        @{ Owner = 'Flow.Launcher'; Expected = 43 }
-        @{ Owner = 'notepad'; Expected = 0 }
-    ) {
-        InModuleScope Winarchy -Parameters @{ Owner = $Owner; Expected = $Expected } {
-            param($Owner, $Expected)
-            [WinarchyFakeFg]::Reset()
-            Mock Get-WinarchyForegroundApi { [WinarchyFakeFg] }
-            Mock Test-Path { $true }
-            Mock Start-Process {}
-            Mock Wait-Process {}
-            Mock Write-WinarchyLog {}
-            Mock Get-Process { [pscustomobject]@{ ProcessName = $Owner } }
-
-            Start-WinarchyFlow -TimeoutMs 400
-
-            Should -Invoke Start-Process -Times 1 -Exactly
-            [WinarchyFakeFg]::Restored | Should -Be $Expected
-            Should -Invoke Write-WinarchyLog -Times ([int]($Expected -eq 0)) -Exactly
-        }
-    }
-}
-
 Describe 'Config environment diagnostics' {
     It 'reports only the current process as stale when user registration is correct' {
         InModuleScope Winarchy {
@@ -3689,112 +3679,6 @@ Describe 'WezTerm context menu' {
     }
 }
 
-Describe 'Add-WinarchyFlowKeyword' {
-    It 'appends to a single-element array instead of concatenating it as a string' {
-        InModuleScope Winarchy {
-            # ConvertFrom-Json -AsHashtable turns ["*"] into a one-element array, not a string.
-            $plugins = @{ 'p1' = @{ ActionKeywords = @('*') } }
-            $changed = Add-WinarchyFlowKeyword $plugins 'p1' 'app'
-            $changed | Should -BeTrue
-            $plugins['p1']['ActionKeywords'] | Should -Be @('*', 'app')
-        }
-    }
-
-    It 'is idempotent when the keyword is already present' {
-        InModuleScope Winarchy {
-            $plugins = @{ 'p1' = @{ ActionKeywords = @('*', 'app') } }
-            Add-WinarchyFlowKeyword $plugins 'p1' 'app' | Should -BeFalse
-            $plugins['p1']['ActionKeywords'] | Should -Be @('*', 'app')
-        }
-    }
-
-    It 'returns false when the plugin id is not present' {
-        InModuleScope Winarchy {
-            $plugins = @{ 'p1' = @{ ActionKeywords = @('*') } }
-            Add-WinarchyFlowKeyword $plugins 'nope' 'app' | Should -BeFalse
-        }
-    }
-}
-
-Describe 'Set-WinarchyFlowKeywords' {
-    BeforeAll {
-        $script:FlowProgramId = '791FC278BA414111B8D1886DFE447410'
-        $script:FlowExplorerId = '572be03c74c642baae319fc283e561a8'
-        $script:FlowLegacyEverythingId = 'D2D2C23B084D411DB66FE0C79D6C2A6E'
-    }
-
-    It 'sets scoped keywords, drops the legacy Everything plugin, and is idempotent' {
-        InModuleScope Winarchy -Parameters @{
-            ProgramId  = $script:FlowProgramId
-            ExplorerId = $script:FlowExplorerId
-            LegacyId   = $script:FlowLegacyEverythingId
-        } {
-            param($ProgramId, $ExplorerId, $LegacyId)
-
-            $oldAppData = $env:APPDATA
-            $appData = Join-Path $TestDrive 'appdata'
-            $env:APPDATA = $appData
-            try {
-                $settingsDir = Join-Path $appData 'FlowLauncher\Settings'
-                $explorerDir = Join-Path $settingsDir 'Plugins\Flow.Launcher.Plugin.Explorer'
-                $pluginsDir = Join-Path $appData 'FlowLauncher\Plugins'
-                $legacyDir = Join-Path $pluginsDir 'Everything-1.7.7'
-                New-Item -ItemType Directory -Path $settingsDir, $explorerDir, $legacyDir -Force | Out-Null
-
-                $settings = @{
-                    PluginSettings = @{
-                        Plugins = @{
-                            $ProgramId  = @{ ActionKeywords = @('*') }
-                            $ExplorerId = @{ ActionKeywords = @('*', 'doc:') }
-                            $LegacyId   = @{ ActionKeywords = @('*') }
-                        }
-                    }
-                }
-                $settingsPath = Join-Path $settingsDir 'Settings.json'
-                $settings | ConvertTo-Json -Depth 10 | Set-Content -Path $settingsPath -Encoding UTF8
-
-                $explorerSettings = @{ FileSearchActionKeyword = '*'; FileSearchKeywordEnabled = $false; IndexSearchEngine = 0 }
-                $explorerPath = Join-Path $explorerDir 'Settings.json'
-                $explorerSettings | ConvertTo-Json | Set-Content -Path $explorerPath -Encoding UTF8
-
-                $legacyManifestPath = Join-Path $legacyDir 'plugin.json'
-                @{ ID = $LegacyId; Name = 'Everything'; Version = '1.7.7' } | ConvertTo-Json |
-                    Set-Content -Path $legacyManifestPath -Encoding UTF8
-
-                Mock Get-Process { }
-                Mock Start-Process { }
-                $snapshotDir = Join-Path $TestDrive 'snapshot'
-                New-Item -ItemType Directory -Path $snapshotDir -Force | Out-Null
-                Mock New-WinarchySnapshot { $snapshotDir }
-
-                Set-WinarchyFlowKeywords
-
-                $result = Get-Content $settingsPath -Raw | ConvertFrom-Json -AsHashtable
-                $plugins = $result['PluginSettings']['Plugins']
-                @($plugins[$ProgramId]['ActionKeywords']) | Should -Be @('*', 'app')
-                @($plugins[$ExplorerId]['ActionKeywords']) | Should -Contain 'f'
-                $plugins.ContainsKey($LegacyId) | Should -BeFalse
-
-                Test-Path $legacyDir | Should -BeFalse
-                Test-Path (Join-Path $snapshotDir 'Everything-1.7.7') | Should -BeTrue
-
-                $resultExplorer = Get-Content $explorerPath -Raw | ConvertFrom-Json -AsHashtable
-                $resultExplorer['FileSearchActionKeyword'] | Should -Be 'f'
-                $resultExplorer['FileSearchKeywordEnabled'] | Should -BeTrue
-
-                Should -Invoke New-WinarchySnapshot -Times 1
-
-                Set-WinarchyFlowKeywords
-
-                Should -Invoke New-WinarchySnapshot -Times 1
-            }
-            finally {
-                $env:APPDATA = $oldAppData
-            }
-        }
-    }
-}
-
 Describe 'Set-WinarchyShareXIdentity' {
     It 'keeps the tray icon (silent start needs it), turns off the update check, keeps the rest, and is idempotent' {
         InModuleScope Winarchy {
@@ -3910,48 +3794,6 @@ Describe 'Assistant doctor check' {
 }
 
 
-Describe 'Get-WinarchyFlowPluginUpdates' {
-    It 'returns only plugins with a strictly newer manifest version' {
-        InModuleScope Winarchy {
-            $installed = @(
-                [pscustomobject]@{ ID = 'a'; Name = 'Newer'; Version = '1.0.0'; Dir = 'C:\a' }
-                [pscustomobject]@{ ID = 'b'; Name = 'Same'; Version = '2.0.0'; Dir = 'C:\b' }
-                [pscustomobject]@{ ID = 'c'; Name = 'Older'; Version = '3.0.0'; Dir = 'C:\c' }
-                [pscustomobject]@{ ID = 'd'; Name = 'Unknown'; Version = '1.0.0'; Dir = 'C:\d' }
-                [pscustomobject]@{ ID = 'e'; Name = 'Bad'; Version = 'not-a-version'; Dir = 'C:\e' }
-            )
-            $manifest = @(
-                [pscustomobject]@{ ID = 'a'; Version = '1.1.0'; UrlDownload = 'https://example.test/a.zip' }
-                [pscustomobject]@{ ID = 'b'; Version = '2.0.0'; UrlDownload = 'https://example.test/b.zip' }
-                [pscustomobject]@{ ID = 'c'; Version = '2.9.0'; UrlDownload = 'https://example.test/c.zip' }
-                [pscustomobject]@{ ID = 'e'; Version = '1.0.0'; UrlDownload = 'https://example.test/e.zip' }
-            )
-            $updates = @(Get-WinarchyFlowPluginUpdates -Installed $installed -Manifest $manifest)
-            $updates.Count | Should -Be 1
-            $updates[0].ID | Should -Be 'a'
-            $updates[0].From | Should -Be '1.0.0'
-            $updates[0].To | Should -Be '1.1.0'
-        }
-    }
-
-    It 'accepts a plain array manifest (as parsed from plugins.json)' {
-        InModuleScope Winarchy {
-            $installed = @([pscustomobject]@{ ID = 'x'; Name = 'X'; Version = '0.1.0'; Dir = 'C:\x' })
-            $manifest = ,([pscustomobject]@{ ID = 'x'; Version = '0.2.0'; UrlDownload = 'https://example.test/x.zip' })
-            $updates = @(Get-WinarchyFlowPluginUpdates -Installed $installed -Manifest $manifest)
-            $updates.Count | Should -Be 1
-            $updates[0].To | Should -Be '0.2.0'
-        }
-    }
-
-    It 'returns nothing when nothing is installed' {
-        InModuleScope Winarchy {
-            @(Get-WinarchyFlowPluginUpdates -Installed @() -Manifest @([pscustomobject]@{ ID = 'a'; Version = '1.0.0' })) |
-                Should -BeNullOrEmpty
-        }
-    }
-}
-
 Describe 'First install on a clean machine' {
     It 'takes a snapshot when none of the paths exist yet' {
         InModuleScope Winarchy {
@@ -3974,58 +3816,6 @@ Describe 'First install on a clean machine' {
         $files = git -C $script:Root ls-files '*.ps1' '*.psm1' ':!tests' | ForEach-Object { Join-Path $script:Root $_ }
         $hits = Select-String -Path $files -Pattern '\(Get-Command[^)]*SilentlyContinue\)\.Source'
         $hits | ForEach-Object { "$($_.Path):$($_.LineNumber)" } | Should -BeNullOrEmpty
-    }
-
-    Context 'Flow profile' {
-        BeforeEach {
-            $script:SavedEnv = @{ APPDATA = $env:APPDATA; LOCALAPPDATA = $env:LOCALAPPDATA }
-            $env:APPDATA = Join-Path $TestDrive "appdata-$([guid]::NewGuid())"
-            $env:LOCALAPPDATA = Join-Path $TestDrive "local-$([guid]::NewGuid())"
-            New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\FlowLauncher" | Out-Null
-            Set-Content "$env:LOCALAPPDATA\FlowLauncher\Flow.Launcher.exe" ''
-        }
-        AfterEach {
-            $env:APPDATA = $script:SavedEnv.APPDATA
-            $env:LOCALAPPDATA = $script:SavedEnv.LOCALAPPDATA
-        }
-
-        It 'starts Flow once when its profile does not exist yet, then stops it' {
-            InModuleScope Winarchy {
-                Mock Start-Process {
-                    foreach ($p in 'Settings\Settings.json', 'Settings\Plugins\Flow.Launcher.Plugin.Explorer\Settings.json') {
-                        New-Item -ItemType File -Force -Path (Join-Path "$env:APPDATA\FlowLauncher" $p) | Out-Null
-                    }
-                    [pscustomobject]@{}
-                }
-                Mock Start-Sleep { }
-                Mock Get-Process { [pscustomobject]@{ Name = 'Flow.Launcher' } } -ParameterFilter { $Name -eq 'Flow.Launcher' }
-                Mock Stop-Process { }
-                Mock Wait-Process { }
-                Initialize-WinarchyFlow
-                Should -Invoke Start-Process -Times 1
-                Should -Invoke Stop-Process -Times 1
-            }
-        }
-
-        It 'leaves an existing profile alone' {
-            InModuleScope Winarchy {
-                foreach ($p in 'Settings\Settings.json', 'Settings\Plugins\Flow.Launcher.Plugin.Explorer\Settings.json') {
-                    New-Item -ItemType File -Force -Path (Join-Path "$env:APPDATA\FlowLauncher" $p) | Out-Null
-                }
-                Mock Start-Process { }
-                Initialize-WinarchyFlow
-                Should -Invoke Start-Process -Times 0
-            }
-        }
-
-        It 'does nothing when Flow is not installed' {
-            InModuleScope Winarchy {
-                Remove-Item "$env:LOCALAPPDATA\FlowLauncher\Flow.Launcher.exe"
-                Mock Start-Process { }
-                Initialize-WinarchyFlow
-                Should -Invoke Start-Process -Times 0
-            }
-        }
     }
 
     It 'writes a profile hook that survives an apostrophe in the install path' {
@@ -5589,7 +5379,6 @@ Describe 'Monitor health' {
                 Mock Start-WinarchyWindowSlots { }
                 Mock Get-WinarchyAhkExe { $null }
                 Mock Invoke-WinarchyKomorebiStaticReload { }
-                Mock Start-WinarchyFlow { }
             }
         }
 
@@ -5606,7 +5395,6 @@ Describe 'Monitor health' {
                 Mock Repair-WinarchyKomorebiMonitors { $false }
                 Invoke-WinarchyReload
                 Should -Invoke Invoke-WinarchyKomorebiStaticReload -Times 1 -ParameterFilter { $ConfigPath -eq (Join-Path $TestDrive 'config\komorebi\komorebi.json') }
-                Should -Invoke Start-WinarchyFlow -Times 1 -Exactly
             }
         }
 
@@ -5996,7 +5784,7 @@ Describe 'Session process isolation' {
         $quit = [regex]::Match($ahk, '(?ms)^QuitStack\(\) \{.*?^\}').Value
         $handoff = [regex]::Match($quit, '(?ms)^    if sessionShell \{.*?^    \}')
         $handoff.Value | Should -Match '(?s)SetTimer\(ShellWatch, 0\).*result := RunShellRecoveryBridge\(\).*if !result'
-        foreach ($teardown in 'SetTimer(YasbWatch, 0)', "Komorebic('stop')", "RunWait('taskkill /IM yasb.exe /F'", "RunWait('taskkill /IM Flow.Launcher.exe /F'") {
+        foreach ($teardown in 'SetTimer(YasbWatch, 0)', "Komorebic('stop')", "RunWait('taskkill /IM yasb.exe /F'") {
             $quit.IndexOf($teardown) | Should -BeGreaterOrEqual ($handoff.Index + $handoff.Length)
         }
     }
@@ -6263,7 +6051,6 @@ Describe 'Stop-WinarchyShell' {
                 if (-not (Get-Command komorebic -ErrorAction SilentlyContinue)) { function komorebic { } }
                 Mock komorebic { }
                 Mock Invoke-WinarchyKomorebiStaticReload { }
-                Mock Start-WinarchyFlow { }
                 Mock komorebic { throw 'monitor information unavailable' } -ParameterFilter { $args[0] -eq 'monitor-information' }
                 $script:ShellQuitWaitMs = 0
                 $inhibitPath = Join-Path $state "shell-relaunch-inhibit-$sessionId"
@@ -6316,7 +6103,6 @@ Describe 'Stop-WinarchyShell' {
                 if (-not (Get-Command komorebic -ErrorAction SilentlyContinue)) { function komorebic { } }
                 Mock komorebic { }
                 Mock Invoke-WinarchyKomorebiStaticReload { }
-                Mock Start-WinarchyFlow { }
                 Mock komorebic { throw 'monitor information unavailable' } -ParameterFilter { $args[0] -eq 'monitor-information' }
 
                 { Invoke-WinarchyReload } | Should -Throw '*shell could not reload*'
@@ -7048,21 +6834,6 @@ Describe 'Nothing waits forever or breaks on third-party data' {
                 (Get-WinarchyKomorebiJson state).ok | Should -BeTrue
             }
             finally { $script:WinarchyKomorebicTimeoutMs = $default }
-        }
-    }
-
-    It 'skips a broken or incomplete Flow plugin manifest' {
-        $broken = Join-Path $TestDrive 'broken.json'
-        $partial = Join-Path $TestDrive 'partial.json'
-        $good = Join-Path $TestDrive 'good.json'
-        Set-Content $broken '{ nope'
-        Set-Content $partial '{"Name":"x"}'
-        Set-Content $good '{"ID":"1","Name":"x","Version":"2"}'
-        InModuleScope Winarchy -Parameters @{ b = $broken; p = $partial; g = $good } {
-            param($b, $p, $g)
-            Read-WinarchyFlowPlugin $b | Should -BeNullOrEmpty
-            Read-WinarchyFlowPlugin $p | Should -BeNullOrEmpty
-            (Read-WinarchyFlowPlugin $g).ID | Should -Be '1'
         }
     }
 

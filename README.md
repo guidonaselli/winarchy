@@ -20,7 +20,7 @@ games and Windows-only software. It is not a clone or a Linux layer.
   and an Alt+Tab switcher that reaches every workspace.
 - **SUPER keybindings**, owned by AutoHotkey v2: [reference](docs/keybindings.md), or `SUPER+K` in session.
 - **[Themes](docs/themes.md)** applied atomically, with rollback, to the shell, komorebi, WezTerm, Windows Terminal,
-  Flow Launcher, Neovim, btop and optional editors; `auto-accent` follows the Windows accent.
+  Neovim, btop and optional editors; `auto-accent` follows the Windows accent.
 - **A themed terminal**: WezTerm plus starship, fzf, zoxide, eza and bat on PowerShell 7.
 - **Game mode**: games are never tiled and the launcher stays closed over fullscreen.
 - **Files**, a native file manager in Rust (`winarchy files`), and an optional voice assistant.
@@ -152,7 +152,7 @@ installing Winarchy in coexistence mode added 5 processes and about 63 MB of res
 |---|---|
 | Hyprland | komorebi |
 | Waybar | Winarchy shell (Island + dock), YASB optional |
-| Walker | The shell's own menu, with files through its own index; Flow Launcher as a fallback |
+| Walker | The shell's own menu, with files through its own index |
 | compositor keybindings | AutoHotkey v2 |
 | `omarchy-theme-set` / `omarchy-update` | `winarchy theme set` / `winarchy update` |
 

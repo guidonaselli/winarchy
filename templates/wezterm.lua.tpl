@@ -57,7 +57,7 @@ config.launch_menu = {
 }
 
 -- Winarchy es el único canal de updates: el auto-updater propio de WezTerm queda apagado,
--- como los de YASB y Flow. Lo mueve `winarchy update --core` y nada más.
+-- como los de YASB. Lo mueve `winarchy update --core` y nada más.
 config.check_for_updates = false
 
 config.font = wezterm.font_with_fallback {

@@ -29,7 +29,7 @@ Winarchy treats gaming as a real requirement, not an afterthought.
 
 - registered games are never tiled
 - SUPER hotkeys stay live in games, except that `SUPER+Space` / `SUPER+S` do not open over a
-  fullscreen game or video (Flow's own `Alt+Space` still does)
+  fullscreen game or video (Flow Launcher's own `Alt+Space` still does, if you have it)
 - manual overrides are available when needed
 
 ```powershell
@@ -179,12 +179,12 @@ current collisions.
 
 ## Updates — three axes (plus an opt-in `--all`)
 
-Winarchy is the single update channel; third-party auto-updaters (YASB, Flow) are off.
+Winarchy is the single update channel; third-party auto-updaters (YASB) are off.
 
 | Command | Updates | How |
 | --- | --- | --- |
 | `winarchy update` | the packages Winarchy declares in `versions.lock.toml`, plus scoop | reports the outcome per package; warns if a core or Winarchy update is available |
-| `winarchy update --core` | pinned core: komorebi / YASB / Flow Launcher / AutoHotkey | unpins, upgrades, repins, rewrites `versions.lock.toml` |
+| `winarchy update --core` | pinned core: komorebi / YASB / AutoHotkey / WezTerm | unpins, upgrades, repins, rewrites `versions.lock.toml` |
 | `winarchy update --all` | the normal update, then everything else: `winget upgrade --all` (pins respected), `scoop update *`, `choco upgrade all` (in an elevated child, with a UAC prompt) | opt-in; not available with `--core`/`--self` |
 | `winarchy update --self` | Winarchy itself (CLI, templates, configs, AHK, themes) | `git fetch` + `git merge --ff-only` of `release` (must be checked out) + idempotent migration (`install.ps1`, mode preserved) |
 

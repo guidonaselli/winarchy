@@ -170,7 +170,7 @@ WinPressed() {
 ~LWin::Send('{Blind}{vkE8}')    ; traga el key-up de Win sola sin afectar combos
 #HotIf
 
-; Sin Explorer no existe el menú Inicio de Windows: Win sola abre el de la shell, y sin ella Flow.
+; Sin Explorer no existe el menú Inicio de Windows: Win sola abre el de la shell, y sin ella el lanzador de respaldo.
 SessionShellActive() {
     global ShellSessionMarker, ShellLogonIdentity
     try return ShellSessionMarker && FileExist(ShellSessionMarker) && Trim(FileRead(ShellSessionMarker)) = ShellLogonIdentity
@@ -897,13 +897,21 @@ ToggleFlow(*) {
     return 0
 }
 
-; Flow with a plugin keyword preloaded ("app " programs, "f " files; Set-WinarchyFlowKeywords).
+; Flow with a plugin keyword preloaded ("f " files).
 ToggleFlowScoped(prefix) {
     if !ToggleFlow()
         return
     Sleep(50)
     Send('^a')
     SendText(prefix)
+}
+
+; Sin la shell: Flow si el usuario lo tiene, o la paleta.
+FallbackLauncher(prefix := '', *) {
+    if FileExist(EnvGet('LOCALAPPDATA') '\FlowLauncher\Flow.Launcher.exe')
+        return prefix = '' ? ToggleFlow() : ToggleFlowScoped(prefix)
+    if !PalClosed('all')
+        OpenPalette(WindowTarget(), false, 'all')
 }
 
 DefaultBrowser() {
@@ -1094,7 +1102,7 @@ MenuWatch() {
         catch
             return
         if SessionShellActive()
-            ToggleFlow()
+            FallbackLauncher()
         else
             Send('{LWin}')
     }
@@ -1254,7 +1262,6 @@ QuitStack() {
             ShowTaskbars()
         }
     }
-    try RunWait('taskkill /IM Flow.Launcher.exe /F', , 'Hide')
     ExitApp()
 }
 
@@ -2104,7 +2111,7 @@ WinarchySysItems() {
     return items
 }
 
-; Lanzador: el menú completo de la shell; sin ella, Flow.
+; Lanzador: el menú completo de la shell; sin ella, el de respaldo.
 ShowLauncher(*) {
     if WinExist(FlowWindow) || (FullscreenInFront() && !PalActive())
         return ToggleFlow()
@@ -2131,7 +2138,7 @@ ShowSystemMenu(*) {
 
 ; inside: abrir ya dentro de «This window», después de elegir otra ventana.
 OpenMainMenu(target, inside := false, mode := 'menu', *) {
-    static fallbacks := Map('all', ToggleFlow, 'files', ToggleFlowScoped.Bind('f '), 'system', OpenSystemPalette)
+    static fallbacks := Map('all', FallbackLauncher, 'files', FallbackLauncher.Bind('f '), 'system', OpenSystemPalette)
     fallback := fallbacks.Has(mode) ? fallbacks[mode] : OpenPalette.Bind(target, inside)
     if !GetShellPid()
         return fallback()
@@ -2162,12 +2169,12 @@ WindowRows(target) {
     return rows
 }
 
-OpenPalette(target, inside, *) {
+OpenPalette(target, inside, mode := 'menu', *) {
     items := WinarchyMenuItemsWithUser()
     ; las filas se arman antes de dibujar, para que ninguna se mueva bajo el cursor (~50 ms)
     if target
         items.InsertAt(1, {text: WinarchyText('This window'), hint: WindowLabel(target), labelW: 140, sub: WindowRows(target)})
-    PalOpen('menu', items, 'Winarchy')
+    PalOpen(mode, items, 'Winarchy')
     if inside {
         Pal.sel := 1
         PalEnter()
@@ -2641,14 +2648,14 @@ DockPin(n) {
     ShellIsland('dock.pin', ',"params":{"n":' n '}')
 }
 
-; Win abre el Inicio propio de la shell; sin shell que responda queda Flow como lanzador.
+; Win abre el Inicio propio de la shell; sin shell que responda queda el lanzador de respaldo.
 OpenStart() {
     if (pid := GetShellPid()) {
         LetForeground(pid)
         if ShellIsland('start.toggle')
             return
     }
-    ToggleFlow()
+    FallbackLauncher()
 }
 
 OpenNotifications() {
