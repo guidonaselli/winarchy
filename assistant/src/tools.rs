@@ -64,7 +64,9 @@ pub fn plan(name: &str, args: &Value, e: &Env) -> Result<Vec<Vec<String>>, Strin
         "open_terminal" => Ok(vec![s(&["cmd", "/c", "start", "", "wezterm-gui"])]),
         "set_theme" => {
             let t = args["name"].as_str().filter(|t| e.themes.iter().any(|x| x == t)).ok_or("unknown theme")?;
-            Ok(vec![vec![e.root.join("bin").join("winarchy.cmd").to_string_lossy().into_owned(), "theme".into(), "set".into(), t.into()]])
+            let bin = e.root.join("bin");
+            let cli = Some(bin.join("winarchy.exe")).filter(|p| p.is_file()).unwrap_or_else(|| bin.join("winarchy.cmd"));
+            Ok(vec![vec![cli.to_string_lossy().into_owned(), "theme".into(), "set".into(), t.into()]])
         }
         _ => Err(format!("unknown tool {name}")),
     }
