@@ -117,6 +117,11 @@ fn tool(candidates: &[(&str, &str)]) -> Option<PathBuf> {
     found
 }
 
+/// 7-Zip, WinRAR and Windows' tar turn text into the code page of the PC: past ASCII they only agree with us under UTF-8.
+fn readable_outside(text: &str) -> bool {
+    text.is_ascii() || unsafe { windows_sys::Win32::Globalization::GetACP() } == 65001
+}
+
 fn seven_zip() -> Option<PathBuf> {
     tool(&[("USERPROFILE", r"scoop\apps\7zip\current\7z.exe"), ("ProgramFiles", r"7-Zip\7z.exe")])
 }
@@ -238,7 +243,9 @@ fn bsdtar_reads(kind: Kind, name: &str, unicode: bool) {
     let temp = Temp::new();
     let (sources, expected) = sample(&temp, unicode);
     let made = make(&sources, &folder(&temp, "out").join(name), kind, Level::Normal, None, false).unwrap();
-    check_bsdtar(&temp, &made, &expected, name);
+    if !unicode || readable_outside("ñ") {
+        check_bsdtar(&temp, &made, &expected, name);
+    }
 }
 
 #[test]
@@ -350,8 +357,10 @@ fn encrypted(kind: Kind, name: &str, password: &str, hide_names: bool) {
         let what = format!("{kind:?} {level:?} hide_names={hide_names}");
         let made = make(&sources, &folder(&temp, "out").join(name), kind, level, Some(password), hide_names).unwrap();
         check_own(&temp, &made, Some(password), &expected, &what);
-        check_seven(&temp, &made, kind, Some(password), &expected, &what);
-        check_winrar(&temp, &made, Some(password), &expected, &what);
+        if kind == Kind::SevenZ || readable_outside(password) {
+            check_seven(&temp, &made, kind, Some(password), &expected, &what);
+            check_winrar(&temp, &made, Some(password), &expected, &what);
+        }
     }
 }
 

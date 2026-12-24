@@ -56,6 +56,14 @@ fn zip_aes_roundtrips() {
     assert_roundtrip(&zip, "a.zip", Format::Zip, &["pw"]);
 }
 
+/// Other programs encode a zip password in the code page of their PC, not in UTF-8.
+#[test]
+fn a_zip_password_typed_on_a_pc_with_an_old_code_page_opens() {
+    let options = deflated().with_aes_encryption_bytes(AesMode::Aes256, b"contrase\xf1a");
+    let zip = zip_of(&refs(&contents()), options);
+    assert_roundtrip(&zip, "a.zip", Format::Zip, &["contraseña"]);
+}
+
 #[test]
 fn solid_7z_roundtrips() {
     assert_roundtrip(&seven(&[&refs(&contents())], None, false), "a.7z", Format::SevenZ, &[]);

@@ -12,7 +12,10 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{FILETIME, SYSTEMTIME},
-    Globalization::{GetLocaleInfoEx, LOCALE_IDEFAULTCODEPAGE, LOCALE_RETURN_NUMBER, MultiByteToWideChar},
+    Globalization::{
+        GetLocaleInfoEx, LOCALE_IDEFAULTANSICODEPAGE, LOCALE_IDEFAULTCODEPAGE, LOCALE_RETURN_NUMBER, MultiByteToWideChar, WC_NO_BEST_FIT_CHARS,
+        WideCharToMultiByte,
+    },
     System::Time::{SystemTimeToFileTime, TzSpecificLocalTimeToSystemTime},
 };
 use zip::{DateTime, HasZipMetadata, ZipArchive, result::ZipError};
@@ -27,10 +30,40 @@ pub struct Zip {
 
 /// The old code page of this PC's language, even when Windows itself is set to UTF-8.
 fn oem_page() -> u32 {
+    code_page(LOCALE_IDEFAULTCODEPAGE)
+}
+
+fn code_page(which: u32) -> u32 {
     let mut page = 0u32;
     let size = (size_of::<u32>() / size_of::<u16>()) as i32;
-    let read = unsafe { GetLocaleInfoEx(windows_sys::w!("!x-sys-default-locale"), LOCALE_IDEFAULTCODEPAGE | LOCALE_RETURN_NUMBER, (&raw mut page).cast(), size) };
+    let read = unsafe { GetLocaleInfoEx(windows_sys::w!("!x-sys-default-locale"), which | LOCALE_RETURN_NUMBER, (&raw mut page).cast(), size) };
     if read == 0 || page <= 1 || page == 65001 { 437 } else { page }
+}
+
+/// A zip does not say how its password was encoded: ours are UTF-8, other programs use the code page of their PC.
+fn spellings(passwords: &[String]) -> Vec<Vec<u8>> {
+    let mut all: Vec<Vec<u8>> = Vec::new();
+    for password in passwords {
+        let wide: Vec<u16> = password.encode_utf16().collect();
+        let old = [code_page(LOCALE_IDEFAULTANSICODEPAGE), oem_page()].map(|page| encode(page, &wide));
+        for bytes in std::iter::once(Some(password.as_bytes().to_vec())).chain(old).flatten() {
+            if !all.contains(&bytes) {
+                all.push(bytes);
+            }
+        }
+    }
+    all
+}
+
+/// `None` when the code page lacks one of the characters.
+fn encode(page: u32, wide: &[u16]) -> Option<Vec<u8>> {
+    let mut bytes = vec![0u8; wide.len() * 4];
+    let mut lossy = 0;
+    let count = unsafe {
+        WideCharToMultiByte(page, WC_NO_BEST_FIT_CHARS, wide.as_ptr(), wide.len() as i32, bytes.as_mut_ptr(), bytes.len() as i32, std::ptr::null(), &mut lossy)
+    };
+    bytes.truncate(count.max(0) as usize);
+    (count > 0 && lossy == 0).then_some(bytes)
 }
 
 /// Names without the UTF-8 flag are UTF-8 anyway, or else in the code page of the PC that packed them.
@@ -104,9 +137,9 @@ impl Zip {
     }
 
     /// The first password that opens `index`. A wrong ZipCrypto one passes 1 in 256 times, so it reads to the sum.
-    fn password<'p>(&self, archive: &mut ZipArchive<Source>, index: usize, passwords: &'p [String], check: &dyn Fn() -> Result<()>) -> Result<&'p str> {
-        for password in passwords {
-            match archive.by_index_decrypt(index, password.as_bytes()) {
+    fn password(&self, archive: &mut ZipArchive<Source>, index: usize, passwords: &[String], check: &dyn Fn() -> Result<()>) -> Result<Vec<u8>> {
+        for password in spellings(passwords) {
+            match archive.by_index_decrypt(index, &password) {
                 Ok(mut file) => {
                     let aes = file.get_metadata().aes_settings().is_some();
                     let sound = aes || io::copy(&mut Checked(&mut file, check), &mut io::sink()).is_ok();
@@ -136,8 +169,9 @@ impl Zip {
         // ZipCrypto lets 1 in 256 wrong passwords in, and only the sum at the end tells
         let mut weak = false;
         let mut file = if entry.encrypted {
-            let password = if passwords.len() == 1 { &passwords[0] } else { self.password(archive, index, passwords, &|| target.check())? };
-            let file = archive.by_index_decrypt(index, password.as_bytes()).map_err(failure)?;
+            let mut all = spellings(passwords);
+            let password = if all.len() == 1 { all.remove(0) } else { self.password(archive, index, passwords, &|| target.check())? };
+            let file = archive.by_index_decrypt(index, &password).map_err(failure)?;
             weak = file.get_metadata().aes_settings().is_none();
             file
         } else {
