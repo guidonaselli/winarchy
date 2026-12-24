@@ -17,6 +17,14 @@ pub fn explorer_is_shell() -> bool {
     false
 }
 
+pub fn associations_changed() {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
+    }
+}
+
 // Verbs such as "open", "properties" or "runas" (elevated, with its own UAC prompt).
 #[cfg(windows)]
 pub fn execute(verb: &str, file: &str, parameters: Option<&str>) -> Result<(), String> {

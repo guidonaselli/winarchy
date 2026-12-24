@@ -4,11 +4,13 @@
 use std::{
     collections::HashMap,
     fs::{self, File},
-    io::{self, Write},
+    io,
     os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock, atomic::{AtomicU64, Ordering}},
+    time::{Duration, SystemTime},
 };
+use serde::{Deserialize, Serialize};
 use winarchy_archive::{Archive, Conflict, Control, Error, Format, Layout, Request, UNKNOWN};
 
 use crate::directory::{self, Entry};
@@ -20,9 +22,9 @@ const LISTED_AT_ONCE: u64 = 16 << 20;
 const PEEK_LIMIT: u64 = 64 << 20;
 
 /// Size and date of every file of the archive, to know that the index still describes it.
-type Stamp = Vec<(u64, Option<std::time::SystemTime>)>;
+pub type Stamp = Vec<(u64, Option<SystemTime>)>;
 
-fn stamp(file: &Path) -> Option<Stamp> {
+pub fn stamp(file: &Path) -> Option<Stamp> {
     let of = |part: &PathBuf| part.metadata().ok().filter(fs::Metadata::is_file).map(|metadata| (metadata.len(), metadata.modified().ok()));
     winarchy_archive::parts(file).iter().map(of).collect()
 }
@@ -34,7 +36,7 @@ pub struct Index {
     pub file: PathBuf,
     /// The archive on disk that holds it.
     pub disk: PathBuf,
-    stamp: Option<Stamp>,
+    pub stamp: Option<Stamp>,
     copy: Option<PathBuf>,
     pub format: Format,
     pub files: u64,
@@ -45,6 +47,8 @@ pub struct Index {
     pub comment: String,
     pub guessed_names: bool,
     pub page: Option<u32>,
+    /// Why nothing in it can be changed.
+    pub read_only: Option<&'static str>,
     folders: HashMap<PathBuf, Vec<Entry>>,
 }
 
@@ -88,6 +92,7 @@ impl Index {
             left_out: 0,
             comment: archive.comment().trim().to_owned(),
             guessed_names: archive.guessed_names(),
+            read_only: if copy.is_some() { Some("an archive inside another can only be read") } else { archive.read_only() },
             page,
             folders: HashMap::from([(PathBuf::new(), Vec::new())]),
             root,
@@ -279,7 +284,11 @@ pub fn list(path: &Path, known: &[Arc<Index>], passwords: impl FnOnce() -> Vec<S
 /// This process's own folder for copies, and the file kept open that says it is alive.
 static OWN: OnceLock<Mutex<Option<(PathBuf, File)>>> = OnceLock::new();
 const LOCK: &str = ".lock";
-const MADE: &str = ".made";
+/// What is written down about a folder of copies goes beside it, where nothing unpacked can pass for it.
+const MADE: &str = "made";
+const FROM: &str = "from";
+/// A program may still have a copy open for this long after the window that opened it.
+const LEFT_ALONE: Duration = Duration::from_secs(24 * 60 * 60);
 
 fn copies() -> Option<PathBuf> {
     if cfg!(test) {
@@ -304,10 +313,10 @@ pub fn scratch() -> io::Result<PathBuf> {
     Ok(folder)
 }
 
-type Line = (PathBuf, u64, Option<std::time::SystemTime>);
+type Line = (PathBuf, u64, Option<SystemTime>);
 
 fn files_in(folder: &Path) -> Vec<Line> {
-    crate::jobs::snapshot(folder).into_iter().filter(|(path, _, _)| path.is_file() && path.file_name().is_none_or(|name| name != MADE)).collect()
+    crate::jobs::snapshot(folder).into_iter().filter(|(path, _, _)| path.is_file()).collect()
 }
 
 fn made_line((path, size, modified): &Line) -> String {
@@ -317,29 +326,28 @@ fn made_line((path, size, modified): &Line) -> String {
 
 /// Writes down how each copy came out, so that one somebody changed later is never deleted.
 pub fn note(folder: &Path) -> io::Result<()> {
-    let mut made = File::create(folder.join(MADE))?;
-    made.write_all(files_in(folder).iter().map(made_line).collect::<String>().as_bytes())
+    fs::write(folder.with_extension(MADE), files_in(folder).iter().map(made_line).collect::<String>())
 }
 
 /// Deletes the copies nobody changed, and what a copy cut short left. True when nothing is left.
 fn clean(folder: &Path, in_use: &[PathBuf]) -> bool {
     let mut empty = true;
     for item in fs::read_dir(folder).into_iter().flatten().flatten().map(|item| item.path()).filter(|item| item.is_dir()) {
-        if in_use.iter().any(|path| path.starts_with(&item)) {
+        let recent = item.with_extension(FROM).metadata().and_then(|from| from.modified()).is_ok_and(|at| at.elapsed().unwrap_or_default() < LEFT_ALONE);
+        if recent || in_use.iter().any(|path| path.starts_with(&item)) {
             empty = false;
             continue;
         }
-        let made = fs::read_to_string(item.join(MADE)).unwrap_or_default();
-        let known: std::collections::HashSet<&str> = made.lines().collect();
-        let changed: Vec<Line> = files_in(&item).into_iter().filter(|line| !made.is_empty() && !known.contains(made_line(line).trim_end_matches('\n'))).collect();
-        if changed.is_empty() {
-            empty &= fs::remove_dir_all(&item).is_ok();
-            continue;
+        // without the note the copy was cut short, and nobody got to see it
+        let made = fs::read_to_string(item.with_extension(MADE)).ok();
+        let known: std::collections::HashSet<&str> = made.iter().flat_map(|made| made.lines()).collect();
+        for line in files_in(&item).iter().filter(|line| made.is_none() || known.contains(made_line(line).trim_end_matches('\n'))) {
+            // the program that has it open may have saved it since the list was made
+            if stat(&line.0) == Some((line.1, line.2)) {
+                let _ = fs::remove_file(&line.0);
+            }
         }
-        empty = false;
-        for (path, _, _) in files_in(&item).iter().filter(|line| !changed.contains(line)) {
-            let _ = fs::remove_file(path);
-        }
+        empty &= files_in(&item).is_empty() && fs::remove_dir_all(&item).is_ok();
     }
     empty
 }
@@ -360,6 +368,166 @@ pub fn sweep(leaving: bool) {
             let _ = fs::remove_dir_all(&folder);
         }
     }
+}
+
+pub type Stat = (u64, Option<SystemTime>);
+
+pub fn stat(file: &Path) -> Option<Stat> {
+    file.metadata().ok().filter(fs::Metadata::is_file).map(|metadata| (metadata.len(), metadata.modified().ok()))
+}
+
+/// Where a copy that was opened came from. It is kept beside the copy, for when it is saved with no window left.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Origin {
+    /// The name of the copy, which stays when it goes back under another one.
+    pub copy: PathBuf,
+    pub archive: PathBuf,
+    /// The path inside the archive.
+    pub name: PathBuf,
+    pub page: Option<u32>,
+    /// What the archive held when it was copied.
+    pub was: Stat,
+    /// The last state of the copy that the person already decided about.
+    pub settled: Option<Stat>,
+}
+
+impl Origin {
+    pub fn write(&self, folder: &Path) -> io::Result<()> {
+        fs::write(folder.with_extension(FROM), serde_json::to_vec(self)?)
+    }
+}
+
+/// A copy opened from an archive that can take it back.
+#[derive(Clone, Debug)]
+pub struct Opened {
+    pub file: PathBuf,
+    pub origin: Origin,
+    last: Option<Stat>,
+    /// Held for a copy whose window is gone, so that no other window takes it.
+    _lock: Option<Arc<File>>,
+}
+
+impl Opened {
+    /// `folder` is where the copy was put.
+    pub fn read(folder: &Path, lock: Option<Arc<File>>) -> Option<Self> {
+        let mut origin: Origin = serde_json::from_slice(&fs::read(folder.with_extension(FROM)).ok()?).ok()?;
+        if origin.copy.file_name() != Some(origin.copy.as_os_str()) {
+            return None;
+        }
+        let file = folder.join(&origin.copy);
+        let now = stat(&file)?;
+        if origin.settled.is_none() {
+            let made = fs::read_to_string(folder.with_extension(MADE)).unwrap_or_default();
+            origin.settled = made.lines().any(|line| line == made_line(&(file.clone(), now.0, now.1)).trim_end_matches('\n')).then_some(now);
+        }
+        Some(Self { file, origin, last: None, _lock: lock })
+    }
+
+    /// Whether it was saved again. A program may write in several steps, so it has to look the same twice in a row.
+    pub fn saved(&mut self, now: Option<Stat>) -> bool {
+        let quiet = now.is_some() && now == self.last;
+        self.last = now;
+        quiet && now != self.origin.settled
+    }
+
+    /// The copy as it is now is being dealt with. Until that ends well, the next window has to offer it again.
+    pub fn settle(&mut self) {
+        self.origin.settled = stat(&self.file);
+    }
+
+    /// The person wants nothing done with the copy as it is now.
+    pub fn declined(&mut self) {
+        self.settle();
+        let _ = self.origin.write(self.folder());
+    }
+
+    /// The archive has it now, called `name`, as it was when it was `packed`.
+    pub fn went_back(&mut self, name: PathBuf, packed: Stat) {
+        self.origin.name = name;
+        self.origin.was = packed;
+        self.kept(packed);
+    }
+
+    /// Its content as of `safe` is somewhere else, so that copy can be cleaned. A later save, or whatever else is beside it, cannot.
+    pub fn kept(&mut self, safe: Stat) {
+        let same = stat(&self.file) == Some(safe);
+        if same {
+            self.origin.settled = Some(safe);
+        }
+        let _ = self.origin.write(self.folder());
+        if !same {
+            return;
+        }
+        let (size, modified) = safe;
+        let list = self.folder().with_extension(MADE);
+        let Ok(made) = fs::read_to_string(&list) else { return };
+        let own = self.file.display().to_string();
+        let others: String = made.lines().filter(|line| line.splitn(3, ' ').nth(2) != Some(&own)).map(|line| format!("{line}\n")).collect();
+        let _ = fs::write(&list, others + &made_line(&(self.file.clone(), size, modified)));
+    }
+
+    /// Follows what was renamed inside `archive`.
+    pub fn renamed(&mut self, archive: &Path, pairs: &[(PathBuf, PathBuf)]) {
+        if self.origin.archive != archive {
+            return;
+        }
+        let moved = pairs.iter().find_map(|(from, to)| self.origin.name.strip_prefix(from).ok().map(|rest| to.iter().chain(rest.iter()).collect::<PathBuf>()));
+        if let Some(name) = moved {
+            self.origin.name = name;
+            let _ = self.origin.write(self.folder());
+        }
+    }
+
+    fn folder(&self) -> &Path {
+        self.file.parent().expect("a copy is always in a folder of ours")
+    }
+
+    /// Puts a copy under a free name in the first of these folders that takes it.
+    pub fn save_apart(&self, folders: &[PathBuf]) -> io::Result<PathBuf> {
+        let name = self.file.file_name().unwrap_or_default().to_string_lossy();
+        let mut last = io::Error::from(io::ErrorKind::NotFound);
+        for folder in folders {
+            for number in 1.. {
+                let target = folder.join(if number == 1 { name.to_string() } else { winarchy_archive::names::numbered(&name, number, false) });
+                let mut made = match File::create_new(&target) {
+                    Ok(made) => made,
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => {
+                        last = error;
+                        break;
+                    }
+                };
+                match File::open(&self.file).and_then(|mut copy| io::copy(&mut copy, &mut made)).and_then(|_| made.sync_all()) {
+                    Ok(()) => {
+                        drop(made);
+                        let mark = |file: &Path| PathBuf::from(format!("{}:Zone.Identifier", file.display()));
+                        if let Ok(zone) = fs::read(mark(&self.file)) {
+                            let _ = fs::write(mark(&target), zone);
+                        }
+                        return Ok(target);
+                    }
+                    Err(error) => {
+                        drop(made);
+                        let _ = fs::remove_file(&target);
+                        last = error;
+                        break;
+                    }
+                }
+            }
+        }
+        Err(last)
+    }
+}
+
+/// The copies that windows already gone left open.
+pub fn abandoned() -> Vec<Opened> {
+    let mut left = Vec::new();
+    for folder in copies().and_then(|copies| fs::read_dir(copies).ok()).into_iter().flatten().flatten().map(|item| item.path()) {
+        let Ok(lock) = File::options().write(true).share_mode(0).open(folder.join(LOCK)) else { continue };
+        let lock = Arc::new(lock);
+        left.extend(fs::read_dir(&folder).into_iter().flatten().flatten().filter_map(|item| Opened::read(&item.path(), Some(lock.clone()))));
+    }
+    left
 }
 
 #[cfg(test)]
@@ -535,5 +703,145 @@ mod tests {
         println!("read {first:?}, then {:?}", started.elapsed() - first);
         assert_eq!((index.files, top.len(), deep.len()), (100_000, 100, 143));
         assert!(first < std::time::Duration::from_secs(5), "{first:?}");
+    }
+
+    fn opened(temp: &Temp) -> Opened {
+        let folder = temp.0.join("1");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("a.txt"), "alpha").unwrap();
+        note(&folder).unwrap();
+        let was = stat(&folder.join("a.txt")).unwrap();
+        Origin { copy: "a.txt".into(), archive: temp.0.join("x.zip"), name: "in/a.txt".into(), page: None, was, settled: None }.write(&folder).unwrap();
+        Opened::read(&folder, None).unwrap()
+    }
+
+    #[test]
+    fn a_saved_copy_is_offered_once_and_only_when_it_is_quiet() {
+        let temp = Temp::new("saved");
+        let mut copy = opened(&temp);
+        for _ in 0..3 {
+            assert!(!copy.saved(stat(&copy.file)));
+        }
+        fs::write(&copy.file, "half").unwrap();
+        assert!(!copy.saved(stat(&copy.file)));
+        fs::write(&copy.file, "whole thing").unwrap();
+        assert!(!copy.saved(stat(&copy.file)));
+        assert!(copy.saved(stat(&copy.file)));
+        // a program that replaces the file leaves it missing for a moment
+        assert!(!copy.saved(None) && !copy.saved(None));
+        copy.declined();
+        assert!(!copy.saved(stat(&copy.file)) && !copy.saved(stat(&copy.file)));
+        // and the answer outlives the window
+        let mut later = Opened::read(copy.folder(), None).unwrap();
+        assert!(!later.saved(stat(&later.file)) && !later.saved(stat(&later.file)));
+        fs::write(&later.file, "saved with no window").unwrap();
+        let mut found = Opened::read(copy.folder(), None).unwrap();
+        assert!(!found.saved(stat(&found.file)) && found.saved(stat(&found.file)));
+    }
+
+    #[test]
+    fn a_copy_never_offered_is_found_changed_by_the_next_window() {
+        let temp = Temp::new("found");
+        let copy = opened(&temp);
+        fs::write(&copy.file, "saved at the last moment").unwrap();
+        let mut found = Opened::read(copy.folder(), None).unwrap();
+        assert!(!found.saved(stat(&found.file)) && found.saved(stat(&found.file)));
+        assert!(!clean(&temp.0, &[]) && copy.file.exists());
+    }
+
+    #[test]
+    fn a_copy_whose_update_never_ended_is_offered_by_the_next_window() {
+        let temp = Temp::new("unfinished");
+        let mut copy = opened(&temp);
+        fs::write(&copy.file, "edited").unwrap();
+        copy.settle();
+        assert!(!copy.saved(stat(&copy.file)) && !copy.saved(stat(&copy.file)));
+        let mut next = Opened::read(copy.folder(), None).unwrap();
+        assert!(!next.saved(stat(&next.file)) && next.saved(stat(&next.file)));
+        copy.went_back("in/b.txt".into(), stat(&copy.file).unwrap());
+        let mut done = Opened::read(copy.folder(), None).unwrap();
+        assert!(!done.saved(stat(&done.file)) && !done.saved(stat(&done.file)));
+        assert_eq!((done.origin.name.as_path(), done.origin.was), (Path::new("in/b.txt"), stat(&copy.file).unwrap()));
+    }
+
+    #[test]
+    fn a_save_newer_than_what_went_back_is_never_cleaned() {
+        let temp = Temp::new("newer");
+        let mut copy = opened(&temp);
+        fs::write(&copy.file, "first").unwrap();
+        copy.settle();
+        let packed = stat(&copy.file).unwrap();
+        fs::write(&copy.file, "second, longer").unwrap();
+        copy.declined();
+        copy.went_back("in/a.txt".into(), packed);
+        assert_eq!(copy.origin.was, packed);
+        fs::remove_file(copy.folder().with_extension(FROM)).unwrap();
+        assert!(!clean(&temp.0, &[]));
+        assert_eq!(fs::read_to_string(&copy.file).unwrap(), "second, longer");
+    }
+
+    #[test]
+    fn an_opened_copy_follows_a_rename_of_its_archive_only() {
+        let temp = Temp::new("follows");
+        let mut copy = opened(&temp);
+        copy.origin.name = "in/a.txt".into();
+        let archive = copy.origin.archive.clone();
+        copy.renamed(Path::new("other.zip"), &[("in".into(), "out".into())]);
+        copy.renamed(&archive, &[("i".into(), "no".into())]);
+        assert_eq!(copy.origin.name, Path::new("in/a.txt"));
+        copy.renamed(&archive, &[("in".into(), "out".into())]);
+        copy.renamed(&archive, &[("out/a.txt".into(), "out/b.txt".into())]);
+        assert_eq!(copy.origin.name.as_os_str(), PathBuf::from("out").join("b.txt").as_os_str());
+        assert_eq!(Opened::read(copy.folder(), None).unwrap().origin.name, copy.origin.name);
+    }
+
+    #[test]
+    fn what_a_program_saved_beside_a_copy_is_never_cleaned() {
+        let temp = Temp::new("beside");
+        let mut copy = opened(&temp);
+        fs::write(&copy.file, "edited").unwrap();
+        let other = copy.folder().join("a-v2.txt");
+        fs::write(&other, "only here").unwrap();
+        copy.settle();
+        copy.went_back("in/a.txt".into(), stat(&copy.file).unwrap());
+        fs::remove_file(copy.folder().with_extension(FROM)).unwrap();
+        assert!(!clean(&temp.0, &[]));
+        assert!(!copy.file.exists());
+        assert_eq!(fs::read_to_string(other).unwrap(), "only here");
+    }
+
+    #[test]
+    fn an_archive_cannot_say_where_its_copy_came_from() {
+        let temp = Temp::new("forged");
+        let mine = temp.0.join("mine.txt");
+        fs::write(&mine, "mine").unwrap();
+        let forged = |copy: &Path| Origin { copy: copy.into(), archive: temp.0.join("x.zip"), name: "a.txt".into(), page: None, was: (0, None), settled: None };
+        let folder = temp.0.join("1");
+        fs::create_dir(&folder).unwrap();
+        for name in [".from", "from", "1.from"] {
+            fs::write(folder.join(name), serde_json::to_vec(&forged(&mine)).unwrap()).unwrap();
+        }
+        assert!(Opened::read(&folder, None).is_none());
+        for copy in [mine.as_path(), Path::new(r"..\mine.txt"), Path::new("..")] {
+            forged(copy).write(&folder).unwrap();
+            assert!(Opened::read(&folder, None).is_none(), "{copy:?}");
+        }
+    }
+
+    #[test]
+    fn a_copy_apart_never_lands_on_another_file() {
+        let temp = Temp::new("apart");
+        let copy = opened(&temp);
+        let to = temp.0.join("to");
+        fs::create_dir(&to).unwrap();
+        fs::write(to.join("a.txt"), "mine").unwrap();
+        let folders = [temp.0.join("missing"), to.clone()];
+        assert_eq!(copy.save_apart(&folders).unwrap(), to.join("a (2).txt"));
+        assert_eq!(copy.save_apart(&folders).unwrap(), to.join("a (3).txt"));
+        assert_eq!((fs::read_to_string(to.join("a.txt")).unwrap(), fs::read_to_string(to.join("a (2).txt")).unwrap()), ("mine".into(), "alpha".into()));
+        assert!(copy.save_apart(&folders[..1]).is_err());
+        fs::write(format!("{}:Zone.Identifier", copy.file.display()), "[ZoneTransfer]").unwrap();
+        let marked = copy.save_apart(&folders).unwrap();
+        assert_eq!(fs::read_to_string(format!("{}:Zone.Identifier", marked.display())).unwrap(), "[ZoneTransfer]");
     }
 }

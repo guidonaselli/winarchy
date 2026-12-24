@@ -137,6 +137,12 @@ const ES: &[(&str, &str)] = &[
     ("Extensions: hidden", "Extensiones: ocultas"),
     ("Fast copy: on", "Copia rápida: activada"),
     ("Fast copy: off", "Copia rápida: desactivada"),
+    ("Archives opened from other apps: show inside", "Comprimidos abiertos desde otras apps: ver adentro"),
+    ("Archives opened from other apps: extract there", "Comprimidos abiertos desde otras apps: extraer ahí"),
+    ("Use Files for archives", "Usar Files para comprimidos"),
+    ("Compressed archive", "Archivo comprimido"),
+    ("Files and archives", "Archivos y comprimidos"),
+    ("Files is in the list of Open with. To make it the default, choose it in Settings > Default apps from a session with Explorer", "Files ya está en «Abrir con». Para que sea la predeterminada, elegila en Configuración > Aplicaciones predeterminadas desde una sesión con Explorer"),
     ("Copying files", "Copiando archivos"),
     ("Show file extensions", "Mostrar extensiones de archivo"),
     ("Compress to zip", "Comprimir a zip"),
@@ -296,6 +302,8 @@ const ES: &[(&str, &str)] = &[
     ("Copied:", "Copiado:"),
     ("There is nothing in here", "Acá no hay nada"),
     ("That cannot be done inside an archive; extract it first", "Eso no se puede hacer dentro de un comprimido; extraelo primero"),
+    ("The changed copy stays in:", "La copia modificada queda en:"),
+    ("Several items here have that name: open the folder of the one you want", "Hay varios elementos con ese nombre: abrí la carpeta del que querés"),
     ("That cannot be dragged straight out of the archive: use Copy and paste it there", "Eso no se puede arrastrar directo desde el comprimido: usá Copiar y pegalo ahí"),
     ("A program usually needs the files that came with it.", "Un programa suele necesitar los archivos que vienen con él."),
     ("Open a program from the archive", "Abrir un programa del comprimido"),
@@ -336,6 +344,7 @@ const ES: &[(&str, &str)] = &[
     ("Replace", "Reemplazar"),
     ("Skip", "Omitir"),
     ("Saved passwords forgotten", "Claves guardadas olvidadas"),
+    ("The saved passwords were not deleted", "Las claves guardadas no se borraron"),
     ("Send the archive to the Recycle Bin if nothing fails", "Enviar el archivo a la Papelera si nada falla"),
     ("Send the originals to the Recycle Bin once checked", "Enviar los originales a la Papelera tras verificar"),
     ("Show the password", "Mostrar la clave"),
@@ -358,7 +367,38 @@ const ES: &[(&str, &str)] = &[
     ("The passwords differ", "Las claves no coinciden"),
     ("The test found errors", "La prueba encontró errores"),
     ("There is not enough space on the disk", "No hay espacio suficiente en el disco"),
+    ("This disk (FAT32) does not take files over 4 GB", "Este disco (FAT32) no acepta archivos de más de 4 GB"),
     ("Very large contents", "Contenido muy grande"),
+    ("An archive cannot go inside itself", "Un comprimido no puede ir adentro de sí mismo"),
+    ("Change the archive?", "¿Cambiar el comprimido?"),
+    ("It can take a while.", "Puede tardar un rato."),
+    ("It was opened from", "Se abrió desde"),
+    ("Add to the one that is already there", "Agregar al que ya está"),
+    ("Not now", "Ahora no"),
+    ("Save a copy apart", "Guardar una copia aparte"),
+    ("Saved:", "Guardado:"),
+    ("That archive is no longer there.", "Ese comprimido ya no está."),
+    ("The copy was not saved", "No se guardó la copia"),
+    ("The file was changed", "El archivo cambió"),
+    ("This archive can only be read", "Este comprimido solo se puede leer"),
+    ("Update in the archive", "Actualizar en el comprimido"),
+    ("Updated", "Actualizado"),
+    ("Nothing changed", "No cambió nada"),
+    ("Updating", "Actualizando"),
+    ("being added:", "el que agregás:"),
+    ("this means packing again", "esto vuelve a comprimir"),
+    ("that name is already in the archive", "ese nombre ya está en el comprimido"),
+    ("Windows does not accept that name", "Windows no acepta ese nombre"),
+    ("another program changed the archive meanwhile", "otro programa cambió el comprimido mientras tanto"),
+    ("the archive is read-only or another program is using it", "el comprimido es de solo lectura o lo está usando otro programa"),
+    ("it is no longer in the archive", "ya no está en el comprimido"),
+    ("it is split in parts", "está dividido en partes"),
+    ("it has several files with the same name", "tiene varios archivos con el mismo nombre"),
+    ("it is a program", "es un programa"),
+    ("something else comes before it in the file", "el archivo tiene otra cosa antes"),
+    ("only zip and 7z can be changed", "solo se pueden cambiar los zip y los 7z"),
+    ("Windows keeps it encrypted", "Windows lo tiene cifrado"),
+    ("an archive inside another can only be read", "un comprimido adentro de otro solo se puede leer"),
     ("Waiting for another window", "Esperando a otra ventana"),
     ("What was left out", "Lo que quedó afuera"),
     ("Windows Explorer cannot open a zip with this password; Files, 7-Zip and WinRAR can", "El Explorador de Windows no abre un zip con esta clave; Files, 7-Zip y WinRAR sí"),
@@ -372,11 +412,13 @@ const ES: &[(&str, &str)] = &[
     ("links are not extracted", "los enlaces no se extraen"),
     ("links are not followed", "los enlaces no se siguen"),
     ("more", "más"),
+    ("name is already taken in that folder", "nombre ya existe en esa carpeta"),
     ("names are already taken in that folder", "nombres ya existen en esa carpeta"),
     ("not a file or a folder", "no es un archivo ni una carpeta"),
     ("points outside the folder", "apunta fuera de la carpeta"),
     ("replaced", "reemplazados"),
     ("the originals stay, the archive could not be confirmed", "los originales quedan, no se pudo confirmar el archivo"),
+    ("the originals stay where they were", "los originales quedan donde estaban"),
     ("there now:", "hay ahora:"),
     ("waiting", "en espera"),
     ("skipped", "omitidos"),
@@ -482,12 +524,15 @@ mod tests {
 
     #[test]
     fn every_text_on_screen_has_its_spanish() {
-        let sources = [include_str!("main.rs"), include_str!("shell.rs"), include_str!("directory.rs"), include_str!("clipboard.rs"), include_str!("group.rs"), include_str!("archive_view.rs"), include_str!("jobs.rs")];
+        let sources = [include_str!("main.rs"), include_str!("shell.rs"), include_str!("directory.rs"), include_str!("clipboard.rs"), include_str!("group.rs"), include_str!("archive_view.rs"), include_str!("jobs.rs"), include_str!("edit.rs")];
         let mut missing: Vec<_> = sources.iter()
             .flat_map(|source| source.match_indices("tr(\"").chain(source.match_indices("command(\"")).chain(source.match_indices("button(\"")).map(|(at, mark)| &source[at + mark.len()..]))
             .filter_map(|rest| rest.split('"').next())
             .filter(|key| !ES.iter().any(|(known, _)| known == key))
             .collect();
+        let engine = include_str!("../../archive/src/edit.rs");
+        let reasons = engine.split("fn read_only").nth(1).and_then(|rest| rest.split("\n    }").next()).unwrap();
+        missing.extend(reasons.split("Some(\"").skip(1).filter_map(|rest| rest.split('"').next()).filter(|key| !ES.iter().any(|(known, _)| known == key)));
         missing.dedup();
         assert!(missing.is_empty(), "{missing:?}");
     }

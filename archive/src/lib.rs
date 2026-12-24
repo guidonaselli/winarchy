@@ -37,6 +37,8 @@ pub enum Error {
     /// The name of a part that is not beside the others.
     Missing(String),
     DiskFull,
+    /// What does not fit in one file of a FAT disk.
+    TooBig(String),
     Io(io::Error),
 }
 
@@ -52,6 +54,7 @@ impl fmt::Display for Error {
             Self::Unsupported(what) => write!(f, "not supported: {what}"),
             Self::Missing(part) => write!(f, "a part is missing: {part}"),
             Self::DiskFull => f.write_str("the disk is full"),
+            Self::TooBig(what) => write!(f, "this disk (FAT32) does not take files over 4 GB: {what}"),
             Self::Io(error) => error.fmt(f),
         }
     }

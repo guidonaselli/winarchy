@@ -4,19 +4,20 @@
 use crate::{
     Archive, Checked, Control, Error, Format, Nowhere, Result,
     archive::Reader,
-    create::{Items, Kind, Level, Options, Output, discard, seven_failure, seven_into, seven_methods, temporary_in, zip_failure, zip_into},
+    create::{Items, Kind, Level, Options, Output, discard, dos_time, external, seven_failure, seven_into, seven_methods, temporary_in, zip_failure, zip_into},
     detect, names,
     publish::{encrypted, replace},
     sevenz::{SevenZ, protected},
     zip::Zip,
 };
-use sevenz_rust2::{ArchiveEntry, ArchiveWriter, SourceReader};
+use sevenz_rust2::{ArchiveEntry, ArchiveWriter, NtTime, SourceReader};
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
     fs,
     io::{self, BufWriter, PipeReader, Read, Seek, SeekFrom, Take, Write},
     path::Path,
+    time::SystemTime,
 };
 use zip::ZipWriter;
 
@@ -279,7 +280,7 @@ fn edit_zip(zip: &Zip, plan: &Plan, edit: &Edit, file: &mut Output, temporary: &
     }
     counting.set(false);
     for name in &plan.folders {
-        main.add_directory(name, zip::write::SimpleFileOptions::default()).map_err(zip_failure)?;
+        main.add_directory(name, zip::write::SimpleFileOptions::default().last_modified_time(dos_time(Some(SystemTime::now()))).external_attributes(external(0x10))).map_err(zip_failure)?;
     }
     let list: Vec<_> = plan.add.iter().map(|&i| &edit.add.list[i]).collect();
     let options = Options { kind: Kind::Zip, level: edit.level, password, hide_names: false, part: None };
@@ -305,7 +306,13 @@ impl Read for Passing<'_> {
 fn edit_seven(seven: &SevenZ, plan: &Plan, edit: &Edit, file: &mut Output, passwords: &[String], control: &Control) -> Result<Vec<Vec<String>>> {
     let failed = |error| seven_failure(error, control);
     let check = || Ok(control.advance(0)?);
-    let old = &seven.archive;
+    let mut old = seven.archive.clone();
+    // tar.exe misreads a 7z where only some have attributes
+    for file in old.files.iter_mut().filter(|file| !file.has_windows_attributes) {
+        file.has_windows_attributes = true;
+        file.windows_attributes = if file.is_directory { 0x10 } else { 0x20 };
+    }
+    let old = &old;
     let opens = |block: usize| -> Result<Option<&str>> {
         if !seven.password.is_empty() {
             return Ok(Some(&seven.password));
@@ -367,7 +374,7 @@ fn edit_seven(seven: &SevenZ, plan: &Plan, edit: &Edit, file: &mut Output, passw
     }
     counting.set(false);
     for name in &plan.folders {
-        writer.push_archive_entry::<&[u8]>(ArchiveEntry { name: name.clone(), is_directory: true, ..Default::default() }, None).map_err(failed)?;
+        writer.push_archive_entry::<&[u8]>(ArchiveEntry { name: name.clone(), is_directory: true, has_windows_attributes: true, windows_attributes: 0x10, has_last_modified_date: true, last_modified_date: NtTime::now(), ..Default::default() }, None).map_err(failed)?;
     }
     let list: Vec<_> = plan.add.iter().map(|&i| &edit.add.list[i]).collect();
     // also what encrypts the list of names

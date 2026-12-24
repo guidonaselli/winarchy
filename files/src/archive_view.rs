@@ -3,14 +3,15 @@
 use std::{
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
-    sync::{Arc, atomic::Ordering},
+    sync::{Arc, Mutex, atomic::Ordering},
     time::{Duration, Instant},
 };
 use winarchy_archive::{Control, Format};
 use winarchy_archive::{Codec, Conflict, create::{Kind, Level}};
 use windows_reactor::*;
 
-use crate::inside::{self, Index};
+use crate::edit::{Change, Edit, same_time};
+use crate::inside::{self, Index, Opened};
 use crate::jobs::{self, Compress, End, Extract, Folder, Only, Question, Report, Shared, Then, Trouble, Work};
 use crate::style::*;
 use crate::directory::{Entry, format_time};
@@ -33,6 +34,9 @@ const INDEXES_KEPT: usize = 4;
 const DRAG_WAIT: Duration = Duration::from_millis(200);
 /// How long a selection has to last before it is unpacked only to be previewed.
 const PEEK_AFTER: Duration = Duration::from_millis(150);
+/// How often the copies opened from an archive are looked at.
+const WATCH_EVERY: Duration = Duration::from_secs(2);
+const OFFER_SETTLES: Duration = Duration::from_millis(600);
 /// Code pages of the names in old zips; the first is whatever the archive suggests.
 const PAGES: [(&str, Option<u32>); 10] = [
     ("Automatic names", None),
@@ -75,6 +79,12 @@ pub enum Msg {
     Pick(Pick, Option<usize>),
     Recent(PathBuf),
     Sized(u64, Option<(u64, u64)>),
+    /// Copies that a window already gone left open.
+    Found(Vec<Opened>),
+    /// A copy opened from an archive was saved.
+    /// A copy, and whether its archive is still there.
+    Saved(PathBuf, bool),
+    Apart(PathBuf, Option<inside::Stat>, Result<PathBuf, String>),
     Accept(Choice),
     Dismiss,
 }
@@ -96,6 +106,7 @@ pub enum Flag {
     HideNames,
     Each,
     More,
+    Into,
     Remember,
     OneByOne,
 }
@@ -116,6 +127,7 @@ pub enum Choice {
     Replace,
     Skip,
     KeepBoth,
+    Apart,
     Background,
     CancelAll,
 }
@@ -169,10 +181,21 @@ pub struct CompressTo {
     each: bool,
     recycle: bool,
     more: bool,
+    /// Add to the archive that already has that name.
+    into: bool,
     /// Files and bytes, once counted; `Some(None)` when something there cannot be read.
     size: Option<Option<(u64, u64)>>,
     sizing: u64,
     _counting: CancelOnDrop,
+}
+
+impl CompressTo {
+    /// The archive already there with that name, when these can be added to it.
+    fn there(&self) -> Option<PathBuf> {
+        let kind = KINDS.get(self.kind)?.1;
+        let archive = self.folder.join(format!("{}{}", self.name.trim(), jobs::extension(kind)));
+        (matches!(kind, Kind::Zip | Kind::SevenZ) && !self.each && self.part == 0 && archive.is_file()).then_some(archive)
+    }
 }
 
 /// The count stops with the dialog that asked for it.
@@ -200,6 +223,8 @@ pub enum Dialog {
     Asked(Box<Asked>),
     /// A program inside an archive, which may need the files that came with it.
     Program(PathBuf),
+    /// A copy that was saved, and whether its archive is still there to take it back.
+    Saved(PathBuf, bool),
     Close,
     Details(Vec<String>),
 }
@@ -246,6 +271,11 @@ pub struct Archives {
     /// The place being opened, known to be inside an archive but still not listed.
     unread: Option<PathBuf>,
     peek: Option<Peek>,
+    /// The copies opened from archives, looked at while the window is open.
+    opened: Arc<Mutex<Vec<Opened>>>,
+    watching: bool,
+    /// When the question about a saved copy came up, which nobody asked for.
+    offered: Option<Instant>,
     /// The drag under way carries no files, only a picture of them.
     ghost: bool,
 }
@@ -273,6 +303,11 @@ pub fn is_archive(path: &Path) -> bool {
         .any(|end| name.ends_with(end) && name.len() > end.len())
 }
 
+/// Whether what is dropped on it goes inside.
+pub fn takes_files(path: &Path) -> bool {
+    path.extension().is_some_and(|kind| ["zip", "7z"].iter().any(|known| kind.eq_ignore_ascii_case(known)))
+}
+
 /// Files that open as something else, and are or may hold an archive.
 pub fn may_be_archive(path: &Path) -> bool {
     let kinds = ["exe", "jar", "apk", "epub", "docx", "xlsx", "pptx", "odt", "ods", "odp", "xpi", "vsix", "nupkg", "whl", "001"];
@@ -280,7 +315,7 @@ pub fn may_be_archive(path: &Path) -> bool {
 }
 
 fn is_program(path: &Path) -> bool {
-    let kinds = ["exe", "com", "bat", "cmd", "msi", "scr", "ps1", "vbs", "js", "wsf", "hta", "lnk", "jar", "reg", "msc", "cpl", "pif", "vbe", "jse", "wsh", "url", "py", "pyw", "ahk"];
+    let kinds = ["exe", "com", "bat", "cmd", "msi", "scr", "ps1", "vbs", "js", "wsf", "hta", "chm", "msp", "msix", "msixbundle", "appx", "appxbundle", "appinstaller", "appref-ms", "lnk", "jar", "reg", "msc", "cpl", "pif", "vbe", "jse", "wsh", "url", "py", "pyw", "ahk"];
     path.extension().is_some_and(|kind| kinds.iter().any(|known| kind.eq_ignore_ascii_case(known)))
 }
 
@@ -308,7 +343,8 @@ pub fn with_saved(mut passwords: Vec<String>) -> Vec<String> {
 }
 
 fn recycle(paths: &[PathBuf]) -> bool {
-    shell::recycle(paths) == Ok(true)
+    // elsewhere Windows would delete them for good
+    paths.iter().all(|path| shell::has_recycle_bin(path)) && shell::recycle(paths) == Ok(true)
 }
 
 pub fn bytes(count: u64) -> String {
@@ -344,6 +380,7 @@ fn verb(work: &Work) -> &'static str {
         Work::Compress(_) => tr("Compressing"),
         Work::Test(_) => tr("Testing"),
         Work::Open(..) => tr("Opening"),
+        Work::Edit(_) => tr("Updating"),
     }
 }
 
@@ -375,6 +412,13 @@ fn outcome_of(work: &Work, report: Report, end: End) -> Option<Outcome> {
                 Work::Test(_) if report.problems.is_empty() => format!("{} · {}", report.sound, tr("checked, no errors")),
                 Work::Test(_) => tr("The test found errors").to_owned(),
                 Work::Open(..) => return None,
+                Work::Edit(edit) => {
+                    if report.skipped > 0 && report.touched.is_empty() {
+                        return Some(Outcome { heading: tr("Nothing changed").to_owned(), report, undo: None, sticky: false, at: Instant::now() });
+                    }
+                    let replaced = if report.replaced > 0 { format!(" · {} {}", report.replaced, tr("replaced")) } else { String::new() };
+                    format!("{} {}{replaced}", tr("Updated"), label_of(std::slice::from_ref(&edit.archive)))
+                }
             };
             (heading, false)
         }
@@ -402,6 +446,7 @@ fn absorb(into: &mut Report, more: Report) {
     into.recycled += more.recycled;
     into.sound += more.sound;
     into.index = more.index.or_else(|| into.index.take());
+    into.touched.extend(more.touched);
 }
 
 impl Explorer {
@@ -461,6 +506,105 @@ impl Explorer {
 
     pub fn acts_inside(&self) -> bool {
         self.view == Place::Folder && (self.archives.unread.as_ref() == Some(&self.path) || self.here().is_some())
+    }
+
+    pub fn extract_beside(&mut self, archive: PathBuf, context: &ComponentContext<Self>) {
+        self.submit(Work::Extract(Extract::here(vec![archive], Folder::Smart)), Report::default(), context);
+    }
+
+    /// Why the archive shown cannot be changed.
+    pub fn read_only_here(&self) -> Option<&'static str> {
+        self.here().and_then(|index| index.read_only)
+    }
+
+    pub fn changeable(&self) -> bool {
+        self.here().is_some_and(|index| index.read_only.is_none())
+    }
+
+    /// A change in the folder shown of the archive the window is inside of.
+    pub fn change_here(&self, change: Change) -> Option<Edit> {
+        let index = self.here()?;
+        Some(Edit { page: index.page, seen: index.stamp.clone(), ..Edit::new(index.disk.clone(), index.interior(&self.path).to_path_buf(), change) })
+    }
+
+    pub fn inside_path(&self, path: &Path) -> PathBuf {
+        self.here().map(|index| index.interior(path).to_path_buf()).unwrap_or_default()
+    }
+
+    pub fn edit_archive(&mut self, edit: Option<Edit>, context: &ComponentContext<Self>) -> bool {
+        let Some(edit) = edit else { return false };
+        let lower = |path: &Path| PathBuf::from(path.as_os_str().to_ascii_lowercase());
+        if matches!(&edit.change, Change::Add { sources, .. } if sources.iter().any(|source| lower(&edit.archive).starts_with(lower(source)))) {
+            self.status = tr("An archive cannot go inside itself").to_owned();
+            self.has_error = true;
+            return false;
+        }
+        // its copy could keep the archive open
+        self.archives.peek = None;
+        self.submit(Work::Edit(edit), Report::default(), context);
+        true
+    }
+
+    // What an edit that is over changes in the window, beyond saying so.
+    fn edited(&mut self, edit: &Edit, total: &Report, end: &End, context: &ComponentContext<Self>) {
+        let interior = |path: &PathBuf| path.strip_prefix(&edit.archive).map(Path::to_path_buf).unwrap_or_default();
+        match &edit.change {
+            Change::Update { copy, .. } => {
+                if let (End::Done, Some(name), Some(packed)) = (end, total.touched.first(), total.packed)
+                    && let Some(opened) = self.archives.opened.lock().unwrap().iter_mut().find(|opened| opened.file == *copy)
+                {
+                    opened.went_back(interior(name), packed);
+                }
+            }
+            Change::Rename(pairs) if matches!(end, End::Done) => {
+                self.archives.opened.lock().unwrap().iter_mut().for_each(|opened| opened.renamed(&edit.archive, pairs));
+            }
+            Change::Add { sources, recycle: true } if total.recycled > 0 => {
+                if matches!(clipboard::get_files(), Ok(Some((paths, true))) if paths == *sources) {
+                    self.clipboard.clear();
+                    clipboard::clear();
+                }
+            }
+            _ => {}
+        }
+        if self.view == Place::Folder && self.path.starts_with(&edit.archive) {
+            if self.prompt.is_none() && self.menu.is_none() && self.asking.is_none() {
+                self.revealing = total.touched.iter().filter(|path| path.parent() == Some(&self.path)).cloned().collect();
+            }
+            self.queue_load(self.path.clone(), context);
+        }
+    }
+
+    // Sleeps off the interface thread until a copy is saved, so that an idle window draws nothing.
+    fn watch_opened(&mut self, context: &ComponentContext<Self>) {
+        if self.archives.watching || self.archives.opened.lock().unwrap().is_empty() {
+            return;
+        }
+        self.archives.watching = true;
+        let opened = self.archives.opened.clone();
+        let _task = context.spawn_background(move |cancel| {
+            loop {
+                std::thread::sleep(WATCH_EVERY);
+                if cancel.is_cancelled() {
+                    return Message::Ignore;
+                }
+                let saved = opened.lock().unwrap().iter_mut().find_map(|opened| opened.saved(inside::stat(&opened.file)).then(|| (opened.file.clone(), opened.origin.archive.clone())));
+                if let Some((file, archive)) = saved {
+                    return Message::Archive(Msg::Saved(file, archive.is_file()));
+                }
+            }
+        });
+    }
+
+    fn with_opened<T>(&self, file: &Path, act: impl FnOnce(&mut Opened) -> T) -> Option<T> {
+        self.archives.opened.lock().unwrap().iter_mut().find(|opened| opened.file == file).map(act)
+    }
+
+    fn save_apart(&self, file: PathBuf, context: &ComponentContext<Self>) {
+        let Some(opened) = self.with_opened(&file, |opened| opened.clone()) else { return };
+        let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+        let folders: Vec<PathBuf> = opened.origin.archive.parent().map(Path::to_path_buf).into_iter().chain(home).collect();
+        let _task = context.spawn_background(move |_| Message::Archive(Msg::Apart(file, inside::stat(&opened.file), opened.save_apart(&folders).map_err(|error| error.to_string()))));
     }
 
     pub fn is_folder(&self, path: &Path) -> bool {
@@ -564,8 +708,23 @@ impl Explorer {
     pub fn open_from_inside(&mut self, path: PathBuf, context: &ComponentContext<Self>) {
         if is_program(&path) {
             self.open_dialog(Dialog::Program(path), context);
-        } else {
+            return;
+        }
+        if !self.changeable() {
             self.unpack_one(&path, Then::Open, context);
+            return;
+        }
+        // the copy already open may hold changes that are still to be saved
+        let name = self.inside_path(&path);
+        let shown = self.entries.iter().find(|entry| entry.path == path).map(|entry| (entry.size, entry.modified));
+        let open = self.here().zip(shown).and_then(|(index, (size, modified))| {
+            let same = |opened: &&Opened| opened.origin.archive == index.disk && opened.origin.name == name && opened.origin.was.0 == size && same_time(opened.origin.was.1, modified) && opened.file.is_file();
+            self.archives.opened.lock().unwrap().iter().find(same).map(|opened| opened.file.clone())
+        });
+        match open.map(|file| shell::open(&file)) {
+            Some(Err(error)) => (self.status, self.has_error) = (error, true),
+            Some(Ok(())) => {}
+            None => self.unpack_one(&path, Then::Edit, context),
         }
     }
 
@@ -605,7 +764,14 @@ impl Explorer {
                     self.submit(Work::Extract(work), Report::default(), context);
                 }
             }
-            found if self.archives.ghost && found.as_ref().is_none_or(|(x, y, ..)| *x < 0.0 || *y < 0.0 || *x >= self.window_width || *y >= self.window_height) => {
+            Some((_, _, name, _)) if self.changeable() => {
+                let folder = self.entries.iter().find(|entry| entry.is_directory && entry.name == name && !self.selected.contains(&entry.path)).map(|entry| self.inside_path(&entry.path));
+                if let Some(folder) = folder {
+                    let moved = self.chosen().iter().map(|path| (self.inside_path(path), folder.join(path.file_name().unwrap_or_default()))).collect();
+                    self.edit_archive(self.change_here(Change::Rename(moved)), context);
+                }
+            }
+            None if self.archives.ghost => {
                 self.status = tr("That cannot be dragged straight out of the archive: use Copy and paste it there").to_owned();
             }
             _ => {}
@@ -736,6 +902,10 @@ impl Explorer {
             total.folder = None;
             if matches!(end, End::Done) {
                 let done = match then {
+                    Then::Edit => made.first().map(|file| {
+                        self.archives.opened.lock().unwrap().extend(Opened::read(to, None));
+                        shell::open(file)
+                    }),
                     Then::Open => made.first().map(|file| shell::open(file)),
                     Then::Run(program) => Some(shell::open(&to.join(program))),
                     _ => Some(clipboard::set_files(&made, false)),
@@ -749,6 +919,9 @@ impl Explorer {
                     return;
                 }
             }
+        }
+        if let Work::Edit(edit) = work {
+            self.edited(edit, &total, &end, context);
         }
         let touched = !self.acts_inside() && total.made.iter().map(|(path, _)| path.clone()).chain(total.folder.clone()).chain(work.sources().iter().cloned()).any(|path| path.parent() == Some(&self.path) || path == self.path);
         let Some(mut outcome) = outcome_of(work, total, end) else {
@@ -849,6 +1022,31 @@ impl Explorer {
             return;
         }
         match message {
+            Msg::Found(left) => self.archives.opened.lock().unwrap().extend(left),
+            Msg::Saved(file, there) => {
+                self.archives.watching = false;
+                // asked about while its archive changes, the answer would be about a copy or a name that no longer holds
+                let archive = self.with_opened(&file, |opened| opened.origin.archive.clone());
+                let changing = self.archives.jobs.iter().any(|job| matches!(&job.work, Work::Edit(edit) if Some(&edit.archive) == archive.as_ref()));
+                let busy = changing || self.archives.dialog.is_some() || self.archives.hidden || !self.archives.asked.is_empty() || self.prompt.is_some() || self.menu.is_some() || self.asking.is_some() || self.editing_address;
+                if !busy {
+                    self.open_dialog(Dialog::Saved(file, there), context);
+                    self.archives.offered = Some(Instant::now());
+                    shell::flash_if_behind();
+                }
+            }
+            Msg::Apart(file, safe, result) => match result {
+                Ok(saved) => {
+                    self.with_opened(&file, |opened| safe.map(|safe| opened.kept(safe)));
+                    self.status = format!("{} {}", tr("Saved:"), saved.display());
+                    self.has_error = false;
+                }
+                Err(error) => {
+                    // it stays where it is, and is offered again the next time it is saved
+                    self.status = format!("{}: {error} · {}", tr("The copy was not saved"), file.display());
+                    self.has_error = true;
+                }
+            },
             Msg::Here(folder) if self.acts_inside() => {
                 if let Some((index, only)) = self.chosen_inside() {
                     let work = Extract { to: index.disk.parent().map(Path::to_path_buf), only: Some(only), page: index.page, ..Extract::here(vec![index.file.clone()], folder) };
@@ -936,7 +1134,7 @@ impl Explorer {
                     let items = winarchy_archive::create::gather(&counted, &control).ok();
                     Message::Archive(Msg::Sized(sizing, items.map(|items| (items.files, items.bytes))))
                 });
-                let dialog = CompressTo { sources, folder: self.path.clone(), name, kind, level, password: String::new(), repeat: String::new(), show: false, hide_names: false, part: 0, each: false, recycle: false, more: false, size: None, sizing, _counting: CancelOnDrop(counting) };
+                let dialog = CompressTo { sources, folder: self.path.clone(), name, kind, level, password: String::new(), repeat: String::new(), show: false, hide_names: false, part: 0, each: false, recycle: false, more: false, into: false, size: None, sizing, _counting: CancelOnDrop(counting) };
                 self.open_dialog(Dialog::Compress(dialog), context);
             }
             Msg::Sized(sizing, size) => {
@@ -948,11 +1146,10 @@ impl Explorer {
             }
             Msg::Forget => {
                 self.archives.passwords.clear();
-                if let Some(file) = saved_passwords() {
-                    let _ = std::fs::remove_file(file);
-                }
-                self.status = tr("Saved passwords forgotten").to_owned();
-                self.has_error = false;
+                let gone = saved_passwords().map_or(Ok(()), std::fs::remove_file);
+                let failed = gone.err().filter(|error| error.kind() != std::io::ErrorKind::NotFound);
+                self.has_error = failed.is_some();
+                self.status = failed.map_or_else(|| tr("Saved passwords forgotten").to_owned(), |error| format!("{}: {error}", tr("The saved passwords were not deleted")));
             }
             Msg::Tick => self.on_tick(context),
             Msg::Pause(id) => {
@@ -1021,6 +1218,7 @@ impl Explorer {
                 (Some(Dialog::Compress(dialog)), Flag::Each) => dialog.each = on,
                 (Some(Dialog::Compress(dialog)), Flag::Recycle) => dialog.recycle = on,
                 (Some(Dialog::Compress(dialog)), Flag::More) => dialog.more = on,
+                (Some(Dialog::Compress(dialog)), Flag::Into) => dialog.into = on,
                 (Some(Dialog::Asked(dialog)), Flag::Remember) => dialog.remember = on,
                 (Some(Dialog::Asked(dialog)), Flag::OneByOne) => {
                     dialog.picks = match &dialog.question {
@@ -1047,10 +1245,17 @@ impl Explorer {
                     dialog.to = path.to_string_lossy().into_owned();
                 }
             }
+            // a key or a click meant for what was there before the question came up
+            Msg::Accept(_) if matches!(self.archives.dialog, Some(Dialog::Saved(..))) && self.archives.offered.is_some_and(|at| at.elapsed() < OFFER_SETTLES) => {}
             Msg::Accept(choice) => self.accept(choice, context),
             Msg::Dismiss => {
                 match self.archives.dialog.take() {
                     Some(Dialog::Close) => shell::stay_open(),
+                    Some(Dialog::Saved(file, _)) => {
+                        self.with_opened(&file, Opened::declined);
+                        self.status = format!("{} {}", tr("The changed copy stays in:"), file.display());
+                        self.has_error = false;
+                    }
                     // what had already come out is still reported and can be undone
                     Some(Dialog::Asked(asked)) if !asked.before.made.is_empty() || matches!(asked.work, Work::Open(..)) => {
                         let asked = *asked;
@@ -1060,6 +1265,9 @@ impl Explorer {
                 }
                 self.tick(context);
             }
+        }
+        if self.archives.dialog.is_none() {
+            self.watch_opened(context);
         }
     }
 
@@ -1110,7 +1318,7 @@ impl Explorer {
                 let (level_label, level) = LEVELS[dialog.level.min(LEVELS.len() - 1)];
                 let locked = matches!(kind, Kind::Zip | Kind::SevenZ);
                 let name = dialog.name.trim().to_owned();
-                if !dialog.each && winarchy_archive::names::component(&name) != name || locked && !dialog.password.is_empty() && dialog.password != dialog.repeat && !dialog.show {
+                if !dialog.each && winarchy_archive::names::component(&name) != name || locked && !(dialog.into && dialog.there().is_some()) && !dialog.password.is_empty() && dialog.password != dialog.repeat && !dialog.show {
                     self.archives.dialog = Some(Dialog::Compress(dialog));
                     return;
                 }
@@ -1118,6 +1326,13 @@ impl Explorer {
                     saved.compress_format = label.to_owned();
                     saved.compress_level = level_label.to_owned();
                 });
+                if dialog.into && let Some(archive) = dialog.there() {
+                    let edit = Edit { level, ..Edit::new(archive, PathBuf::new(), Change::Add { sources: dialog.sources.clone(), recycle: dialog.recycle }) };
+                    if !self.edit_archive(Some(edit), context) {
+                        self.archives.dialog = Some(Dialog::Compress(dialog));
+                    }
+                    return;
+                }
                 let password = Some(dialog.password).filter(|password| locked && !password.is_empty());
                 let hide_names = kind == Kind::SevenZ && password.is_some() && dialog.hide_names;
                 let recycle_originals = dialog.recycle && shell::has_recycle_bin(&dialog.folder);
@@ -1137,17 +1352,23 @@ impl Explorer {
                     }
                     (Question::Suspicious { .. }, Work::Extract(extract)) => extract.trusted = true,
                     (Question::Damaged { .. }, Work::Extract(extract)) => extract.salvage = true,
-                    (Question::Conflicts { taken, .. }, Work::Extract(extract)) => {
+                    (Question::Repacks { .. }, Work::Edit(edit)) => edit.slow = true,
+                    (Question::Conflicts { taken, .. }, work) => {
                         let conflict = |index: usize| [Conflict::Replace, Conflict::Skip, Conflict::KeepBoth][index.min(2)];
-                        extract.conflict = Some(match choice {
+                        let all = Some(match choice {
                             Choice::Replace => Conflict::Replace,
                             Choice::Skip => Conflict::Skip,
                             _ => Conflict::KeepBoth,
                         });
-                        extract.choices = match &asked.picks {
+                        let choices = match &asked.picks {
                             Some(picks) if choice == Choice::Main => taken.iter().map(|taken| taken.path.clone()).zip(picks.iter().map(|&pick| conflict(pick))).collect(),
                             _ => HashMap::new(),
                         };
+                        match work {
+                            Work::Extract(extract) => (extract.conflict, extract.choices) = (all, choices),
+                            Work::Edit(edit) => (edit.conflict, edit.choices) = (all, choices),
+                            _ => {}
+                        }
                     }
                     _ => {}
                 }
@@ -1163,6 +1384,21 @@ impl Explorer {
                     self.unpack_one(&path, Then::Run(name), context);
                 } else if let Some(inner) = self.here().map(|index| index.interior(&path).to_path_buf()) {
                     self.unpack_copy(Only::default(), Then::Run(inner), context);
+                }
+            }
+            Dialog::Saved(file, there) => {
+                let Some(origin) = self.with_opened(&file, |opened| {
+                    opened.settle();
+                    opened.origin.clone()
+                }) else {
+                    return;
+                };
+                if there && choice == Choice::Main {
+                    let into = origin.name.parent().map(Path::to_path_buf).unwrap_or_default();
+                    let edit = Edit { page: origin.page, ..Edit::new(origin.archive, into, Change::Update { copy: file, name: origin.name, was: origin.was }) };
+                    self.edit_archive(Some(edit), context);
+                } else {
+                    self.save_apart(file, context);
                 }
             }
             Dialog::Close => {
@@ -1341,7 +1577,8 @@ impl Explorer {
             }
             Dialog::Compress(dialog) => {
                 let kind = KINDS[dialog.kind.min(KINDS.len() - 1)].1;
-                let locked = matches!(kind, Kind::Zip | Kind::SevenZ);
+                let there = dialog.there().is_some();
+                let locked = matches!(kind, Kind::Zip | Kind::SevenZ) && !(there && dialog.into);
                 let counted = dialog.size.map_or_else(|| tr("Counting…").to_owned(), |size| size.map_or_else(|| tr("Size unknown").to_owned(), |(files, size)| format!("{files} {} · {}", tr(if files == 1 { "file" } else { "files" }), bytes(size))));
                 let mut body = vec![note(format!("{} · {counted}", label_of(&dialog.sources)))];
                 if !dialog.each {
@@ -1349,6 +1586,9 @@ impl Explorer {
                     if winarchy_archive::names::component(dialog.name.trim()) != dialog.name.trim() {
                         body.push(wrapped_text(tr("That name cannot be used"), theme.map(Theme::urgent), 1).into());
                     }
+                }
+                if there {
+                    body.push(check(tr("Add to the one that is already there"), dialog.into, Flag::Into));
                 }
                 body.push(choose(tr("Format"), KINDS.iter().map(|(label, _)| (*label).to_owned()).collect(), dialog.kind, Pick::Format));
                 body.push(choose(tr("Level"), LEVELS.iter().map(|(label, _)| tr(label).to_owned()).collect(), dialog.level, Pick::Level));
@@ -1399,17 +1639,23 @@ impl Explorer {
                     let body = vec![note(format!("{}\n{why}", label_of(std::slice::from_ref(archive))))];
                     (tr("The archive is damaged").to_owned(), body, vec![cancel(tr("Cancel")), action(tr("Extract what can be read"), Choice::Main, true)])
                 }
+                Question::Repacks { archive, bytes: size } => {
+                    let body = vec![note(format!("{}: {} {}. {}", label_of(std::slice::from_ref(archive)), tr("this means packing again"), bytes(*size), tr("It can take a while.")))];
+                    (tr("Change the archive?").to_owned(), body, vec![cancel(tr("Cancel")), action(tr("Continue"), Choice::Main, true)])
+                }
                 Question::Conflicts { archive, taken } => {
-                    let mut body = vec![note(format!("{}: {} {}", label_of(std::slice::from_ref(archive)), taken.len(), tr("names are already taken in that folder")))];
+                    let mut body = vec![note(format!("{}: {} {}", label_of(std::slice::from_ref(archive)), taken.len(), tr(if taken.len() == 1 { "name is already taken in that folder" } else { "names are already taken in that folder" })))];
                     if taken.len() <= ONE_BY_ONE {
                         body.push(check(tr("Decide one by one"), asked.picks.is_some(), Flag::OneByOne));
                     }
                     let buttons = if let Some(picks) = &asked.picks {
                         let options: Vec<String> = ["Replace", "Skip", "Keep both"].iter().map(|label| tr(label).to_owned()).collect();
                         let rows: Vec<KeyedView> = taken.iter().zip(picks).enumerate().map(|(row, (taken, &pick))| {
-                            let there = taken.path.symlink_metadata().map(|there| format!("{}, {}", bytes(there.len()), format_time(there.modified().ok()))).unwrap_or_default();
+                            let old = taken.there.or_else(|| taken.path.symlink_metadata().ok().map(|there| (there.len(), there.modified().ok())));
+                            let there = old.map(|(size, modified)| format!("{}, {}", bytes(size), format_time(modified))).unwrap_or_default();
+                            let (now, new) = if taken.there.is_some() { (tr("in the archive:"), tr("being added:")) } else { (tr("there now:"), tr("in the archive:")) };
                             let coming = format!("{}, {}", bytes(taken.size), format_time(taken.modified));
-                            let heading = format!("{}\n{} {there}\n{} {coming}", label_of(std::slice::from_ref(&taken.path)), tr("there now:"), tr("in the archive:"));
+                            let heading = format!("{}\n{now} {there}\n{new} {coming}", label_of(std::slice::from_ref(&taken.path)));
                             KeyedView::new(row, choose(&heading, options.clone(), pick, Pick::Name(row)))
                         }).collect();
                         body.push(ScrollViewer::new().max_height(DIALOG_LIST_HEIGHT).content(StackPanel::new().spacing(ROW_GAP).keyed_children(rows)));
@@ -1423,6 +1669,17 @@ impl Explorer {
             Dialog::Program(path) => {
                 let body = vec![note(label_of(std::slice::from_ref(path))), note(tr("A program usually needs the files that came with it.").to_owned())];
                 (tr("Open a program from the archive").to_owned(), body, vec![cancel(tr("Cancel")), action(tr("Only this file"), Choice::OnlyThis, false), action(tr("Extract all and open"), Choice::Main, true)])
+            }
+            Dialog::Saved(file, there) => {
+                let archive = self.with_opened(file, |opened| opened.origin.archive.clone()).unwrap_or_default();
+                let mut body = vec![note(format!("{}\n{} {}", label_of(std::slice::from_ref(file)), tr("It was opened from"), label_of(std::slice::from_ref(&archive))))];
+                let mut buttons = vec![cancel(tr("Not now")), action(tr("Save a copy apart"), Choice::Apart, !there)];
+                if *there {
+                    buttons.push(action(tr("Update in the archive"), Choice::Main, true));
+                } else {
+                    body.push(note(tr("That archive is no longer there.").to_owned()));
+                }
+                (tr("The file was changed").to_owned(), body, buttons)
             }
             Dialog::Close => {
                 let body = vec![note(tr("Archive work is still running.").to_owned())];
@@ -1438,9 +1695,12 @@ impl Explorer {
             }
         };
         body.insert(0, title(&heading, foreground).into());
-        body.push(StackPanel::new().orientation(Orientation::Horizontal).spacing(ROW_GAP).horizontal_alignment(HorizontalAlignment::Right).keyed_children(buttons.into_iter().enumerate().map(|(index, button)| KeyedView::new(index, button))));
+        let room = self.window_width - 2.0 * WINDOW_MARGIN;
+        // in a narrow tile three long labels do not fit side by side
+        let (direction, side) = if room < DIALOG_WIDE { (Orientation::Vertical, HorizontalAlignment::Stretch) } else { (Orientation::Horizontal, HorizontalAlignment::Right) };
+        body.push(StackPanel::new().orientation(direction).spacing(ROW_GAP).horizontal_alignment(side).keyed_children(buttons.into_iter().enumerate().map(|(index, button)| KeyedView::new(index, button))));
         let card = Border::new()
-            .width(DIALOG_WIDE.min(self.window_width - 2.0 * WINDOW_MARGIN))
+            .width(DIALOG_WIDE.min(room))
             .horizontal_alignment(HorizontalAlignment::Center)
             .vertical_alignment(VerticalAlignment::Center)
             .corner_radius(CornerRadius::uniform(MENU_RADIUS))

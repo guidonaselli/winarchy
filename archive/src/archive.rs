@@ -16,7 +16,7 @@ use std::{
     os::windows::ffi::OsStrExt,
     path::Path,
 };
-use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetVolumeInformationW, GetVolumePathNameW};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -106,10 +106,22 @@ pub struct Request<'a> {
     pub records: &'a Path,
 }
 
-fn free_bytes(folder: &Path) -> Option<u64> {
+pub(crate) fn free_bytes(folder: &Path) -> Option<u64> {
     let wide: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
     let mut free = 0;
     (unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) } != 0).then_some(free)
+}
+
+/// The largest file the disk of `folder` takes, when that is a limit worth telling.
+pub(crate) fn largest_file(folder: &Path) -> Option<u64> {
+    let wide: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
+    let (mut root, mut system) = ([0u16; 512], [0u16; 32]);
+    use std::ptr::null_mut;
+    let known = unsafe {
+        GetVolumePathNameW(wide.as_ptr(), root.as_mut_ptr(), root.len() as u32) != 0
+            && GetVolumeInformationW(root.as_ptr(), null_mut(), 0, null_mut(), null_mut(), null_mut(), system.as_mut_ptr(), system.len() as u32) != 0
+    };
+    (known && String::from_utf16_lossy(&system).starts_with("FAT")).then_some(u32::MAX.into())
 }
 
 fn mark_of(archive: &Path) -> Option<Vec<u8>> {
@@ -235,6 +247,11 @@ impl Archive {
         }
         if free_bytes(request.destination).is_some_and(|free| free < cost.bytes) {
             return Err(Error::DiskFull);
+        }
+        if let Some(limit) = largest_file(request.destination)
+            && let Some((_, entry)) = self.entries().iter().enumerate().find(|&(i, e)| wanted[i] && e.size != crate::UNKNOWN && e.size > limit)
+        {
+            return Err(Error::TooBig(entry.shown.clone()));
         }
         let omitted = self.entries().iter().enumerate().filter(|&(i, _)| wanted[i]).filter_map(|(_, e)| Some((e.shown.clone(), e.skip?))).collect();
         let staging = Staging::new(request.destination, request.records)?;

@@ -19,12 +19,22 @@ const CF_UNICODETEXT: u32 = 13;
 const DROPEFFECT_COPY: u32 = 1;
 const DROPEFFECT_MOVE: u32 = 2;
 const DROPFILES_HEADER: usize = 20;
+const BUSY_TRIES: usize = 15;
 
 struct Open;
 
 impl Open {
     fn new() -> Result<Self, String> {
-        unsafe { OpenClipboard(None) }
+        // clipboard histories and remote desktops hold it for an instant after every change
+        let mut opened = unsafe { OpenClipboard(None) };
+        for _ in 0..BUSY_TRIES {
+            if opened.is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            opened = unsafe { OpenClipboard(None) };
+        }
+        opened
             .map(|()| Self)
             .map_err(|error| format!("{}: {error}", crate::i18n::tr("The clipboard is busy")))
     }

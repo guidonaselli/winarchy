@@ -17637,6 +17637,15 @@ impl windows_core::RuntimeType for ITextBox {
         windows_core::imp::ConstBuffer::for_interface::<Self>();
 }
 impl ITextBox {
+    pub(crate) fn SetIsSpellCheckEnabled(&self, value: bool) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetIsSpellCheckEnabled)(
+                windows_core::Interface::as_raw(self),
+                value,
+            )
+            .ok()
+        }
+    }
     pub(crate) fn Text(&self) -> windows_core::Result<String> {
         unsafe {
             let mut result__ = core::mem::zeroed();
@@ -17761,7 +17770,8 @@ pub struct ITextBox_Vtbl {
     pub SetTextWrapping:
         unsafe extern "system" fn(*mut core::ffi::c_void, TextWrapping) -> windows_core::HRESULT,
     IsSpellCheckEnabled: usize,
-    SetIsSpellCheckEnabled: usize,
+    pub SetIsSpellCheckEnabled:
+        unsafe extern "system" fn(*mut core::ffi::c_void, bool) -> windows_core::HRESULT,
     IsTextPredictionEnabled: usize,
     SetIsTextPredictionEnabled: usize,
     InputScope: usize,

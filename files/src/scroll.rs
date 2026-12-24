@@ -12,7 +12,7 @@ use windows::{
                 CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationScrollPattern, TreeScope_Descendants,
                 UIA_AutomationIdPropertyId, UIA_ButtonControlTypeId, UIA_ControlTypePropertyId, UIA_EditControlTypeId, UIA_IsScrollPatternAvailablePropertyId, UIA_NamePropertyId, UIA_ScrollPatternId,
             },
-            WindowsAndMessaging::{GetForegroundWindow},
+            WindowsAndMessaging::{GA_ROOT, GetAncestor, GetForegroundWindow, GetWindowThreadProcessId, WindowFromPoint},
             HiDpi::GetDpiForWindow,
         },
     },
@@ -20,6 +20,8 @@ use windows::{
 };
 
 const MARGIN: i32 = 4;
+/// How far a row's own parts are from it.
+const ROW_DEPTH: usize = 4;
 const NO_SCROLL: f64 = -1.0;
 
 // The list is virtualized and the toolkit exposes no scroll offset, so the item is found by name through
@@ -169,14 +171,24 @@ unsafe fn named_at(automation: &IUIAutomation, window: HWND, x: i32, y: i32) -> 
     }
 }
 
-// What lies under a screen point: its position in window DIPs, the accessible name of the element there and how far
+// What lies under a screen point of this window: its position in window DIPs, the accessible name of the element there and how far
 // down (0..1) the point sits within the largest element of that name, i.e. the whole row rather than its label.
 pub fn locate(x: i32, y: i32) -> Option<(f64, f64, String, f64)> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let window = GetForegroundWindow();
+        // another program, or another Files window, may show an item with the same name
+        let window = GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT);
+        let mut owner = 0;
+        GetWindowThreadProcessId(window, Some(&mut owner));
+        if owner != std::process::id() {
+            return None;
+        }
         let automation: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
-        let mut name = automation.ElementFromPoint(POINT { x, y }).ok()?.CurrentName().ok()?.to_string();
+        let under = automation.ElementFromPoint(POINT { x, y }).ok()?;
+        // a row's label may hide the extension, and then two rows read the same
+        let walker = automation.ControlViewWalker().ok()?;
+        let row = std::iter::successors(Some(under.clone()), |element| walker.GetParentElement(element).ok()).take(ROW_DEPTH).find(|element| element.CurrentAutomationId().is_ok_and(|id| id == crate::keys::ROW_ID));
+        let mut name = row.unwrap_or(under).CurrentName().ok()?.to_string();
         if name.is_empty() {
             // a row's icon and margins have no name of their own: they stand for the row
             name = named_at(&automation, window, x, y).unwrap_or_default();
