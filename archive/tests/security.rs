@@ -556,3 +556,19 @@ fn canceling_while_skipping_a_large_unwanted_entry_stops_the_extraction() {
 
     assert!(matches!(result, Err(Error::Canceled)), "{result:?}");
 }
+
+#[test]
+fn a_tar_header_naming_a_huge_long_name_is_refused_without_reading_it() {
+    let temp = Temp::new();
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(tar::EntryType::GNULongName);
+    header.set_size(1 << 30);
+    header.set_cksum();
+    let mut bytes = header.as_bytes().to_vec();
+    bytes.resize(bytes.len() + (8 << 20), b'a');
+    let archive = temp.file("a.tar", &bytes);
+
+    let result = Tar::open(&archive, Codec::Plain, &|| Ok(()));
+
+    assert!(matches!(&result, Err(Error::Damaged(why)) if why.contains("too large")), "{:?}", result.err());
+}

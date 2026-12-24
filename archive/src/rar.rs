@@ -698,9 +698,10 @@ impl Rar {
         // never say an extraction is whole when something asked for did not arrive
         let mut missing: Vec<usize> = left.iter().copied().filter(|&i| !self.entries[i].dir).collect();
         missing.sort_unstable();
+        let mut told: std::collections::HashSet<String> = damaged.iter().map(|d| d.name.clone()).collect();
         for index in missing {
             let name = &self.entries[index].shown;
-            if !damaged.iter().any(|d| &d.name == name) {
+            if told.insert(name.clone()) {
                 damaged.push(Damage { name: name.clone(), why: "it could not be read".into() });
             }
         }

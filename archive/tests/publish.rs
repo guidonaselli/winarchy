@@ -187,7 +187,9 @@ impl Killed {
 
     fn intend(&self, name: &str, index: usize) {
         fs::create_dir_all(&self.apart).unwrap();
-        self.log(serde_json::json!({ "Apart": [self.temp.dest.join(name), self.apart.join(index.to_string())] }));
+        let new = fs::metadata(self.staging.join(name)).unwrap();
+        let put = (new.len(), new.modified().unwrap());
+        self.log(serde_json::json!({ "Apart": [self.temp.dest.join(name), self.apart.join(index.to_string()), put] }));
     }
 
     fn set_apart(&self, name: &str, index: usize) {
@@ -352,4 +354,29 @@ fn a_file_edited_after_the_crash_stays_and_the_original_returns_beside_it() {
 
     assert_eq!(snapshot(&killed.temp.dest), tree(&[("a.txt", Some(b"edited a")), ("a (2).txt", Some(b"old a")), ("b.txt", Some(b"old b"))]));
     assert_eq!(snapshot(&killed.temp.records), tree(&[]));
+}
+
+#[test]
+fn an_entry_dated_after_the_crash_is_still_known_as_the_jobs_own() {
+    let killed = Killed::new();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+    fs::OpenOptions::new().write(true).open(killed.staging.join("a.txt")).unwrap().set_modified(later).unwrap();
+    killed.intend("a.txt", 0);
+    killed.set_apart("a.txt", 0);
+    killed.put_new("a.txt");
+
+    killed.assert_recovers_to(b"old a", b"old b");
+}
+
+#[test]
+fn a_journal_with_originals_set_aside_is_kept_when_another_drive_answers() {
+    let killed = Killed::new();
+    killed.intend("a.txt", 0);
+    fs::remove_dir_all(&killed.staging).unwrap();
+    fs::remove_dir_all(&killed.apart).unwrap();
+    let journal = fs::read_to_string(&killed.record).unwrap();
+
+    recover(&killed.temp.records);
+
+    assert_eq!(fs::read_to_string(&killed.record).unwrap(), journal);
 }

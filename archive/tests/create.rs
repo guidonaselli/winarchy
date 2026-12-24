@@ -828,3 +828,21 @@ fn gather_leaves_out_thumbnail_caches_and_folder_settings() {
     assert_eq!(items.list.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["src", "src/sub", "src/sub/kept.db"]);
     assert_eq!((items.files, items.bytes), (1, 4));
 }
+
+#[test]
+fn a_small_file_that_grows_past_the_big_limit_after_gathering_fails_the_zip() {
+    let _load = busy();
+    let temp = Temp::new();
+    let src = folder(&temp, "src");
+    let grown = put(&src, "log.txt", b"short");
+    let out = folder(&temp, "out");
+    let control = Control::default();
+    let items = create::gather(std::slice::from_ref(&src), &control).unwrap();
+    fs::write(&grown, vec![0; 33 << 20]).unwrap();
+
+    let result = create::create(&items, &out.join("a.zip"), &Options { kind: Kind::Zip, level: Level::Fast, password: None, hide_names: false }, &control);
+
+    let Err(Error::Io(error)) = result else { panic!("{result:?}") };
+    assert!(error.to_string().contains("changed while"), "{error}");
+    assert!(names_in(&out).is_empty());
+}

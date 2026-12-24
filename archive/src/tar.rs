@@ -2,8 +2,10 @@
 
 use crate::{Checked, Damage, Entry, Error, Result, Skip, Target, UNKNOWN, source::Source};
 use std::{
+    cell::Cell,
     io::{self, BufReader, Read, Write},
     path::Path,
+    rc::Rc,
     time::{Duration, UNIX_EPOCH},
 };
 
@@ -38,6 +40,28 @@ impl Codec {
             Self::Bz2 => Box::new(bzip2::read::MultiBzDecoder::new(file)),
         })
     }
+}
+
+/// The tar crate holds long names and extended headers whole: this bounds what it reads to find an entry.
+struct Metered<R>(R, Rc<Cell<u64>>);
+
+impl<R: Read> Read for Metered<R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if self.1.get() == 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "a header is far too large"));
+        }
+        let most = self.1.get().min(out.len() as u64) as usize;
+        let count = self.0.read(&mut out[..most])?;
+        self.1.set(self.1.get() - count as u64);
+        Ok(count)
+    }
+}
+
+const HEADERS: u64 = 4 << 20;
+
+/// What may be read to reach the entry after one of `size` bytes.
+fn past(size: u64) -> u64 {
+    size.saturating_add(511 + HEADERS)
 }
 
 fn read_failure(error: io::Error) -> Error {
@@ -99,15 +123,19 @@ impl Tar {
     pub fn open(path: &Path, codec: Codec, check: &dyn Fn() -> Result<()>) -> Result<Self> {
         let mut entries = Vec::new();
         let mut cut = None;
-        let mut archive = tar::Archive::new(Checked(codec.open(path)?, check));
+        let allowed = Rc::new(Cell::new(HEADERS));
+        let mut archive = tar::Archive::new(Metered(Checked(codec.open(path)?, check), allowed.clone()));
         for item in archive.entries().map_err(read_failure)? {
             check()?;
-            // shortcut: a header naming gigabytes is still read whole by the tar crate
             if entries.len() >= MOST {
                 return Err(Error::Unsupported("too many entries to list".into()));
             }
             match item {
-                Ok(item) => entries.push(entry_of(&item)),
+                Ok(item) => {
+                    let entry = entry_of(&item);
+                    allowed.set(past(entry.size));
+                    entries.push(entry);
+                }
                 Err(error) => {
                     cut = Some(error.to_string());
                     break;
@@ -151,12 +179,16 @@ impl Tar {
         }
         let Some(last) = (0..self.entries.len()).rev().find(|&i| wanted(i) && self.entries[i].skip.is_none()) else { return Ok(damaged) };
         let check = || target.check();
-        let mut archive = tar::Archive::new(Checked(reader, &check));
+        let allowed = Rc::new(Cell::new(HEADERS));
+        let mut archive = tar::Archive::new(Metered(Checked(reader, &check), allowed.clone()));
         let mut items = archive.entries().map_err(read_failure)?;
         for index in 0..=last {
             target.check()?;
             let entry = &self.entries[index];
-            let result = match items.next() {
+            let next = items.next();
+            // its data is read or skipped from here to the next header
+            allowed.set(past(entry.size));
+            let result = match next {
                 Some(Ok(mut item)) if wanted(index) && entry.skip.is_none() => {
                     if entry.dir {
                         target.directory(entry)

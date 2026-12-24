@@ -275,7 +275,11 @@ fn zip(list: &[&Item], file: &mut File, temporary: &Path, options: &Options, con
     // each small file becomes a zip of one entry on its own core, and is then copied as it is
     let small = |item: &&Item| -> Result<Vec<u8>> {
         let mut data = Vec::with_capacity(item.size as usize);
-        Counted::new(&item.path, control).take(item.size).read_to_end(&mut data)?;
+        // bounded, since a file that grew past it would be held whole in memory
+        Counted::new(&item.path, control).take(BIG + 1).read_to_end(&mut data)?;
+        if data.len() as u64 > BIG {
+            return Err(Error::Io(named(&item.path, io::Error::other("it changed while being packed"))));
+        }
         let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
         start(&mut writer, item, options, shrinks(&data), false)?;
         writer.write_all(&data)?;

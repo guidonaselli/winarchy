@@ -40,10 +40,17 @@ pub struct Published {
     pub skipped: usize,
 }
 
+type Stamp = (u64, std::time::SystemTime);
+
+fn stamp_of(path: &Path) -> Option<Stamp> {
+    path.symlink_metadata().ok().and_then(|m| Some((m.len(), m.modified().ok()?)))
+}
+
 #[derive(Serialize, Deserialize)]
 enum Line {
     Staging(PathBuf),
-    Apart(PathBuf, PathBuf),
+    /// Target, where its original waits, and what the job was about to put there.
+    Apart(PathBuf, PathBuf, Option<Stamp>),
     Done,
 }
 
@@ -181,7 +188,7 @@ impl Staging {
                     Conflict::Replace if same_kind => {
                         fs::create_dir_all(apart)?;
                         let old = apart.join(format!("{}", published.replaced));
-                        write_line(self.journal.as_mut().unwrap(), &Line::Apart(target.clone(), old.clone()))?;
+                        write_line(self.journal.as_mut().unwrap(), &Line::Apart(target.clone(), old.clone(), stamp_of(&source)))?;
                         move_new(&target, &old)?;
                         move_new(&source, &target)?;
                         published.replaced += 1;
@@ -244,7 +251,6 @@ fn roll_back(record: &Path, mut journal: &File, crashed: bool) {
     if journal.seek(SeekFrom::Start(0)).and_then(|_| journal.read_to_end(&mut text)).is_err() {
         return;
     }
-    let written = journal.metadata().and_then(|m| m.modified()).ok();
     let lines: Vec<Line> = text.split(|&b| b == b'\n').filter_map(|line| serde_json::from_slice(line).ok()).collect();
     let Some(staging) = lines.iter().find_map(|line| match line {
         Line::Staging(path) if ours(path, record, "") => Some(path.clone()),
@@ -261,16 +267,20 @@ fn roll_back(record: &Path, mut journal: &File, crashed: bool) {
     let mut apart = staging.clone().into_os_string();
     apart.push("-old");
     let apart = PathBuf::from(apart);
+    // originals were set aside and neither folder is here: another drive may be using the letter
+    if !done && !taken(&staging) && !taken(&apart) && lines.iter().any(|line| matches!(line, Line::Apart(..))) {
+        return;
+    }
     let mut clean = true;
     for (index, line) in lines.iter().enumerate().rev() {
-        let Line::Apart(target, old) = line else { continue };
+        let Line::Apart(target, old, put) = line else { continue };
         if done || !taken(old) || !old.starts_with(&apart) {
             continue;
         }
         // what the job put there goes back to staging before the original returns
         let destination = staging.parent().unwrap_or(&staging);
         let moved = target.strip_prefix(destination).is_ok_and(|inside| !taken(&staging.join(inside)));
-        let changed = crashed && written.is_some_and(|at| target.symlink_metadata().is_ok_and(|m| m.modified().is_ok_and(|m| m > at) || m.created().is_ok_and(|c| c > at)));
+        let changed = crashed && put.is_some() && stamp_of(target) != *put;
         if taken(target) && (!moved || changed) {
             // not ours, or edited since: the original comes back beside it
             let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
