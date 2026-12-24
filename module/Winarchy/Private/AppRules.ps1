@@ -581,6 +581,15 @@ function Write-WinarchyPlacementIndex {
     catch { Write-WinarchyWarn "Could not write the placement index: $($_.Exception.Message)" }
 }
 
+function Set-WinarchyAscPin {
+    param([string]$Text, [string]$Commit, [string]$Date, [string]$Sha256)
+    # only the [asc] table: every binary has a sha256 line of its own
+    [regex]::Replace($Text, '(?ms)^\[asc\].*?(?=^\[|\z)', {
+            param($section)
+            $section.Value -replace '(?m)^(commit = ")[^"]*', "`${1}$Commit" -replace '(?m)^(date = ")[^"]*', "`${1}$Date" -replace '(?m)^(sha256 = ")[^"]*', "`${1}$Sha256"
+        })
+}
+
 function Sync-WinarchyAsc {
     <#
       Refresca vendor/asc/applications.json desde upstream y muestra el diff por app.
@@ -591,7 +600,9 @@ function Sync-WinarchyAsc {
     $root = Get-WinarchyRoot
     $lock = Import-WinarchyToml -Path (Join-Path $root 'versions.lock.toml')
     $repo = $lock['asc']['repo']
-    $url = "https://raw.githubusercontent.com/$repo/master/applications.json"
+    try { $commit = (Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/commits/master" -ErrorAction Stop).sha }
+    catch { Write-WinarchyErr "Could not fetch ASC: $($_.Exception.Message)"; return }
+    $url = "https://raw.githubusercontent.com/$repo/$commit/applications.json"
 
     Write-WinarchyInfo "Fetching $url ..."
     $tmp = Join-Path ([System.IO.Path]::GetTempPath()) 'winarchy-asc.json'
@@ -634,8 +645,7 @@ function Sync-WinarchyAsc {
     Copy-Item $tmp (Get-WinarchyAscPath) -Force
     $lockPath = Join-Path $root 'versions.lock.toml'
     $text = Get-Content $lockPath -Raw -Encoding UTF8
-    $text = $text -replace '(?m)^(sha256 = ")[0-9a-f]{64}(")', "`${1}$newHash`${2}"
-    $text = $text -replace '(?m)^(date = ")\d{4}-\d{2}-\d{2}(")', "`${1}$(Get-Date -Format 'yyyy-MM-dd')`${2}"
+    $text = Set-WinarchyAscPin -Text $text -Commit $commit -Date (Get-Date -Format 'yyyy-MM-dd') -Sha256 $newHash
     Set-Content -Path $lockPath -Value $text -Encoding UTF8 -NoNewline
     Write-WinarchyOk 'ASC vendored. Run `winarchy theme set <name>` to recompile komorebi.json.'
 }

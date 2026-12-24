@@ -1,9 +1,9 @@
 # Versiones fijadas de los componentes core de Winarchy.
 # `winarchy update` NO actualiza estos componentes; solo `winarchy update --core`
 # los actualiza (y reescribe este archivo) tras revisar changelogs.
-# Fijado el 2026-06-09. Último repaso de dependencias: 2026-12-23
+# Fijado el 2026-06-09. Último repaso de dependencias: 2026-12-24
 # (YASB 2.0.9 -> 2.1.0 (se queda en 2.x: 3.0 no migra la config), AHK 2.0.33 -> 2.0.35,
-#  Flow, ShareX, komorebi, WezTerm y Everything ya al día.)
+#  Flow, ShareX, komorebi, WezTerm y Everything ya al día; ASC al último commit.)
 
 [core]
 komorebi = "0.1.41"
@@ -28,9 +28,9 @@ everything = "1.4.1.1032"
 # `winarchy rules sync`, que muestra el diff y no pisa config/komorebi/rules.toml.
 [asc]
 repo = "LGUG2Z/komorebi-application-specific-configuration"
-commit = "e647fc15970964777dedbb4ba79d5e8547d722fb"
-date = "2026-07-16"
-sha256 = "c4680fda08b7e188017ceabed65d2d7252e6a0c0a3e0933a00aa54638a3e4f50"
+commit = "eeade178136050c3c7b5447e3644995e00446867"
+date = "2026-12-24"
+sha256 = "651d7d418bc4776d15d010811c9912760486d97c0185912b32db1a1fe3a5c62a"
 
 [winget]
 # id de winget -> requerido (true = lo instala install.ps1)
