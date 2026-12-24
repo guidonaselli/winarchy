@@ -910,8 +910,9 @@ ToggleFlowScoped(prefix) {
 FallbackLauncher(prefix := '', *) {
     if FileExist(EnvGet('LOCALAPPDATA') '\FlowLauncher\Flow.Launcher.exe')
         return prefix = '' ? ToggleFlow() : ToggleFlowScoped(prefix)
-    if !PalClosed('all')
-        OpenPalette(WindowTarget(), false, 'all')
+    mode := prefix = '' ? 'all' : 'files'
+    if !PalClosed(mode) && !FullscreenInFront()
+        OpenPalette(WindowTarget(), false, mode)
 }
 
 DefaultBrowser() {
