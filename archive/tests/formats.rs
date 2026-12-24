@@ -158,6 +158,34 @@ fn oem_names_without_the_utf8_flag_decode() {
 }
 
 #[test]
+fn the_names_of_an_old_zip_can_be_read_in_another_code_page() {
+    let temp = Temp::new();
+    let mut zip = zip_of(&[("__.txt", b"x")], stored());
+    while let Some(at) = zip.windows(6).position(|w| w == b"__.txt") {
+        zip[at] = 0x93; // 日 in Shift JIS
+        zip[at + 1] = 0xFA;
+    }
+    let path = temp.file("a.zip", &zip);
+    let read = |page| Archive::open_in(&path, &[], false, page, &Control::default()).unwrap();
+    assert!(read(None).guessed_names());
+    let chosen = read(Some(932));
+    assert_eq!(chosen.entries()[0].shown, "日.txt");
+    extract(&temp, &chosen, &[]).unwrap();
+    assert_eq!(snapshot(&temp.dest), tree(&[("日.txt", Some(b"x"))]));
+
+    let plain = open(&temp.file("b.zip", &zip_of(&[("日.txt", b"x")], stored())));
+    assert!(!plain.guessed_names());
+}
+
+#[test]
+fn only_a_zip_gets_to_an_entry_without_reading_the_ones_before() {
+    let temp = Temp::new();
+    let files: &[(&str, &[u8])] = &[("a", &[1; 1000]), ("b", &[2; 10])];
+    assert_eq!(open(&temp.file("a.zip", &zip_of(files, stored()))).cost_to_reach(1), 10);
+    assert_eq!(open(&temp.file("a.tar", &raw_tar(files))).cost_to_reach(1), 1010);
+}
+
+#[test]
 fn a_zip64_with_more_than_65535_entries_lists_all_of_them() {
     let temp = Temp::new();
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));

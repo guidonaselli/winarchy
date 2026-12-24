@@ -701,17 +701,12 @@ pub fn icon(entry: &Entry) -> crate::icons::Icon {
 }
 
 pub fn properties(entry: &Entry) -> String {
-    format!(
-        "{}: {}
-{}: {}
-{}: {}",
-        tr("Path"),
-        entry.path.display(),
-        tr("Created"),
-        format_time(entry.created),
-        tr("Attributes"),
-        format_attributes(entry.attributes)
-    )
+    let mut lines = format!("{}: {}", tr("Path"), entry.path.display());
+    // an entry inside an archive has neither
+    if entry.created.is_some() {
+        lines.push_str(&format!("\n{}: {}\n{}: {}", tr("Created"), format_time(entry.created), tr("Attributes"), format_attributes(entry.attributes)));
+    }
+    lines
 }
 
 pub fn format_time(time: Option<std::time::SystemTime>) -> String {

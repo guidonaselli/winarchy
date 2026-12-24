@@ -3,6 +3,7 @@
 
 mod archive;
 pub mod create;
+pub mod edit;
 pub mod names;
 pub mod publish;
 pub mod rar;
@@ -14,6 +15,7 @@ pub mod zip;
 
 pub use archive::{Archive, Cost, Format, Request, Summary, detect};
 pub use publish::{Conflict, Layout, Published};
+pub use source::parts;
 pub use tar::Codec;
 
 use std::{
@@ -32,6 +34,8 @@ pub enum Error {
     WrongPassword,
     Damaged(String),
     Unsupported(String),
+    /// The name of a part that is not beside the others.
+    Missing(String),
     DiskFull,
     Io(io::Error),
 }
@@ -46,6 +50,7 @@ impl fmt::Display for Error {
             Self::WrongPassword => f.write_str("wrong password"),
             Self::Damaged(why) => write!(f, "the archive is damaged: {why}"),
             Self::Unsupported(what) => write!(f, "not supported: {what}"),
+            Self::Missing(part) => write!(f, "a part is missing: {part}"),
             Self::DiskFull => f.write_str("the disk is full"),
             Self::Io(error) => error.fmt(f),
         }
@@ -109,6 +114,11 @@ impl Control {
 
     pub fn canceled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
+    }
+
+    /// Another one that stops with this one and counts apart.
+    pub(crate) fn quiet(&self) -> Self {
+        Self { cancel: self.cancel.clone(), ..Default::default() }
     }
 
     /// The raw flag, for an encoder that polls one itself.

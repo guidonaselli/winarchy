@@ -1,14 +1,19 @@
 //! Making archives. The new file is deleted by Windows until it is whole, so a cancel, a failure or a
-//! crash leaves nothing, and it never replaces an existing one.
+//! crash leaves nothing, and it never replaces an existing one. Only a crash while a set of parts is being
+//! named can leave some of them.
 
-use crate::{Control, Error, Result, names, publish::move_beside, sevenz::memory_budget, tar::Codec};
+use crate::{Control, Error, Result, names, publish::{move_beside, move_new, taken}, sevenz::memory_budget, tar::Codec};
 use flate2::{Compress, Compression, FlushCompress};
 use rayon::prelude::*;
+use sevenz_rust2::{
+    ArchiveEntry, ArchiveWriter, EncoderConfiguration, EncoderMethod, Password, SourceReader,
+    encoder_options::{AesEncoderOptions, Lzma2Options},
+};
 use std::{
     collections::HashSet,
     fs::{self, File, Metadata},
     io::{self, BufWriter, Cursor, Read, Seek, SeekFrom, Write},
-    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
+    os::windows::{fs::{FileExt, OpenOptionsExt}, io::AsRawHandle},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU32, Ordering},
     time::{SystemTime, UNIX_EPOCH},
@@ -72,6 +77,8 @@ pub struct Options<'a> {
     pub password: Option<&'a str>,
     /// 7z only: the names are encrypted too.
     pub hide_names: bool,
+    /// Cuts the archive in files of this many bytes, when it does not fit in one.
+    pub part: Option<u64>,
 }
 
 /// Everything under `sources`, each under its own name. Links are left out.
@@ -135,38 +142,173 @@ fn doomed(file: &File, delete: bool) -> bool {
     unsafe { SetFileInformationByHandle(file.as_raw_handle(), FileDispositionInfo, (&raw const info).cast(), size_of_val(&info) as u32) != 0 }
 }
 
-/// Creates the archive at `destination`, or beside it with a number when that name is taken.
-/// The path returned is the one used.
-pub fn create(items: &Items, destination: &Path, options: &Options, control: &Control) -> Result<PathBuf> {
-    static COUNTER: AtomicU32 = AtomicU32::new(0);
-    let folder = destination.parent().ok_or_else(|| Error::Unsupported("there is no folder to write to".into()))?;
-    let temporary = folder.join(format!(".winarchy-new-{}-{}.tmp", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
-    let mut file = fs::OpenOptions::new().access_mode(GENERIC_READ | GENERIC_WRITE | DELETE).create_new(true).open(&temporary)?;
-    let deleting = doomed(&file, true);
-    let written = rayon::ThreadPoolBuilder::new()
-        .build()
-        .map_err(|e| Error::Io(io::Error::other(e)))
-        // its own pool: a paused job sleeps inside its threads
-        .and_then(|pool| pool.install(|| write(items, &mut file, &temporary, options, control)))
-        .and_then(|()| Ok(control.advance(0)?));
-    if let Err(error) = written {
-        drop(file);
-        if !deleting {
-            let _ = fs::remove_file(&temporary);
-        }
-        return Err(error);
-    }
-    if deleting && !doomed(&file, false) {
-        return Err(io::Error::last_os_error().into());
-    }
-    drop(file);
-    let name = destination.file_name().unwrap_or_default().to_string_lossy();
-    move_beside(&temporary, folder, &name, false).inspect_err(|_| {
-        let _ = fs::remove_file(&temporary);
-    })
+/// The new archive, in one file or in as many as it needs.
+pub(crate) struct Output {
+    temporary: PathBuf,
+    files: Vec<(PathBuf, File)>,
+    part: u64,
+    position: u64,
+    /// Windows deletes them all with this process until they are whole.
+    deleting: bool,
 }
 
-fn write(items: &Items, file: &mut File, temporary: &Path, options: &Options, control: &Control) -> Result<()> {
+impl Output {
+    fn new(temporary: &Path, part: Option<u64>) -> io::Result<Self> {
+        let mut output = Self { temporary: temporary.to_path_buf(), files: Vec::new(), part: part.unwrap_or(u64::MAX).max(1), position: 0, deleting: true };
+        output.grow()?;
+        Ok(output)
+    }
+
+    fn grow(&mut self) -> io::Result<()> {
+        let path = if self.files.is_empty() { self.temporary.clone() } else { self.temporary.with_extension(format!("{}.tmp", self.files.len())) };
+        let file = fs::OpenOptions::new().access_mode(GENERIC_READ | GENERIC_WRITE | DELETE).create_new(true).open(&path)?;
+        self.deleting &= doomed(&file, true);
+        self.files.push((path, file));
+        Ok(())
+    }
+
+    /// The files `write` made, or nothing at all when it fails or is canceled.
+    pub(crate) fn make<T: Send>(temporary: &Path, part: Option<u64>, control: &Control, write: impl FnOnce(&mut Self) -> Result<T> + Send) -> Result<(Vec<PathBuf>, T)> {
+        let mut output = Self::new(temporary, part)?;
+        let written = rayon::ThreadPoolBuilder::new()
+            .build()
+            .map_err(|e| Error::Io(io::Error::other(e)))
+            // its own pool: a paused job sleeps inside its threads
+            .and_then(|pool| pool.install(|| write(&mut output)))
+            .and_then(|value| Ok(control.advance(0).map(|()| value)?));
+        match written {
+            Ok(value) => Ok((output.keep()?, value)),
+            Err(error) => {
+                let (deleting, files) = (output.deleting, output.files);
+                let paths: Vec<PathBuf> = files.into_iter().map(|(path, _)| path).collect();
+                if !deleting {
+                    discard(&paths);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// The temporary files, closed, that from now on stay unless someone deletes them.
+    fn keep(self) -> io::Result<Vec<PathBuf>> {
+        let kept = !self.deleting || self.files.iter().all(|(_, file)| doomed(file, false));
+        let error = io::Error::last_os_error();
+        let paths = self.files.into_iter().map(|(path, _)| path).collect::<Vec<_>>();
+        if kept {
+            return Ok(paths);
+        }
+        discard(&paths);
+        Err(error)
+    }
+}
+
+impl Write for Output {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.is_empty() {
+            return Ok(0);
+        }
+        let index = (self.position / self.part) as usize;
+        while self.files.len() <= index {
+            self.grow()?;
+        }
+        let at = self.position % self.part;
+        let most = bytes.len().min(usize::try_from(self.part - at).unwrap_or(usize::MAX));
+        let count = self.files[index].1.seek_write(&bytes[..most], at)?;
+        self.position += count as u64;
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Seek for Output {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let target = match to {
+            SeekFrom::Start(at) => Some(at),
+            SeekFrom::Current(by) => self.position.checked_add_signed(by),
+            SeekFrom::End(by) => {
+                let last = self.files[self.files.len() - 1].1.metadata()?.len();
+                ((self.files.len() as u64 - 1) * self.part + last).checked_add_signed(by)
+            }
+        };
+        self.position = target.ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+        Ok(self.position)
+    }
+}
+
+pub(crate) fn discard(paths: &[PathBuf]) {
+    for path in paths {
+        let _ = fs::remove_file(path);
+    }
+}
+
+/// Names the parts `name.001`, `name.002`... beside whatever is there, never joining another set.
+fn move_parts(parts: &[PathBuf], folder: &Path, name: &str) -> Result<PathBuf> {
+    'names: for number in 1..=10_000 {
+        let base = if number == 1 { name.to_owned() } else { names::numbered(name, number, false) };
+        let start = format!("{base}.").to_lowercase();
+        for there in fs::read_dir(folder)? {
+            let there = there?.file_name().to_string_lossy().to_lowercase();
+            if there.strip_prefix(&start).is_some_and(|end| end.len() >= 3 && end.bytes().all(|b| b.is_ascii_digit())) {
+                continue 'names;
+            }
+        }
+        let to = |index: usize| folder.join(format!("{base}.{:03}", index + 1));
+        for (index, part) in parts.iter().enumerate() {
+            if let Err(error) = move_new(part, &to(index)) {
+                let lost = taken(&to(index));
+                for (back, part) in parts[..index].iter().enumerate() {
+                    if move_new(&to(back), part).is_err() {
+                        let _ = fs::remove_file(to(back));
+                    }
+                }
+                if lost {
+                    continue 'names;
+                }
+                return Err(error.into());
+            }
+        }
+        return Ok(to(0));
+    }
+    Err(Error::Unsupported(format!("too many copies of {name}")))
+}
+
+pub(crate) fn temporary_in(folder: &Path) -> PathBuf {
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    sweep(folder);
+    // Windows gives the same process number again, and a killed process leaves its file
+    let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |age| age.as_nanos());
+    folder.join(format!("{TEMPORARY}{}-{now:x}-{}.tmp", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)))
+}
+
+const TEMPORARY: &str = ".winarchy-new-";
+
+/// Deletes what a killed process left in the folder: over a day old and open nowhere.
+fn sweep(folder: &Path) {
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let ours = name.to_str().is_some_and(|name| name.starts_with(TEMPORARY) && name.ends_with(".tmp"));
+        let old = || entry.metadata().is_ok_and(|m| m.is_file() && m.modified().is_ok_and(|at| at.elapsed().is_ok_and(|age| age > std::time::Duration::from_secs(86_400))));
+        if ours && old() && File::options().read(true).share_mode(0).open(entry.path()).is_ok() {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Creates the archive at `destination`, or beside it with a number when that name is taken.
+/// The path returned is the one used, or the first when it was cut in parts.
+pub fn create(items: &Items, destination: &Path, options: &Options, control: &Control) -> Result<PathBuf> {
+    let folder = destination.parent().ok_or_else(|| Error::Unsupported("there is no folder to write to".into()))?;
+    let temporary = temporary_in(folder);
+    let (made, ()) = Output::make(&temporary, options.part, control, |output| write(items, output, &temporary, options, control))?;
+    let name = destination.file_name().unwrap_or_default().to_string_lossy();
+    let moved = if let [one] = &made[..] { move_beside(one, folder, &name, false) } else { move_parts(&made, folder, &name) };
+    moved.inspect_err(|_| discard(&made))
+}
+
+fn write(items: &Items, file: &mut Output, temporary: &Path, options: &Options, control: &Control) -> Result<()> {
     // gathered before the new file existed, so it is never part of itself
     let list: Vec<&Item> = items.list.iter().collect();
     match options.kind {
@@ -227,7 +369,7 @@ fn deflate_level(level: Level) -> u32 {
 
 // ---- zip ----
 
-fn zip_failure(error: zip::result::ZipError) -> Error {
+pub(crate) fn zip_failure(error: zip::result::ZipError) -> Error {
     match error {
         zip::result::ZipError::Io(error) => error.into(),
         other => Error::Io(io::Error::other(other)),
@@ -264,8 +406,14 @@ fn start<W: Write + Seek>(writer: &mut ZipWriter<W>, item: &Item, options: &Opti
     .map_err(zip_failure)
 }
 
-fn zip(list: &[&Item], file: &mut File, temporary: &Path, options: &Options, control: &Control) -> Result<()> {
+fn zip(list: &[&Item], file: &mut Output, temporary: &Path, options: &Options, control: &Control) -> Result<()> {
     let mut main = ZipWriter::new(BufWriter::with_capacity(BLOCK, file));
+    zip_into(&mut main, list, temporary, options, control)?;
+    main.finish().map_err(zip_failure)?.flush()?;
+    Ok(())
+}
+
+pub(crate) fn zip_into<W: Write + Seek>(main: &mut ZipWriter<W>, list: &[&Item], temporary: &Path, options: &Options, control: &Control) -> Result<()> {
     let level = options.level;
     let worth = |item: &Item| -> Result<bool> {
         let mut sample = vec![0; 1 << 16];
@@ -311,7 +459,7 @@ fn zip(list: &[&Item], file: &mut File, temporary: &Path, options: &Options, con
                 }
                 next += wave.len();
             } else {
-                start(&mut main, item, options, compress, true)?;
+                start(main, item, options, compress, true)?;
                 let mut input = Counted::new(&item.path, control);
                 let mut block = vec![0; BLOCK];
                 loop {
@@ -338,7 +486,6 @@ fn zip(list: &[&Item], file: &mut File, temporary: &Path, options: &Options, con
         }
         control.advance(0)?;
     }
-    main.finish().map_err(zip_failure)?.flush()?;
     Ok(())
 }
 
@@ -490,7 +637,7 @@ fn big(item: &Item, spool: &Path, level: Level, control: &Control) -> Result<Min
 
 // ---- 7z ----
 
-fn seven_failure(error: sevenz_rust2::Error, control: &Control) -> Error {
+pub(crate) fn seven_failure(error: sevenz_rust2::Error, control: &Control) -> Error {
     if control.canceled() {
         return Error::Canceled;
     }
@@ -500,33 +647,39 @@ fn seven_failure(error: sevenz_rust2::Error, control: &Control) -> Error {
     }
 }
 
-fn seven(list: &[&Item], file: &mut File, options: &Options, control: &Control) -> Result<()> {
-    use sevenz_rust2::{
-        ArchiveEntry, ArchiveWriter, EncoderConfiguration, EncoderMethod, Password, SourceReader,
-        encoder_options::{AesEncoderOptions, Lzma2Options},
-    };
-    let failed = |e| seven_failure(e, control);
-    let mut writer = ArchiveWriter::new(file).map_err(failed)?;
+pub(crate) fn seven_methods(level: Level, password: Option<&str>, control: &Control) -> Vec<EncoderConfiguration> {
     // level, block each core takes, and about what each core needs
-    let (level, chunk, per_core) = match options.level {
+    let (preset, chunk, per_core) = match level {
         Level::Store => (0, 0, 1),
         Level::Fast => (1, 4 << 20, 40 << 20),
         Level::Normal => (5, 8 << 20, 160 << 20),
         Level::Max => (9, 64 << 20, 1100_u64 << 20),
     };
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get() as u64);
-    let mut methods: Vec<EncoderConfiguration> = vec![if options.level == Level::Store {
+    let mut methods: Vec<EncoderConfiguration> = vec![if level == Level::Store {
         EncoderMethod::COPY.into()
     } else {
-        let mut lzma = Lzma2Options::from_level_mt(level, (memory_budget() / per_core).clamp(1, cores) as u32, chunk);
+        let mut lzma = Lzma2Options::from_level_mt(preset, (memory_budget() / per_core).clamp(1, cores) as u32, chunk);
         lzma.set_cancellation(control.flag());
         lzma.into()
     }];
-    if let Some(password) = options.password {
+    if let Some(password) = password {
         methods.insert(0, AesEncoderOptions::new(Password::from(password)).into());
     }
-    writer.set_content_methods(methods);
+    methods
+}
+
+fn seven(list: &[&Item], file: &mut Output, options: &Options, control: &Control) -> Result<()> {
+    let mut writer = ArchiveWriter::new(file).map_err(|e| seven_failure(e, control))?;
+    writer.set_content_methods(seven_methods(options.level, options.password, control));
     writer.set_encrypt_header(options.password.is_some() && options.hide_names);
+    seven_into(&mut writer, list, control)?;
+    writer.finish()?;
+    Ok(())
+}
+
+pub(crate) fn seven_into<W: Write + Seek>(writer: &mut ArchiveWriter<W>, list: &[&Item], control: &Control) -> Result<()> {
+    let failed = |e| seven_failure(e, control);
     let entry = |item: &Item| ArchiveEntry::from_path(&item.path, item.name.clone());
     for item in list.iter().filter(|i| i.dir || i.size == 0) {
         writer.push_archive_entry::<&[u8]>(entry(item), None).map_err(failed)?;
@@ -547,7 +700,6 @@ fn seven(list: &[&Item], file: &mut File, options: &Options, control: &Control) 
         writer.push_archive_entries(entries, readers).map_err(failed)?;
         next = end;
     }
-    writer.finish()?;
     Ok(())
 }
 
@@ -640,7 +792,7 @@ fn pack<W: Write>(list: &[&Item], out: W, control: &Control) -> Result<W> {
     Ok(tar.into_inner()?)
 }
 
-fn tar(list: &[&Item], file: &mut File, codec: Codec, level: Level, control: &Control) -> Result<()> {
+fn tar(list: &[&Item], file: &mut Output, codec: Codec, level: Level, control: &Control) -> Result<()> {
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get() as u64);
     let level = match level {
         Level::Store => Level::Fast,

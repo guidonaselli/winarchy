@@ -21,11 +21,15 @@ use windows_sys::Win32::{
 use zip::{DateTime, HasZipMetadata, ZipArchive, result::ZipError};
 
 pub struct Zip {
-    archive: ZipArchive<Source>,
+    pub(crate) archive: ZipArchive<Source>,
     pub entries: Vec<Entry>,
     pub comment: String,
     /// Names that appear more than once: only the last of each can be read.
     pub repeated: bool,
+    /// Some name does not say how it was written, so its letters are a guess.
+    pub guessed: bool,
+    /// The code page asked for, to read it again in the same way.
+    pub(crate) page: Option<u32>,
 }
 
 /// The old code page of this PC's language, even when Windows itself is set to UTF-8.
@@ -68,11 +72,15 @@ fn encode(page: u32, wide: &[u16]) -> Option<Vec<u8>> {
 
 /// Names without the UTF-8 flag are UTF-8 anyway, or else in the code page of the PC that packed them.
 pub(crate) fn decode(raw: &[u8]) -> String {
+    decode_in(raw, oem_page())
+}
+
+fn decode_in(raw: &[u8], page: u32) -> String {
     if let Ok(text) = std::str::from_utf8(raw) {
         return text.to_string();
     }
     let mut wide = vec![0u16; raw.len()];
-    let count = unsafe { MultiByteToWideChar(oem_page(), 0, raw.as_ptr(), raw.len() as i32, wide.as_mut_ptr(), wide.len() as i32) };
+    let count = unsafe { MultiByteToWideChar(page, 0, raw.as_ptr(), raw.len() as i32, wide.as_mut_ptr(), wide.len() as i32) };
     String::from_utf16_lossy(&wide[..count.max(0) as usize])
 }
 
@@ -112,14 +120,19 @@ fn failure(error: ZipError) -> Error {
 }
 
 impl Zip {
-    pub fn open(path: &Path) -> Result<Self> {
+    /// `page`: the code page for names that are not UTF-8, instead of the one of this PC.
+    pub fn open(path: &Path, page: Option<u32>) -> Result<Self> {
+        let asked = page;
+        let page = page.unwrap_or_else(oem_page);
+        let mut guessed = false;
         let source = Source::open(path)?;
         let archive = ZipArchive::new(source).map_err(failure)?;
         let mut entries = Vec::with_capacity(archive.len());
         let metadata = archive.metadata();
         for index in 0..archive.len() {
             let item = metadata.entry(index).map_err(failure)?;
-            let name = decode(item.name_raw());
+            guessed |= std::str::from_utf8(item.name_raw()).is_err();
+            let name = decode_in(item.name_raw(), page);
             let mut entry = Entry::new(&name, item.is_dir(), item.size());
             entry.packed = item.compressed_size();
             entry.encrypted = item.encrypted();
@@ -131,9 +144,9 @@ impl Zip {
             }
             entries.push(entry);
         }
-        let comment = names::shown(&decode(archive.comment()));
+        let comment = names::shown(&decode_in(archive.comment(), page));
         let repeated = archive.has_duplicate_names();
-        Ok(Self { archive, entries, comment, repeated })
+        Ok(Self { archive, entries, comment, repeated, guessed, page: asked })
     }
 
     /// The first password that opens `index`. A wrong ZipCrypto one passes 1 in 256 times, so it reads to the sum.

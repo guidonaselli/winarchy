@@ -1,6 +1,6 @@
 # End-to-end checks of the release build through UI Automation and real input.
-# Usage: pwsh -File tools/uitest.ps1 [-Only views,instance,bin,commands,copy,thumbs,handler,keys,archives]
-param([string[]]$Only = @('views', 'instance', 'bin', 'commands', 'copy', 'thumbs', 'handler', 'keys', 'archives'))
+# Usage: pwsh -File tools/uitest.ps1 [-Only views,instance,bin,commands,copy,thumbs,handler,keys,archives,inside]
+param([string[]]$Only = @('views', 'instance', 'bin', 'commands', 'copy', 'thumbs', 'handler', 'keys', 'archives', 'inside'))
 $ErrorActionPreference = 'Stop'
 $Only = $Only -split ','
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
@@ -179,6 +179,109 @@ try {
         Press (Need 'Terminar en segundo plano')
         $ended = $script:App.WaitForExit(120000)
         Check 'the window goes away and the process ends once the archive is whole' ($ended -and (Test-Path (Join-Path $root 'grande.7z'))) ''
+    }
+
+    Section 'inside' {
+        $root = Join-Path $Work 'inside'; $source = Join-Path $root 'origen'
+        New-Item -ItemType Directory -Force (Join-Path $source 'sub\vacia'), (Join-Path $root 'otro') | Out-Null
+        Set-Content (Join-Path $source 'nota.txt') 'texto de la nota'; Set-Content (Join-Path $source 'sub\c.txt') 'gamma'
+        Copy-Item "$env:SystemRoot\System32\where.exe" (Join-Path $source 'programa.exe')
+        $image = New-Object Drawing.Bitmap 200, 120; [Drawing.Graphics]::FromImage($image).Clear([Drawing.Color]::OrangeRed); $image.Save((Join-Path $source 'foto.png'))
+        $tar = "$env:SystemRoot\System32\tar.exe"
+        & $tar -C $source -a -cf (Join-Path $source 'interno.zip') sub
+        & $tar -C $source -a -cf (Join-Path $root 'cosas.zip') nota.txt foto.png programa.exe sub interno.zip
+        & $tar -C $source -cf (Join-Path $root 'cosas.tar') nota.txt sub
+        Set-Content (Join-Path $root 'roto.zip') 'esto no es un zip'
+        Remove-Item $source -Recurse
+        $copies = "$env:LOCALAPPDATA\winarchy\open"
+        $copied = { param($name) @(Get-ChildItem $copies -Recurse -Filter $name -ErrorAction SilentlyContinue) }
+        $settings = New-Settings; (Get-Content $settings -Raw).Replace('"hide_pane":true', '"hide_pane":false').Replace('"pinned":[]', "`"pinned`":[$((Join-Path $root 'otro') | ConvertTo-Json)]") | Set-Content $settings
+        Start-App $root $settings
+        Click (Need 'cosas.zip'); Keys '{ENTER}'
+        Check 'Enter on a zip goes inside it' ($null -ne (Find 'programa.exe')) ''
+        Click (Need 'foto.png'); Start-Sleep 2
+        Shot 'uitest-inside-zip.png'
+        Check 'an image is unpacked to be previewed' ((& $copied 'foto.png').Count -eq 1) ''
+        Click (Need 'nota.txt'); Start-Sleep 2
+        Check 'moving on deletes the copy of the preview' ((& $copied 'foto.png').Count -eq 0) ''
+        Shot 'uitest-inside-text.png'
+        Keys '{DEL}'; Start-Sleep 1
+        Check 'Delete inside an archive only explains itself' ($null -ne (Find 'Eso no se puede hacer dentro de un comprimido; extraelo primero')) ''
+        Keys '^+n'; Start-Sleep 1
+        Check 'a new folder is not offered inside' ($null -eq (Find 'Nombre de la carpeta nueva' 1)) ''
+        Click (Need 'nota.txt'); Keys '^c'; Start-Sleep 2
+        $held = @([Windows.Forms.Clipboard]::GetFileDropList())
+        Check 'Ctrl+C puts a real copy in the clipboard' ($held.Count -eq 1 -and (Get-Content $held[0]) -eq 'texto de la nota') "$held"
+        Click (Need 'nota.txt'); Keys '+{F10}'; Shot 'uitest-inside-menu.png'; Keys '{ESC}'
+        Click (Need 'sub'); Keys '{ENTER}'
+        Check 'a folder inside opens' ($null -ne (Find 'c.txt')) ''
+        Keys '%{UP}'; Start-Sleep 1
+        Check 'Alt+Up goes back to the top of the archive' ($null -ne (Find 'programa.exe')) ''
+        Click (Need 'interno.zip'); Keys '{ENTER}'; Start-Sleep 2
+        Shot 'uitest-inside-nested.png'
+        Click (Need 'sub'); Keys '{ENTER}'
+        Check 'an archive inside another opens too' ($null -ne (Find 'c.txt')) ''
+        Keys '%{UP}%{UP}'; Start-Sleep 1
+        Click (Need 'sub'); Keys '^e'; Start-Sleep 2
+        Check 'extracting what is selected leaves it beside the archive' ((Test-Path (Join-Path $root 'sub\c.txt')) -and -not (Test-Path (Join-Path $root 'nota.txt'))) "$(Get-ChildItem $root -Recurse | ForEach-Object Name)"
+        Shot 'uitest-inside-extracted.png'
+        Click (Need 'programa.exe'); Keys '{ENTER}'
+        Check 'a program asks before running' ($null -ne (Find 'Extraer todo y abrir')) ''
+        Shot 'uitest-inside-program.png'; Keys '{ESC}'
+        $from = (Need 'nota.txt').Current.BoundingRectangle; $to = (Need 'otro').Current.BoundingRectangle
+        $x, $y = [int]($from.X + 20), [int]($from.Y + $from.Height / 2)
+        [void][Win]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 300; [Win]::mouse_event(2, 0, 0, 0, 0); Start-Sleep -Milliseconds 200
+        foreach ($step in 1..20) { [void][Win]::SetCursorPos([int]($x + ($to.X + 20 - $x) * $step / 20), [int]($y + ($to.Y + $to.Height / 2 - $y) * $step / 20)); Start-Sleep -Milliseconds 60 }
+        Shot 'uitest-inside-drag.png'
+        [Win]::mouse_event(4, 0, 0, 0, 0); Start-Sleep 3
+        Check 'dragging to a pinned folder extracts there' (Test-Path (Join-Path $root 'otro\nota.txt')) ''
+        Check 'the archive keeps everything' (@(& $tar -tf (Join-Path $root 'cosas.zip')).Count -ge 5) ''
+        [void][Win]::SetForegroundWindow($script:App.MainWindowHandle)
+        $before = Get-Date
+        Click (Need 'nota.txt'); Keys '{ENTER}'; Start-Sleep 3
+        $opened = @(& $copied 'nota.txt' | Where-Object IsReadOnly)
+        Check 'a document opens from a read-only copy' ($opened.Count -eq 1) "$($opened.FullName)"
+        # Windows without a program for .txt asks for one, and that window keeps the focus
+        Get-Process OpenWith -ErrorAction SilentlyContinue | Where-Object StartTime -gt $before | Stop-Process
+        [void][Win]::SetForegroundWindow($script:App.MainWindowHandle); Start-Sleep 1
+        Keys '%{UP}'; Start-Sleep 1
+        Check 'Alt+Up at the top leaves the archive' ($null -ne (Find 'cosas.tar')) ''
+        Click (Need 'cosas.tar'); Keys '{ENTER}'
+        Check 'a tar opens the same way' ($null -ne (Find 'nota.txt')) ''
+        Shot 'uitest-inside-tar.png'
+        Keys '%{UP}'; Start-Sleep 1
+        Click (Need 'roto.zip'); Keys '{ENTER}'; Start-Sleep 2
+        Shot 'uitest-inside-broken.png'
+        Check 'and says why in Spanish' ($null -ne (Find 'roto.zip: No se puede con este archivo: no es un comprimido conocido')) ''
+        Check 'what is not an archive leaves the window where it was' ($null -ne (Find 'cosas.tar')) ''
+        $bytes = New-Object byte[] (12MB); (New-Object Random 7).NextBytes($bytes); [IO.File]::WriteAllBytes((Join-Path $root 'grande.bin'), $bytes)
+        Keys '{F5}'; Start-Sleep 1
+        Click (Need 'grande.bin'); Keys '^k'; Click (Need 'Más opciones')
+        Click (Field 'Dividir en partes' 'ComboBox'); Keys '{DOWN}{ENTER}'; Shot 'uitest-parts-dialog.png'
+        Press (Need 'Comprimir'); Start-Sleep 3
+        $made = @(Get-ChildItem $root -Filter 'grande.zip*' | ForEach-Object Name)
+        Check 'a big file is split in parts' (($made -join ' ') -eq 'grande.zip.001 grande.zip.002') "$made"
+        Shot 'uitest-parts-made.png'
+        Click (Need 'grande.zip.001'); Keys '{ENTER}'
+        Check 'the first part opens the whole set' ($null -ne (Find 'grande.bin') -and $null -ne (Find 'Extraer aquí')) ''
+        Keys '%{UP}'; Start-Sleep 1
+        Rename-Item (Join-Path $root 'grande.zip.002') 'otra.bin'
+        Click (Need 'grande.zip.001'); Keys '{ENTER}'; Start-Sleep 2
+        Shot 'uitest-parts-missing.png'
+        Check 'a missing part is said and nothing opens' ($null -ne (Find 'cosas.tar') -and $null -eq (Find 'Extraer aquí' 1)) ''
+        [void]$script:App.CloseMainWindow(); [void]$script:App.WaitForExit(10000)
+        $theirs = if (Test-Path -LiteralPath $held[0]) { 1 } else { 0 }
+        Check 'closing keeps what the clipboard holds' ($theirs -eq 1) "$held"
+        $names = Join-Path $PSScriptRoot '..\..\archive\tests\fixtures\rar\encrypted-headers.rar'
+        if (Test-Path $names) {
+            Copy-Item $names (Join-Path $root 'oculto.rar')
+            Start-App (Join-Path $root 'oculto.rar') $settings
+            Check 'a RAR with hidden names asks for the password' ($null -ne (Find 'Recordar en esta PC' 8)) ''
+            Shot 'uitest-inside-password.png'
+            Set-Clipboard ('clave-' + [char]0xF1); Keys '^v'; Keys '{ENTER}'; Start-Sleep 2
+            Shot 'uitest-inside-rar.png'
+            Check 'and shows what is inside with it' ($null -eq (Find 'Recordar en esta PC' 1) -and $null -ne (Find 'Extraer aquí')) ''
+        }
     }
 
     Section 'views' {

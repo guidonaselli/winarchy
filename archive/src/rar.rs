@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
-        Mutex, OnceLock,
+        Mutex, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -32,16 +32,17 @@ use windows_sys::Win32::{
     },
     Storage::FileSystem::{FILE_GENERIC_EXECUTE, FILE_GENERIC_READ},
     System::{
+        Diagnostics::Debug::{GetErrorMode, SEM_FAILCRITICALERRORS, SetErrorMode},
         JobObjects::{
-            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
+            CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
         },
         Pipes::CreatePipe,
         Threading::{
             CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, EXTENDED_STARTUPINFO_PRESENT, InitializeProcThreadAttributeList,
-            LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, ResumeThread,
+            LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, ResumeThread,
             WaitForSingleObject,
-            STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
+            STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute,
         },
     },
 };
@@ -93,6 +94,10 @@ enum Failure {
 struct Reply {
     stopped: Option<Failure>,
     failed: Vec<(usize, Failure)>,
+    /// The last volume says that another one follows.
+    more: bool,
+    /// How many of the volumes given are of this archive.
+    used: usize,
 }
 
 mod frame {
@@ -185,7 +190,7 @@ impl Cursor {
     }
 }
 
-fn serve(volumes: Vec<File>, ask: Ask, out: &Out) -> std::result::Result<Vec<(usize, Failure)>, Failure> {
+fn serve(volumes: Vec<File>, ask: Ask, out: &Out) -> std::result::Result<Reply, Failure> {
     let password = ask.password.as_deref().map(str::as_bytes);
     let cursor = Mutex::new(Cursor { next: 0, current: None });
     let members: OnceLock<Vec<(Member, Vec<u8>)>> = OnceLock::new();
@@ -212,6 +217,10 @@ fn serve(volumes: Vec<File>, ask: Ask, out: &Out) -> std::result::Result<Vec<(us
     let mut parsed = Vec::new();
     for file in volumes {
         parsed.push(rars::ArchiveReader::read_reader_with_options(file, options).map_err(|e| told(&e, None, false))?);
+        // what an older set left beside a whole archive is not part of it
+        if parsed.last().and_then(rars::Archive::has_next_volume) == Some(false) {
+            break;
+        }
     }
     let members = members.get_or_init(|| list(&parsed));
     let broken = |e: io::Error| Failure::Damaged { name: None, why: e.to_string() };
@@ -220,7 +229,7 @@ fn serve(volumes: Vec<File>, ask: Ask, out: &Out) -> std::result::Result<Vec<(us
             let json = serde_json::to_vec(member).map_err(|e| broken(e.into()))?;
             send(&mut *out.borrow_mut(), frame::MEMBER, &json).map_err(broken)?;
         }
-        return Ok(Vec::new());
+        return Ok(Reply { more: parsed.last().and_then(rars::Archive::has_next_volume) == Some(true), used: parsed.len(), ..Reply::default() });
     };
     let wanted: HashSet<usize> = wanted.into_iter().collect();
     // shortcut: what is not wanted is decoded anyway, `extract_with_control` could skip it when not solid
@@ -248,7 +257,7 @@ fn serve(volumes: Vec<File>, ask: Ask, out: &Out) -> std::result::Result<Vec<(us
         };
         return Err(Failure::Damaged { name, why: "the archive is cut short".into() });
     }
-    Ok(failed)
+    Ok(Reply { failed, ..Reply::default() })
 }
 
 /// The reader's whole life: what to do, and the handles of the volumes, arrive by standard input.
@@ -259,8 +268,8 @@ pub fn worker() {
     let volumes = ask.volumes.iter().map(|&h| unsafe { File::from_raw_handle(h as _) }).collect();
     let out: Out = Rc::new(RefCell::new(BufWriter::with_capacity(1 << 20, unsafe { File::from_raw_handle(io::stdout().as_raw_handle()) })));
     let reply = match serve(volumes, ask, &out) {
-        Ok(failed) => Reply { stopped: None, failed },
-        Err(stopped) => Reply { stopped: Some(stopped), failed: Vec::new() },
+        Ok(reply) => reply,
+        Err(stopped) => Reply { stopped: Some(stopped), ..Reply::default() },
     };
     let mut out = out.borrow_mut();
     let _ = send(&mut *out, frame::END, &serde_json::to_vec(&reply).unwrap_or_default());
@@ -312,7 +321,8 @@ fn container(program: &Path) -> io::Result<PSID> {
             .and_then(|()| win32(SetNamedSecurityInfoW(path.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, std::ptr::null_mut(), std::ptr::null_mut(), new, std::ptr::null_mut())));
         LocalFree(new.cast());
         LocalFree(descriptor);
-        if let Err(error) = granted {
+        // under Program Files every container reads the program already, and its permissions are not ours to change
+        if let Err(error) = granted && error.kind() != io::ErrorKind::PermissionDenied {
             FreeSid(sid);
             return Err(error);
         }
@@ -375,15 +385,18 @@ impl Reader {
             check(SetInformationJobObject(job.as_raw_handle(), JobObjectExtendedLimitInformation, (&raw const limits).cast(), size_of_val(&limits) as u32))?;
 
             let mut size = 0;
-            InitializeProcThreadAttributeList(std::ptr::null_mut(), 2, 0, &mut size);
+            InitializeProcThreadAttributeList(std::ptr::null_mut(), 3, 0, &mut size);
             let mut list = vec![0u64; size.div_ceil(8)];
             let attributes = list.as_mut_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST;
-            check(InitializeProcThreadAttributeList(attributes, 2, 0, &mut size))?;
+            check(InitializeProcThreadAttributeList(attributes, 3, 0, &mut size))?;
             let capabilities = SECURITY_CAPABILITIES { AppContainerSid: sid, Capabilities: std::ptr::null_mut(), CapabilityCount: 0, Reserved: 0 };
             let set = |name: u32, value: *const core::ffi::c_void, length: usize| {
                 check(UpdateProcThreadAttribute(attributes, 0, name as usize, value, length, std::ptr::null_mut(), std::ptr::null()))
             };
             set(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, (&raw const capabilities).cast(), size_of_val(&capabilities))?;
+            // born in its job: put there later, a crash of ours in between would leave it suspended for ever
+            let jobs = [job.as_raw_handle() as HANDLE];
+            set(PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs.as_ptr().cast(), size_of_val(&jobs))?;
             set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit.as_ptr().cast(), inherit.len() * size_of::<HANDLE>())?;
 
             let mut startup: STARTUPINFOEXW = std::mem::zeroed();
@@ -393,6 +406,11 @@ impl Reader {
             startup.StartupInfo.hStdOutput = child_out.as_raw_handle() as HANDLE;
             startup.lpAttributeList = attributes;
             let mut process: PROCESS_INFORMATION = std::mem::zeroed();
+            // inherited: a reader that cannot start is an error to report, not a system box on the screen
+            static MODE: Mutex<()> = Mutex::new(());
+            let turn = MODE.lock().unwrap_or_else(PoisonError::into_inner);
+            let mode = GetErrorMode();
+            SetErrorMode(mode | SEM_FAILCRITICALERRORS);
             let created = check(CreateProcessW(
                 program.as_ptr(),
                 command.as_mut_ptr(),
@@ -405,21 +423,17 @@ impl Reader {
                 &startup.StartupInfo,
                 &mut process,
             ));
+            SetErrorMode(mode);
+            drop(turn);
             DeleteProcThreadAttributeList(attributes);
             created?;
             let handle = OwnedHandle::from_raw_handle(process.hProcess);
             let thread = OwnedHandle::from_raw_handle(process.hThread);
-            if let Err(error) = check(AssignProcessToJobObject(job.as_raw_handle(), process.hProcess)) {
-                TerminateProcess(process.hProcess, 1);
-                return Err(error);
-            }
             // duplicated into the suspended reader, so the volumes are never inheritable here
             for file in &files {
                 let mut there = std::ptr::null_mut();
-                if let Err(error) = check(DuplicateHandle(GetCurrentProcess(), file.as_raw_handle() as HANDLE, process.hProcess, &mut there, 0, 0, DUPLICATE_SAME_ACCESS)) {
-                    TerminateProcess(process.hProcess, 1);
-                    return Err(error);
-                }
+                // on an error the job closes, and the reader goes with it
+                check(DuplicateHandle(GetCurrentProcess(), file.as_raw_handle() as HANDLE, process.hProcess, &mut there, 0, 0, DUPLICATE_SAME_ACCESS))?;
                 ask.volumes.push(there as usize);
             }
             ResumeThread(thread.as_raw_handle());
@@ -487,38 +501,16 @@ fn judged(failure: Failure) -> Result<Damage> {
     }
 }
 
-/// `x.part2.rar` belongs to `x.part1.rar`, `x.part2.rar`...; `x.rar` may go on in `x.r00`, `x.r01`...
-fn volumes(path: &Path) -> Vec<PathBuf> {
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-    let lower = name.to_ascii_lowercase();
-    if let Some(stem) = lower.strip_suffix(".rar")
-        && let Some(at) = stem.rfind(".part")
-        && let digits = &stem[at + 5..]
-        && !digits.is_empty()
-        && digits.bytes().all(|b| b.is_ascii_digit())
-    {
-        let part = |n: u32| path.with_file_name(format!("{}{n:0width$}{}", &name[..at + 5], &name[stem.len()..], width = digits.len()));
-        let found: Vec<PathBuf> = (1..10_000).map(part).take_while(|p| p.is_file()).collect();
-        return if found.is_empty() { vec![path.to_path_buf()] } else { found };
-    }
-    let mut found = vec![path.to_path_buf()];
-    if lower.ends_with(".rar") {
-        found.extend((0..100).map(|n| path.with_extension(format!("r{n:02}"))).take_while(|p| p.is_file()));
-    }
-    found
-}
-
 pub struct Rar {
-    volumes: Vec<PathBuf>,
+    pub(crate) volumes: Vec<PathBuf>,
     pub entries: Vec<Entry>,
-    /// The bytes of all the volumes.
-    pub size: u64,
+    /// The volume that should come after the last one there is.
+    missing: Option<String>,
 }
 
 impl Rar {
     pub fn open(path: &Path, passwords: &[String], cancel: &(dyn Fn() -> Result<()> + Sync)) -> Result<Self> {
-        let volumes = volumes(path);
-        let size = volumes.iter().filter_map(|v| v.metadata().ok()).map(|m| m.len()).sum();
+        let mut volumes = crate::source::parts(path);
         let mut tries: Vec<Option<String>> = passwords.iter().cloned().map(Some).collect();
         if tries.is_empty() {
             tries.push(None);
@@ -526,7 +518,10 @@ impl Rar {
         let mut last = Error::NeedPassword;
         for password in tries {
             match Self::list(&volumes, password, cancel) {
-                Ok(entries) => return Ok(Self { volumes, entries, size }),
+                Ok((entries, more, used)) => {
+                    volumes.truncate(used.max(1));
+                    return Ok(Self { volumes, entries, missing: more.then(|| crate::source::following(path)).flatten() });
+                }
                 Err(error @ (Error::NeedPassword | Error::WrongPassword)) => last = error,
                 Err(error) => return Err(error),
             }
@@ -534,7 +529,7 @@ impl Rar {
         Err(last)
     }
 
-    fn list(volumes: &[PathBuf], password: Option<String>, cancel: &(dyn Fn() -> Result<()> + Sync)) -> Result<Vec<Entry>> {
+    fn list(volumes: &[PathBuf], password: Option<String>, cancel: &(dyn Fn() -> Result<()> + Sync)) -> Result<(Vec<Entry>, bool, usize)> {
         Reader::start(volumes, Ask { volumes: Vec::new(), extract: None, password })?.watched(cancel, |reader| {
             let (mut entries, mut data) = (Vec::new(), Vec::new());
             loop {
@@ -552,9 +547,10 @@ impl Rar {
                         entries.push(entry);
                     }
                     frame::END => {
-                        return match reply(&data)?.stopped {
+                        let reply = reply(&data)?;
+                        return match reply.stopped {
                             Some(failure) => Err(Error::Damaged(judged(failure)?.why)),
-                            None => Ok(entries),
+                            None => Ok((entries, reply.more, reply.used)),
                         };
                     }
                     _ => return Err(Error::Damaged("the reader of this archive sent nonsense".into())),
@@ -573,8 +569,21 @@ impl Rar {
         let mut last = None;
         for password in tries {
             // what an earlier password opened is not asked for again
-            match self.pour(&mut left, password, target, &mut damaged) {
-                Ok(()) => return Ok(damaged),
+            let poured = self.pour(&mut left, password, target, &mut damaged);
+            if let Some(missing) = &self.missing {
+                damaged.iter_mut().for_each(|damage| damage.why = Error::Missing(missing.clone()).to_string());
+                if matches!(poured, Err(Error::Damaged(_))) {
+                    return Err(Error::Missing(missing.clone()));
+                }
+            }
+            match poured {
+                Ok(()) => {
+                    // the cut can fall between two files, and then nothing else tells
+                    if let Some(missing) = self.missing.as_ref().filter(|_| damaged.is_empty() && (0..self.entries.len()).all(wanted)) {
+                        damaged.push(Damage { name: String::new(), why: Error::Missing(missing.clone()).to_string() });
+                    }
+                    return Ok(damaged);
+                }
                 Err(error @ (Error::NeedPassword | Error::WrongPassword)) => last = Some(error),
                 Err(error) => return Err(error),
             }

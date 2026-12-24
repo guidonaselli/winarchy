@@ -1,7 +1,7 @@
 use std::time::Duration;
 use windows::{
     Win32::{
-        Foundation::{POINT, RECT},
+        Foundation::{HWND, POINT, RECT},
         Graphics::Gdi::ClientToScreen,
         System::{
             Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
@@ -10,7 +10,7 @@ use windows::{
         UI::{
             Accessibility::{
                 CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationScrollPattern, TreeScope_Descendants,
-                UIA_AutomationIdPropertyId, UIA_EditControlTypeId, UIA_IsScrollPatternAvailablePropertyId, UIA_NamePropertyId, UIA_ScrollPatternId,
+                UIA_AutomationIdPropertyId, UIA_ButtonControlTypeId, UIA_ControlTypePropertyId, UIA_EditControlTypeId, UIA_IsScrollPatternAvailablePropertyId, UIA_NamePropertyId, UIA_ScrollPatternId,
             },
             WindowsAndMessaging::{GetForegroundWindow},
             HiDpi::GetDpiForWindow,
@@ -28,17 +28,17 @@ pub fn reveal(name: &str, fraction: f64) {
     let _ = try_reveal(name, fraction);
 }
 
-// `parked`: the keyboard is waiting in a text field on purpose; otherwise someone may be typing there and keeps it.
-pub fn focus_row(parked: bool) {
-    let _ = try_focus_row(parked);
+// Someone typing in a text field keeps the focus.
+pub fn focus_row() {
+    let _ = try_focus_row();
 }
 
-fn try_focus_row(parked: bool) -> Result<()> {
+fn try_focus_row() -> Result<()> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let automation: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
         let focused = automation.GetFocusedElement()?;
-        if focused.CurrentProcessId()? as u32 != std::process::id() || !parked && focused.CurrentControlType()? == UIA_EditControlTypeId {
+        if focused.CurrentProcessId()? as u32 != std::process::id() || focused.CurrentControlType()? == UIA_EditControlTypeId {
             return Ok(());
         }
         let root = automation.ElementFromHandle(GetForegroundWindow())?;
@@ -154,6 +154,21 @@ pub fn anchor(name: &str) -> Option<(f64, f64)> {
     }
 }
 
+// The smallest thing with a name around a point.
+unsafe fn named_at(automation: &IUIAutomation, window: HWND, x: i32, y: i32) -> Option<String> {
+    unsafe {
+        let found = automation.ElementFromHandle(window).ok()?.FindAll(TreeScope_Descendants, &automation.CreateTrueCondition().ok()?).ok()?;
+        (0..found.Length().ok()?)
+            .filter_map(|index| found.GetElement(index).ok())
+            .filter_map(|element| Some((element.CurrentBoundingRectangle().ok()?, element)))
+            .filter(|(rect, _)| rect.left <= x && x < rect.right && rect.top <= y && y < rect.bottom)
+            .filter_map(|(rect, element)| Some((area(&rect), element.CurrentName().ok()?.to_string())))
+            .filter(|(_, name)| !name.is_empty())
+            .min_by_key(|(size, _)| *size)
+            .map(|(_, name)| name)
+    }
+}
+
 // What lies under a screen point: its position in window DIPs, the accessible name of the element there and how far
 // down (0..1) the point sits within the largest element of that name, i.e. the whole row rather than its label.
 pub fn locate(x: i32, y: i32) -> Option<(f64, f64, String, f64)> {
@@ -161,7 +176,11 @@ pub fn locate(x: i32, y: i32) -> Option<(f64, f64, String, f64)> {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let window = GetForegroundWindow();
         let automation: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
-        let name = automation.ElementFromPoint(POINT { x, y }).ok()?.CurrentName().ok()?.to_string();
+        let mut name = automation.ElementFromPoint(POINT { x, y }).ok()?.CurrentName().ok()?.to_string();
+        if name.is_empty() {
+            // a row's icon and margins have no name of their own: they stand for the row
+            name = named_at(&automation, window, x, y).unwrap_or_default();
+        }
         let mut fraction = 0.5;
         if let Ok(root) = automation.ElementFromHandle(window)
             && let Ok(condition) = automation.CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(BSTR::from(name.as_str())))
@@ -184,7 +203,6 @@ pub fn locate(x: i32, y: i32) -> Option<(f64, f64, String, f64)> {
 
 // Every list row as (name, screen rect `(left, top, right, bottom)`); with `wide` a row spans the whole list width.
 pub fn row_rects(wide: bool) -> Vec<(String, (i32, i32, i32, i32))> {
-    use windows::Win32::UI::Accessibility::{UIA_ButtonControlTypeId, UIA_ControlTypePropertyId};
     (|| -> Result<Vec<(String, (i32, i32, i32, i32))>> {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);

@@ -72,7 +72,7 @@ fn names_in(folder: &Path) -> Vec<String> {
 fn make(sources: &[PathBuf], to: &Path, kind: Kind, level: Level, password: Option<&str>, hide_names: bool) -> Result<PathBuf> {
     let control = Control::default();
     let items = create::gather(sources, &control)?;
-    create::create(&items, to, &Options { kind, level, password, hide_names }, &control)
+    create::create(&items, to, &Options { kind, level, password, hide_names, part: None }, &control)
 }
 
 /// A folder, a lone file, and a second file with the same name from another folder.
@@ -437,7 +437,7 @@ fn a_taken_destination_gets_a_number_and_stays_untouched() {
         let second = create::create(
             &create::gather(std::slice::from_ref(&source), &Control::default()).unwrap(),
             &original,
-            &Options { kind, level: Level::Fast, password: None, hide_names: false },
+            &Options { kind, level: Level::Fast, password: None, hide_names: false, part: None },
             &Control::default(),
         )
         .unwrap();
@@ -500,7 +500,7 @@ fn locked_source(kind: Kind, name: &str, size: usize) {
     // locked after gathering: one locked before is only listed, see the next test
     let held = fs::OpenOptions::new().read(true).share_mode(0).open(&locked).unwrap();
 
-    let result = create::create(&items, &out.join(name), &Options { kind, level: Level::Fast, password: None, hide_names: false }, &control);
+    let result = create::create(&items, &out.join(name), &Options { kind, level: Level::Fast, password: None, hide_names: false, part: None }, &control);
     drop(held);
 
     let Err(Error::Io(error)) = result else { panic!("{name}: {result:?}") };
@@ -579,7 +579,7 @@ fn cancel_latency(sources: &[PathBuf], out: &Path, name: &str, kind: Kind, level
             control.cancel();
             at
         });
-        let result = create::create(&items, &out.join(name), &Options { kind, level, password: None, hide_names: false }, &control);
+        let result = create::create(&items, &out.join(name), &Options { kind, level, password: None, hide_names: false, part: None }, &control);
         let back = Instant::now();
         finished.store(true, std::sync::atomic::Ordering::Relaxed);
         let at = canceller.join().unwrap();
@@ -682,7 +682,7 @@ fn child_that_creates_until_killed() {
             control.cancel();
             control.set_paused(false);
         });
-        let _ = create::create(&items, &root.join("out").join(name), &Options { kind, level: Level::Fast, password: None, hide_names: false }, &control);
+        let _ = create::create(&items, &root.join("out").join(name), &Options { kind, level: Level::Fast, password: None, hide_names: false, part: None }, &control);
     });
 }
 
@@ -738,7 +738,7 @@ fn links_are_skipped_and_listed() {
 
     let control = Control::default();
     let items = create::gather(&[src, top], &control).unwrap();
-    let made = create::create(&items, &folder(&temp, "out").join("a.zip"), &Options { kind: Kind::Zip, level: Level::Fast, password: None, hide_names: false }, &control).unwrap();
+    let made = create::create(&items, &folder(&temp, "out").join("a.zip"), &Options { kind: Kind::Zip, level: Level::Fast, password: None, hide_names: false, part: None }, &control).unwrap();
 
     assert_eq!(items.skipped, links);
     assert_eq!((items.files, items.bytes), (1, 4));
@@ -849,9 +849,158 @@ fn a_small_file_that_grows_past_the_big_limit_after_gathering_fails_the_zip() {
     let items = create::gather(std::slice::from_ref(&src), &control).unwrap();
     fs::write(&grown, vec![0; 33 << 20]).unwrap();
 
-    let result = create::create(&items, &out.join("a.zip"), &Options { kind: Kind::Zip, level: Level::Fast, password: None, hide_names: false }, &control);
+    let result = create::create(&items, &out.join("a.zip"), &Options { kind: Kind::Zip, level: Level::Fast, password: None, hide_names: false, part: None }, &control);
 
     let Err(Error::Io(error)) = result else { panic!("{result:?}") };
     assert!(error.to_string().contains("changed while"), "{error}");
     assert!(names_in(&out).is_empty());
+}
+
+// ---- parts ----
+
+fn in_parts(source: &Path, to: &Path, kind: Kind, password: Option<&str>, part: u64) -> Result<PathBuf> {
+    let control = Control::default();
+    let items = create::gather(&[source.to_path_buf()], &control)?;
+    create::create(&items, to, &Options { kind, level: Level::Fast, password, hide_names: password.is_some(), part: Some(part) }, &control)
+}
+
+#[test]
+fn a_set_of_parts_is_read_from_any_of_them_and_by_seven_zip() {
+    let _busy = busy();
+    for (kind, name) in KINDS {
+        for password in [None, Some(PASSWORD)] {
+            if password.is_some() && !matches!(kind, Kind::Zip | Kind::SevenZ) {
+                continue;
+            }
+            let temp = Temp::new();
+            let data = noise(250_000, 9);
+            let source = put(&temp.root, "data.bin", &data);
+            let out = folder(&temp, "out");
+
+            let made = in_parts(&source, &out.join(name), kind, password, 100_000).unwrap();
+
+            assert_eq!(names_in(&out), [format!("{name}.001"), format!("{name}.002"), format!("{name}.003")]);
+            assert_eq!(made, out.join(format!("{name}.001")));
+            assert_eq!([1, 2].map(|n| fs::metadata(out.join(format!("{name}.00{n}"))).unwrap().len()), [100_000; 2]);
+            let passwords: Vec<String> = password.into_iter().map(str::to_owned).collect();
+            for start in 1..=3 {
+                let archive = Archive::open(&out.join(format!("{name}.00{start}")), &passwords, false, &Control::default()).unwrap();
+                extract(&temp, &archive, &passwords.iter().map(String::as_str).collect::<Vec<_>>()).unwrap();
+                assert_eq!(snapshot(&temp.dest), tree(&[("data.bin", Some(&data))]), "{name} from {start}");
+            }
+            if let Some(seven) = seven_zip() {
+                succeeds(Command::new(seven).arg("t").arg(switch("-p", password.unwrap_or("none"))).arg(&made), name);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_missing_part_is_named() {
+    let _busy = busy();
+    for (kind, name) in &KINDS {
+        for gone in 1..=4 {
+            let temp = Temp::new();
+            let source = put(&temp.root, "data.bin", &noise(350_000, 9));
+            in_parts(&source, &temp.root.join(name), *kind, None, 100_000).unwrap();
+            let gone = format!("{name}.00{gone}");
+            fs::remove_file(temp.root.join(&gone)).unwrap();
+            for start in 1..=4 {
+                let start = temp.root.join(format!("{name}.00{start}"));
+                if start.is_file() {
+                    let error = Archive::open(&start, &[], false, &Control::default()).err();
+                    assert!(matches!(&error, Some(Error::Missing(part)) if *part == gone), "{gone} from {start:?}: {error:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_plain_tar_cut_between_two_files_is_not_whole() {
+    let _busy = busy();
+    let temp = Temp::new();
+    // a header and one block of data each, so every kilobyte is a clean cut
+    let mut builder = ::tar::Builder::new(Vec::new());
+    for name in ["one", "two", "three", "four"] {
+        let mut header = ::tar::Header::new_ustar();
+        header.set_size(512);
+        header.set_mode(0o644);
+        builder.append_data(&mut header, name, &[7u8; 512][..]).unwrap();
+    }
+    let whole = builder.into_inner().unwrap();
+    let first = temp.file("a.tar.001", &whole[..2048]);
+    let error = Archive::open(&first, &[], false, &Control::default()).err();
+    assert!(matches!(&error, Some(Error::Missing(part)) if part == "a.tar.002"), "{error:?}");
+    temp.file("a.tar.002", &whole[2048..4096]);
+    temp.file("a.tar.003", &whole[4096..]);
+    assert_eq!(Archive::open(&first, &[], false, &Control::default()).unwrap().entries().len(), 4);
+}
+
+#[test]
+fn a_damaged_whole_set_is_not_said_to_miss_a_part() {
+    let _busy = busy();
+    let temp = Temp::new();
+    let source = put(&temp.root, "data.bin", &noise(250_000, 9));
+    in_parts(&source, &temp.root.join("a.7z"), Kind::SevenZ, None, 100_000).unwrap();
+    let last = temp.root.join("a.7z.003");
+    let length = fs::metadata(&last).unwrap().len() as usize;
+    fs::write(&last, vec![0; length]).unwrap();
+    let error = Archive::open(&temp.root.join("a.7z.001"), &[], false, &Control::default()).err();
+    assert!(error.is_some() && !matches!(error, Some(Error::Missing(_))), "{error:?}");
+}
+
+#[test]
+fn what_fits_in_one_part_is_a_plain_archive() {
+    let _busy = busy();
+    let temp = Temp::new();
+    let source = put(&temp.root, "data.bin", &noise(5000, 9));
+    let made = in_parts(&source, &temp.root.join("a.7z"), Kind::SevenZ, None, 100_000).unwrap();
+    assert_eq!(made, temp.root.join("a.7z"));
+}
+
+#[test]
+fn new_parts_never_join_a_set_that_was_there() {
+    let _busy = busy();
+    let temp = Temp::new();
+    let source = put(&temp.root, "data.bin", &noise(250_000, 9));
+    let out = folder(&temp, "out");
+    put(&out, "A.zip.007", b"mine");
+    let made = in_parts(&source, &out.join("a.zip"), Kind::Zip, None, 100_000).unwrap();
+    assert_eq!(made, out.join("a (2).zip.001"));
+    assert_eq!(names_in(&out), ["A.zip.007", "a (2).zip.001", "a (2).zip.002", "a (2).zip.003"]);
+    assert_eq!(fs::read(out.join("A.zip.007")).unwrap(), b"mine");
+}
+
+#[test]
+fn sets_made_by_seven_zip_are_read() {
+    let Some(seven) = seven_zip() else { return };
+    let _busy = busy();
+    for name in ["a.7z", "a.zip", "a.tar"] {
+        let temp = Temp::new();
+        let data = noise(1_050_000, 7);
+        let source = put(&temp.root, "data.bin", &data);
+        // more than nine parts, past one digit, and a big buffer over their edges
+        succeeds(Command::new(&seven).args(["a", "-v100k"]).arg(temp.root.join(name)).arg(&source), name);
+        let archive = open(&temp.root.join(format!("{name}.001")));
+        assert_eq!(archive.cost(None).packed / 100_000, 10, "{name}");
+        extract(&temp, &archive, &[]).unwrap();
+        assert_eq!(snapshot(&temp.dest), tree(&[("data.bin", Some(&data))]), "{name}");
+    }
+}
+
+#[test]
+fn a_file_that_only_ends_in_a_number_is_itself() {
+    let temp = Temp::new();
+    let backup = temp.file("backup.2024", &zip_of(&[("a.txt", b"alpha")], stored()));
+    assert_eq!(open(&backup).entries().len(), 1);
+}
+
+#[test]
+fn a_zip_split_the_old_way_says_so() {
+    let temp = Temp::new();
+    let zip = temp.file("a.zip", b"the tail of some file, not a zip by its start");
+    temp.file("a.z01", b"PK\x07\x08");
+    let error = Archive::open(&zip, &[], false, &Control::default()).err();
+    assert!(matches!(&error, Some(Error::Unsupported(why)) if why.contains(".z01")), "{error:?}");
 }

@@ -12,12 +12,12 @@ use windows::{
     core::HSTRING,
 };
 
-// Renders page 1 to a cached PNG; None for unreadable or protected files.
-pub fn first_page(path: &Path) -> Option<PathBuf> {
+// Renders page 1 to a cached PNG in `folder`; None for unreadable or protected files.
+pub fn first_page(path: &Path, folder: &Path) -> Option<PathBuf> {
     let mut hasher = DefaultHasher::new();
     path.hash(&mut hasher);
     std::fs::metadata(path).ok()?.modified().ok()?.hash(&mut hasher);
-    let target = std::env::temp_dir().join(format!("winarchy-files-pdf-{:x}.png", hasher.finish()));
+    let target = folder.join(format!("winarchy-files-pdf-{:x}.png", hasher.finish()));
     if target.exists() {
         return Some(target);
     }
