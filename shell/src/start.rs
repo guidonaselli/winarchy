@@ -1129,7 +1129,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     with(|s| s.drag = Some(Drag { open, from: (x, y), moved: false }));
                 }
             }
-            with(|s| s.pressed = Some(target_at(x, y)));
+            let target = target_at(x, y);
+            with(|s| s.pressed = Some(target));
             SetCapture(h);
             return LRESULT(0);
         }
@@ -1352,4 +1353,32 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         _ => {}
     }
     DefWindowProcW(h, m, wp, lp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_click_acts_only_when_pressed_and_released_on_the_same_thing() {
+        // sin enumerar las apps de la máquina
+        LOADING.store(true, Ordering::SeqCst);
+        init(&std::env::temp_dir().join("winarchy-start-click-test"), &Theme::default());
+        let h = with(|m| m.hwnd).unwrap();
+        let l = model::layout(1.0);
+        let middle = |r: R| LPARAM(((r.y + r.h / 2) as isize) << 16 | (r.x + r.w / 2) as isize);
+        let shows_all = || with(|m| m.all).unwrap();
+        unsafe {
+            SetWindowPos(h, None, 0, 0, l.size.0, l.size.1, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE).unwrap();
+            SendMessageW(h, WM_LBUTTONDOWN, WPARAM(1), middle(l.power));
+            SendMessageW(h, WM_LBUTTONUP, WPARAM(0), middle(l.all_button));
+            assert!(!shows_all());
+            SendMessageW(h, WM_LBUTTONDOWN, WPARAM(1), middle(l.all_button));
+            SendMessageW(h, WM_LBUTTONUP, WPARAM(0), middle(l.all_button));
+            assert!(shows_all());
+            HWND_ATOMIC.store(0, Ordering::Relaxed);
+            DestroyWindow(h).unwrap();
+        }
+        MENU.with(|c| c.borrow_mut().take());
+    }
 }
