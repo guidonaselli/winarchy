@@ -118,6 +118,7 @@ messages! {
     MenuTypeFiles => ("Type a file or folder name", "Escribí un archivo o carpeta"),
     MenuMore => ("Ctrl+Enter more", "Ctrl+Enter más"),
     MenuReveal => ("Open file location", "Abrir ubicación"),
+    MenuExtract => ("Extract here", "Extraer aquí"),
     MenuCopyPath => ("Copy path", "Copiar ruta"),
     MenuPicture => ("Preparing preview…", "Preparando la vista previa…"),
     MenuNoPicture => ("No preview", "Sin vista previa"),

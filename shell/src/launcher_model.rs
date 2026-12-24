@@ -12,6 +12,7 @@ pub enum Verb {
     Reveal,
     Copy,
     Elevate,
+    Extract,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]

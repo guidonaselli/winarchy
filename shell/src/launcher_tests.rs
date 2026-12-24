@@ -298,6 +298,19 @@ fn only_what_can_be_elevated_offers_it() {
     let verbs = |e: &Entry| more(e).iter().map(|a| a.verb.unwrap()).collect::<Vec<_>>();
     assert_eq!(verbs(&file("a.txt")), [Verb::Reveal, Verb::Copy]);
     assert_eq!(verbs(&file("Setup.EXE")), [Verb::Reveal, Verb::Copy, Verb::Elevate]);
+    let folder = file_entry(&Found { name: "fotos.zip".into(), folder: r"C:\docs".into(), is_folder: true });
+    assert_eq!(verbs(&folder), [Verb::Reveal, Verb::Copy]);
+    let temp = std::env::temp_dir().join(format!("winarchy-files-app-{}", std::process::id()));
+    let (local, root) = (temp.join("local"), temp.join("root"));
+    assert_eq!(files_under(&local, &root), None);
+    for exe in [root.join(r"files\target\release\winarchy-files.exe"), root.join(r"state\bin\winarchy-files.exe"), local.join(r"Programs\winarchy-files\winarchy-files.exe")] {
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, "").unwrap();
+        assert_eq!(files_under(&local, &root), Some(exe.to_string_lossy().into_owned()));
+    }
+    std::fs::remove_dir_all(&temp).unwrap();
+    let zip = if files_app().is_some() { vec![Verb::Extract, Verb::Reveal, Verb::Copy] } else { vec![Verb::Reveal, Verb::Copy] };
+    assert_eq!(verbs(&file("Fotos.ZIP")), zip);
     let app = |open: &str| Entry { text: "x".into(), open: open.into(), ..Default::default() };
     assert_eq!(verbs(&app("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App")), []);
     assert_eq!(verbs(&action_row()), []);

@@ -93,6 +93,9 @@ try {
         New-Item -ItemType Directory 'C:\papers, old' -Force | Out-Null
         Set-Content 'C:\papers, old\zqx informe.cmd' '@echo x>C:\repo\opened.txt'
         Set-Content 'C:\papers, old\otro zqx.txt' 'x'
+        Set-Content 'C:\papers, old\wkq cosas.zip' 'x'
+        $files = "$env:LOCALAPPDATA\Programs\winarchy-files"; New-Item -ItemType Directory $files -Force | Out-Null
+        Add-Type -OutputAssembly "$files\winarchy-files.exe" -OutputType WindowsApplication -TypeDefinition 'class F { static void Main(string[] a) { System.IO.File.WriteAllLines(@"C:\repo\asked.txt", a); } }'
         $said = & C:\pwsh\pwsh.exe -NoProfile -ExecutionPolicy Bypass -Command "Import-Module C:\repo\module\Winarchy; & (Get-Module Winarchy) { Enable-WinarchyIndex -Source C:\sandbox\bin\winarchy-index.exe; foreach (`$i in 1..60) { if ((Get-WinarchyIndexState).State -eq 'Ready') { break }; Start-Sleep 1 }; (Get-WinarchyIndexState).State }" 2>&1 | Out-String
         Assert-That 'the file index turns on and reads the disk' ($said -match 'Ready') $said
         [void][K]::SetForegroundWindow($note); $null = [K]::Wait($editor, $true, 1000)
@@ -113,6 +116,16 @@ try {
         Send-Key $enter
         Start-Sleep 3
         Assert-That 'Enter opens the file' (Test-Path C:\repo\opened.txt) ([K]::Front())
+        [void][K]::SetForegroundWindow($note); $null = [K]::Wait($editor, $true, 1000)
+        $null = Open-Menu $win, 0x53
+        Send-Text 'wkq'
+        Send-Key 0x11, $enter
+        Save-Screen 6d-archive
+        Assert-That 'an archive can also be extracted' ((Get-Names) -match ':Extract here') ((Get-Names) -join ' | ')
+        Send-Key $enter
+        Start-Sleep 2
+        $asked = (Get-Content C:\repo\asked.txt -ErrorAction SilentlyContinue) -join '|'
+        Assert-That 'and Files is asked to do it' ($asked -eq '--extract-here|C:\papers, old\wkq cosas.zip') $asked
         Assert-That 'and it counts as used' ((Get-Content C:\repo\state\launcher-uses.json -Raw -ErrorAction SilentlyContinue) -match 'zqx informe') 'no launcher-uses.json'
     }
 

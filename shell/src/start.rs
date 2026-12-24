@@ -95,6 +95,7 @@ enum Pick {
     Group,
     Pin,
     Elevate,
+    Reveal,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -922,7 +923,7 @@ unsafe fn item_menu(position: usize, at: (i32, i32)) {
     let in_group = with(|m| m.group.clone().filter(|_| !list_mode(m))).flatten();
     let group = model::group_name(&open).map(str::to_string);
     let pinnable = pinned || in_group.is_some() || model::is_app(&open);
-    let elevatable = group.is_none() && crate::dock_menu::elevatable(&open);
+    let (elevatable, location) = if group.is_none() { crate::dock_menu::elevatable_and_location(&open) } else { (false, None) };
     // el pin anterior en la grilla principal: agrupar sin mouse
     let previous = with(|m| {
         let v = view(m);
@@ -940,6 +941,9 @@ unsafe fn item_menu(position: usize, at: (i32, i32)) {
     }
     if elevatable {
         entries.push((t(K::MenuElevate).to_string(), Pick::Elevate));
+    }
+    if location.is_some() {
+        entries.push((t(K::MenuReveal).to_string(), Pick::Reveal));
     }
     if entries.is_empty() {
         return;
@@ -962,6 +966,10 @@ unsafe fn item_menu(position: usize, at: (i32, i32)) {
         Some(Pick::Elevate) => {
             close();
             crate::dock_menu::launch_elevated(&open, "");
+        }
+        Some(Pick::Reveal) => {
+            close();
+            crate::launcher::reveal(&location.unwrap_or_default());
         }
         Some(Pick::Pin) => {
             if let Some(name) = &in_group {
