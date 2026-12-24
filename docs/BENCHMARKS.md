@@ -22,7 +22,7 @@ cluster on:
 | `AutoHotkey64` | 24 MB | 8 MB | 275 | 4 | 0.16 |
 | `explorer` (same machine, same window) | 294 MB | 392 MB | 5837 | 199 | 2.58 |
 
-The release binary is 1.5 MB (`opt-level = "s"`, LTO, stripped).
+The release binary is 3.0 MB (`opt-level = 3`, LTO, stripped). With `opt-level = "s"` it was 2.1 MB; level 3 paints in 25-55 % less time.
 
 ## Session without Explorer (same machine, 2 monitors)
 
