@@ -355,16 +355,34 @@ fn resolve_program(path: &str, args: &str) -> Option<(String, String)> {
     program.then(|| (path.to_owned(), args.to_owned()))
 }
 
-pub(crate) fn elevatable(path: &str) -> bool {
-    if path.starts_with(r"shell:AppsFolder\") && path.contains('!') {
-        return false;
-    }
-    let path = path.to_owned();
+fn can_elevate(path: &str) -> bool {
+    !(path.starts_with(r"shell:AppsFolder\") && path.contains('!')) && resolve_program(path, "").is_some()
+}
+
+// lo que muestra "Abrir ubicación": el programa detrás de un acceso directo, o el propio archivo; una app de la Tienda no tiene
+fn location(path: &str) -> Option<String> {
+    let app = path.get(..17).is_some_and(|start| start.eq_ignore_ascii_case(r"shell:AppsFolder\"));
+    let shortcut = app || std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+    let target = shortcut.then(|| link_target(path)).flatten().map(|(target, _)| target);
+    target.or_else(|| (!app && std::path::Path::new(path).exists()).then(|| path.to_owned()))
+}
+
+// un acceso directo a un destino de red caído no puede colgar el hilo de interfaz
+// shortcut: si resolver tarda más de 300 ms las opciones no aparecen y cada intento deja un hilo esperando; cachear por ruta si se nota
+fn in_time<T: Default + Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
     let (sender, found) = std::sync::mpsc::sync_channel(1);
-    // un acceso directo a un destino de red caído no puede colgar el hilo de interfaz
-    // shortcut: si resolver tarda más de 300 ms la opción no aparece y cada intento deja un hilo esperando; cachear por ruta si se nota
-    std::thread::spawn(move || sender.send(resolve_program(&path, "").is_some()));
-    found.recv_timeout(std::time::Duration::from_millis(300)).unwrap_or(false)
+    std::thread::spawn(move || sender.send(work()));
+    found.recv_timeout(std::time::Duration::from_millis(300)).unwrap_or_default()
+}
+
+pub(crate) fn elevatable(path: &str) -> bool {
+    let path = path.to_owned();
+    in_time(move || can_elevate(&path))
+}
+
+pub(crate) fn elevatable_and_location(path: &str) -> (bool, Option<String>) {
+    let path = path.to_owned();
+    in_time(move || (can_elevate(&path), location(&path)))
 }
 
 pub(crate) fn launch_elevated(path: &str, args: &str) {
@@ -1107,6 +1125,14 @@ mod tests {
             shortcut(&link, target);
             // sin el plazo de `elevatable`: un runner frío puede tardar más en responder
             assert_eq!(resolve_program(&link.to_string_lossy(), "").is_some(), expected, "{name}");
+        }
+        let shown = |path: &std::path::Path| location(&path.to_string_lossy()).map(std::path::PathBuf::from);
+        assert_eq!(shown(&dir.join("program.lnk")), Some(program.clone()));
+        assert_eq!(shown(&dir.join("folder.lnk")), Some(dir.join("folder.lnk")));
+        assert_eq!(shown(&dir), Some(dir.clone()));
+        assert_eq!(shown(&dir.join("gone.txt")), None);
+        for path in [r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", r"shell:AppsFolder\Winarchy.Missing", "ms-settings:sound", "group:Games"] {
+            assert_eq!(location(path), None, "{path}");
         }
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(acts(&[], Caps { elevatable: true, ..caps(true, false, true, false) }), [Act::Open, Act::Elevate, Act::Pin]);

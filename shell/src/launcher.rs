@@ -482,6 +482,10 @@ fn finish() {
             remember(target);
         } else if let Act::Do(Verb::Reveal, target) = &act {
             reveal(target);
+        } else if let Act::Do(Verb::Extract, target) = &act {
+            if let Some(files) = files_app() {
+                open_or_say(&files, &format!("--extract-here \"{target}\""));
+            }
         } else {
             if let Act::Do(Verb::Copy, target) = &act {
                 crate::clipboard::set(hwnd, target);
@@ -501,9 +505,25 @@ fn open_or_say(target: &str, args: &str) {
     crate::dock_menu::launch_or(target, args, Box::new(|| crate::notify(t(K::LaunchFailed))));
 }
 
-fn reveal(target: &str) {
-    let files = std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join(r"Programs\winarchy-files\winarchy-files.exe")).filter(|p| p.is_file());
-    open_or_say(&files.map_or("explorer.exe".into(), |p| p.to_string_lossy().into_owned()), &format!("/select,\"{target}\""));
+fn files_app() -> Option<String> {
+    files_under(std::path::Path::new(&std::env::var_os("LOCALAPPDATA")?), &crate::HOST.get()?.root)
+}
+
+// El mismo orden que `OpenFiles` de AHK.
+fn files_under(local: &std::path::Path, root: &std::path::Path) -> Option<String> {
+    [local.join(r"Programs\winarchy-files\winarchy-files.exe"), root.join(r"state\bin\winarchy-files.exe"), root.join(r"files\target\release\winarchy-files.exe")]
+        .into_iter()
+        .find(|files| files.is_file())
+        .map(|files| files.to_string_lossy().into_owned())
+}
+
+fn is_archive(path: &str) -> bool {
+    let path = path.to_lowercase();
+    [".zip", ".7z", ".rar", ".tar", ".gz", ".tgz", ".xz", ".txz", ".zst", ".tzst", ".bz2", ".tbz2", ".001"].iter().any(|x| path.ends_with(x))
+}
+
+pub(crate) fn reveal(target: &str) {
+    open_or_say(&files_app().unwrap_or_else(|| "explorer.exe".into()), &format!("/select,\"{target}\""));
 }
 
 // Una app de la Tienda no tiene ruta ni se eleva.
@@ -518,6 +538,9 @@ fn more(e: &Entry) -> Vec<Entry> {
     let action = |k: K, ic: u32, verb: Verb| Entry { text: t(k).into(), ic, open: e.open.clone(), verb: Some(verb), ..Default::default() };
     let mut kids = Vec::new();
     if e.file {
+        if e.icon != "kind:folder" && is_archive(&e.open) && files_app().is_some() {
+            kids.push(action(K::MenuExtract, 0xE896, Verb::Extract));
+        }
         kids.extend([action(K::MenuReveal, 0xE8DA, Verb::Reveal), action(K::MenuCopyPath, 0xE8C8, Verb::Copy)]);
     }
     let program = !e.file || [".exe", ".bat", ".cmd", ".msi", ".msc", ".lnk"].iter().any(|x| e.open.to_lowercase().ends_with(x));
