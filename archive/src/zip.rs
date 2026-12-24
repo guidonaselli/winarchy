@@ -34,7 +34,7 @@ fn oem_page() -> u32 {
 }
 
 /// Names without the UTF-8 flag are UTF-8 anyway, or else in the code page of the PC that packed them.
-fn decode(raw: &[u8]) -> String {
+pub(crate) fn decode(raw: &[u8]) -> String {
     if let Ok(text) = std::str::from_utf8(raw) {
         return text.to_string();
     }

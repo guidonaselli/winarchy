@@ -3,6 +3,7 @@
 use crate::{
     Control, Damage, Entry, Error, Nowhere, Result, Target,
     publish::{Layout, Published, Staging},
+    rar::Rar,
     sevenz::SevenZ,
     sink::Sink,
     tar::{self, Codec, Tar},
@@ -59,6 +60,7 @@ enum Reader {
     Zip(Zip),
     SevenZ(Box<SevenZ>),
     Tar(Tar),
+    Rar(Rar),
 }
 
 pub struct Archive {
@@ -123,7 +125,7 @@ impl Archive {
             Format::SevenZ => Reader::SevenZ(Box::new(SevenZ::open(path, passwords)?)),
             Format::Tar(codec) => Reader::Tar(Tar::open(path, codec, &|| Ok(control.advance(0)?))?),
             Format::Single(codec) => Reader::Tar(Tar::single(path, codec)),
-            Format::Rar => return Err(Error::Unsupported("RAR".into())),
+            Format::Rar => Reader::Rar(Rar::open(path, passwords, &|| Ok(control.advance(0)?))?),
         };
         Ok(Self { format, reader, path: path.to_path_buf() })
     }
@@ -133,6 +135,7 @@ impl Archive {
             Reader::Zip(zip) => &zip.entries,
             Reader::SevenZ(seven) => &seven.entries,
             Reader::Tar(tar) => &tar.entries,
+            Reader::Rar(rar) => &rar.entries,
         }
     }
 
@@ -143,7 +146,10 @@ impl Archive {
             cost.files += 1;
             cost.bytes = cost.bytes.saturating_add(if entry.size == crate::UNKNOWN { 0 } else { entry.size });
         }
-        cost.packed = self.path.metadata().map_or(0, |m| m.len());
+        cost.packed = match &self.reader {
+            Reader::Rar(rar) => rar.size,
+            _ => self.path.metadata().map_or(0, |m| m.len()),
+        };
         cost.suspicious = cost.files > 1_000_000 || cost.bytes > 10 << 30 && cost.bytes / cost.packed.max(1) > 200;
         cost
     }
@@ -154,6 +160,7 @@ impl Archive {
             Reader::Zip(zip) => zip.extract(&pick, passwords, target),
             Reader::SevenZ(seven) => seven.extract(&pick, passwords, target),
             Reader::Tar(tar) => tar.extract(&pick, limit, target),
+            Reader::Rar(rar) => rar.extract(&pick, passwords, target),
         }
     }
 

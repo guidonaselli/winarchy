@@ -21,10 +21,15 @@ pub struct Source {
 impl Source {
     /// Others can read the archive meanwhile but not write or delete it.
     pub fn open(path: &Path) -> io::Result<Self> {
-        let file = std::fs::OpenOptions::new().read(true).share_mode(1).open(path)?;
+        let file = open_shared(path)?;
         let length = file.metadata()?.len();
         Ok(Self { file: Arc::new(file), length, position: 0, buffer: Vec::new(), start: 0 })
     }
+}
+
+/// Others may read it meanwhile, never change it.
+pub(crate) fn open_shared(path: impl AsRef<Path>) -> io::Result<File> {
+    std::fs::OpenOptions::new().read(true).share_mode(1).open(path)
 }
 
 impl Clone for Source {

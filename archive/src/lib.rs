@@ -4,6 +4,7 @@
 mod archive;
 pub mod names;
 pub mod publish;
+pub mod rar;
 pub mod sink;
 pub mod sevenz;
 mod source;
