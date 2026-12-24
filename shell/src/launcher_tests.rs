@@ -22,6 +22,8 @@ fn on_own_desktop(name: &str, f: impl FnOnce(HWND)) {
         let wide: Vec<u16> = format!("WinarchyMenu_{}_{name}", std::process::id()).encode_utf16().chain([0]).collect();
         let desktop = CreateDesktopW(PCWSTR(wide.as_ptr()), PCWSTR::null(), None, DESKTOP_CONTROL_FLAGS(0), 0x01ff, None).unwrap();
         SetThreadDesktop(desktop).unwrap();
+        // lo que la persona tenga apretado cambia lo que hace Enter
+        windows::Win32::UI::Input::KeyboardAndMouse::SetKeyboardState(&[0; 256]).unwrap();
         init(&crate::theme::shipped("gruvbox"));
         let h = with(|m| m.hwnd).unwrap();
         f(h);
