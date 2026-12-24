@@ -2194,6 +2194,34 @@ Describe 'App rules (community ASC + user layer)' {
         }
     }
 
+    It 'reports a community placement rule that lost to a higher layer, and only that' {
+        InModuleScope Winarchy -Parameters @{ Make = $script:MakeLayer } {
+            param($Make)
+            $layers = [System.Collections.Generic.List[object]]::new()
+            $layers.Add((& $Make @(@('manage_rules', 'GalaxyClient.exe', 'asc:GOG Galaxy'), @('ignore_rules', 'Steam.exe', 'asc:Steam'), @('layered_applications', 'Steam.exe', 'asc:Steam'))))
+            $layers.Add((& $Make @(@('ignore_rules', 'GalaxyClient.exe', 'winarchy'), @('ignore_rules', 'Steam.exe', 'winarchy'))))
+            $layers.Add((& $Make @()))
+            Mock Get-WinarchyAppRuleLayers { , $layers }
+            $found = @(Get-WinarchyAppRuleCollisions -Config ([pscustomobject]@{}))
+            $found.App | Should -Be 'GOG Galaxy'
+            $found.Winner | Should -Be 'ignore_rules'
+        }
+    }
+
+    It 'asks komorebic its version once per executable' {
+        InModuleScope Winarchy -Parameters @{ Dir = "$TestDrive" } {
+            param($Dir)
+            Mock Get-WinarchyStateDir { $Dir }
+            $exe = Join-Path $Dir 'fakebic.cmd'; $calls = Join-Path $Dir 'calls'
+            Set-Content $exe '@echo off', "echo x>>`"$calls`"", 'echo komorebi 9.8.7'
+            1..3 | ForEach-Object { Get-WinarchyKomorebicVersion -Exe $exe | Should -Be '9.8.7' }
+            @(Get-Content $calls).Count | Should -Be 1
+            (Get-Item $exe).LastWriteTimeUtc = (Get-Date).AddMinutes(5)
+            Get-WinarchyKomorebicVersion -Exe $exe | Should -Be '9.8.7'
+            @(Get-Content $calls).Count | Should -Be 2
+        }
+    }
+
     It 'drops a whole ASC app listed in [[disable]]' {
         InModuleScope Winarchy {
             $rules = ConvertFrom-WinarchyToml -Content "[[disable]]`nasc = `"GOG Galaxy`""

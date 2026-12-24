@@ -100,5 +100,5 @@ function Remove-WinarchyTomlBlock {
 function Import-WinarchyToml {
     param([Parameter(Mandatory)][string]$Path)
     if (-not (Test-Path $Path)) { throw "TOML file not found: $Path" }
-    ConvertFrom-WinarchyToml -Content (Get-Content -Path $Path -Raw -Encoding UTF8)
+    ConvertFrom-WinarchyToml -Content ([IO.File]::ReadAllText((Convert-Path $Path)))
 }

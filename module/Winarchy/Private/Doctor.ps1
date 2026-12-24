@@ -29,6 +29,19 @@ function Get-WinarchyConfigEnvironmentChecks {
     )
 }
 
+function Get-WinarchyKomorebicVersion {
+    # preguntarla cuesta ~50 ms: queda anotada mientras el ejecutable sea el mismo
+    param([Parameter(Mandatory)][string]$Exe)
+    $noted = Join-Path (Get-WinarchyStateDir) 'komorebic-version'
+    $stamp = "$Exe|$((Get-Item $Exe -ErrorAction SilentlyContinue)?.LastWriteTimeUtc.Ticks)"
+    $seen, $version, $null = @(Get-Content $noted -ErrorAction SilentlyContinue)
+    if ($seen -ne $stamp -or -not $version) {
+        $version = (& $Exe --version 2>$null | Select-Object -First 1) -replace '[^\d\.]', ''
+        if ($version) { Set-Content $noted $stamp, $version -ErrorAction SilentlyContinue }
+    }
+    $version
+}
+
 function Invoke-WinarchyDoctor {
     $root = Get-WinarchyRoot
     $checks = [System.Collections.Generic.List[object]]::new()
@@ -220,16 +233,17 @@ function Invoke-WinarchyDoctor {
     }
 
     $themesOk = $true; $themesDetail = @()
-    foreach ($t in Get-WinarchyThemes) {
+    $themes = @(Get-WinarchyThemes); $themesDir = Get-WinarchyThemesDir
+    foreach ($t in $themes) {
         try {
-            $data = Expand-WinarchyThemePalette -Theme (Import-WinarchyToml -Path (Join-Path (Get-WinarchyThemesDir) "$t\theme.toml"))
+            $data = Expand-WinarchyThemePalette -Theme (Import-WinarchyToml -Path ("$themesDir\$t\theme.toml"))
             $missing = @(Test-WinarchyThemeData -Theme $data)
             if ($missing.Count -gt 0) { $themesOk = $false; $themesDetail += "$t (missing: $($missing -join ','))" }
         }
         catch { $themesOk = $false; $themesDetail += "$t (does not parse)" }
     }
     Add-Check 'themes valid' $themesOk `
-        ($(if ($themesDetail) { $themesDetail -join '; ' } else { "$((@(Get-WinarchyThemes)).Count) themes OK" })) `
+        ($(if ($themesDetail) { $themesDetail -join '; ' } else { "$($themes.Count) themes OK" })) `
         'fix the theme.toml listed above'
 
     # --- Enlaces / env vars ----------------------------------------------------
@@ -242,7 +256,7 @@ function Invoke-WinarchyDoctor {
     $komorebicCmd = Get-Command komorebic -ErrorAction SilentlyContinue
     $verOk = $false; $verDetail = 'komorebic is not on PATH'
     if ($komorebicCmd) {
-        $installed = (& komorebic --version 2>$null | Select-Object -First 1) -replace '[^\d\.]', ''
+        $installed = Get-WinarchyKomorebicVersion -Exe $komorebicCmd.Source
         $verOk = $installed -eq $lock['core']['komorebi']
         $verDetail = "installed=$installed lockfile=$($lock['core']['komorebi'])"
     }
@@ -318,8 +332,9 @@ function Invoke-WinarchyDoctor {
         'Stop-Process -Name whkd; remove its autostart'
 
     # Winarchy Files y el desktop de la shell dependen de pwsh 7, del runtime de VC++ y de Windows App Runtime >= 2.4.
-    Add-Check 'PowerShell 7 available' ([bool](Get-Command pwsh -CommandType Application -ErrorAction SilentlyContinue)) `
-        $(if (Get-Command pwsh -CommandType Application -ErrorAction SilentlyContinue) { (Get-Command pwsh -CommandType Application).Source } else { 'pwsh is not on PATH: the shell cannot open folders in Files' }) `
+    $pwshExe = @(Get-Command pwsh -CommandType Application -ErrorAction SilentlyContinue)
+    Add-Check 'PowerShell 7 available' ($pwshExe.Count -gt 0) `
+        $(if ($pwshExe) { $pwshExe[0].Source } else { 'pwsh is not on PATH: the shell cannot open folders in Files' }) `
         'winget install Microsoft.PowerShell'
     Add-Check 'VC++ runtime installed' (Test-Path (Join-Path $env:WINDIR 'System32\VCRUNTIME140.dll')) `
         'VCRUNTIME140.dll' 'winget install Microsoft.VCRedist.2015+.x64'
@@ -330,9 +345,8 @@ function Invoke-WinarchyDoctor {
 
     # --- Terminal profile (informativo) -----------------------------------------------
     $shellTools = @('starship', 'fzf', 'zoxide', 'eza', 'bat')
-    $missingTools = @($shellTools | Where-Object {
-        -not (Get-Command $_ -CommandType Application -ErrorAction SilentlyContinue)
-    })
+    $foundTools = @(Get-Command $shellTools -CommandType Application -ErrorAction SilentlyContinue).Name -replace '\.[^.]+$'
+    $missingTools = @($shellTools | Where-Object { $_ -notin $foundTools })
     Add-Check 'shell tools installed' ($missingTools.Count -eq 0) `
         $(if ($missingTools) { "missing: $($missingTools -join ', ')" } else { ($shellTools -join ', ') + ' + PSFzf' }) `
         '.\install.ps1  (installs them via winget)'

@@ -400,9 +400,12 @@ function Get-WinarchyAppRuleCollisions {
         if (-not (Test-Path $jsonPath)) { return @() }
         $Config = Get-Content $jsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
     }
-    $layers = Get-WinarchyAppRuleLayers -Config $Config
-    $merged = Merge-WinarchyAppRules -Layers $layers
     $placementCategories = @($script:AppRulePlacement.Values)
+    # los atributos se unen y no compiten: fuera del cruce, que tarda la mitad
+    $all = Get-WinarchyAppRuleLayers -Config $Config
+    $layers = [System.Collections.Generic.List[object]]::new()
+    foreach ($layer in $all) { $layers.Add([object[]]@(foreach ($entry in $layer) { if ($entry.Category -in $placementCategories) { $entry } })) }
+    $merged = Merge-WinarchyAppRules -Layers $layers
 
     $winner = @{}
     foreach ($category in $placementCategories) {
@@ -416,7 +419,6 @@ function Get-WinarchyAppRuleCollisions {
     $out = [System.Collections.Generic.List[object]]::new()
     $seen = @{}
     foreach ($entry in $layers[0]) {
-        if ($entry.Category -notin $placementCategories) { continue }
         $target = ConvertTo-WinarchyRuleTarget -Rule $entry.Rule
         if ($winner.ContainsKey($target) -and $entry.Category -in $winner[$target]) { continue }
         $key = "$target|$($entry.Category)"
