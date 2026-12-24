@@ -141,6 +141,18 @@ function Get-WinarchyTaskFullName {
     "\$script:WinarchyTaskFolder\$TaskName"
 }
 
+function Get-WinarchyTaskXml {
+    <# Definición de cada tarea de \Winarchy, por nombre. Una consulta COM (~20 ms) en vez de un schtasks por tarea (~25 ms cada uno). #>
+    $tasks = @{}
+    try {
+        $service = New-Object -ComObject Schedule.Service
+        $service.Connect()
+        foreach ($task in $service.GetFolder("\$script:WinarchyTaskFolder").GetTasks(1)) { $tasks[$task.Name] = $task.Xml }
+    }
+    catch { Write-Verbose "task folder: $($_.Exception.Message)" }   # sin la carpeta no hay tareas registradas
+    $tasks
+}
+
 function Test-WinarchyTask {
     <# True si la tarea existe (vía schtasks /Query). #>
     param([Parameter(Mandatory)][string]$TaskName)
@@ -286,10 +298,11 @@ function Get-WinarchyAutostartStatus {
       Estado del autostart por componente. Devuelve una hashtable Key -> bool
       (tarea registrada o .lnk de fallback presente).
     #>
+    param([hashtable]$Tasks = (Get-WinarchyTaskXml))
     $startup = [Environment]::GetFolderPath('Startup')
     $status = @{}
     foreach ($c in Get-WinarchyAutostartComponents) {
-        $hasTask = Test-WinarchyTask -TaskName $c.TaskName
+        $hasTask = $Tasks.ContainsKey($c.TaskName)
         $hasLnk = Test-Path (Join-Path $startup $c.LnkName)
         $status[$c.Key] = ($hasTask -or $hasLnk)
     }

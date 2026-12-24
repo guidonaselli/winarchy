@@ -177,7 +177,8 @@ function Invoke-WinarchyDoctor {
         'winarchy layout list  (then re-save or: winarchy layout forget <exe>)'
 
     # --- Autostart (Scheduled Tasks At-LogOn) ----------------------------------
-    $autostart = Get-WinarchyAutostartStatus
+    $taskXml = Get-WinarchyTaskXml
+    $autostart = Get-WinarchyAutostartStatus -Tasks $taskXml
     $autoMissing = @($autostart.Keys | Where-Object { -not $autostart[$_] })
     Add-Check 'autostart registered' ($autoMissing.Count -eq 0) `
         $(if ($autoMissing) { "missing: $($autoMissing -join ', ')" } else { 'At-LogOn tasks present' }) `
@@ -185,8 +186,7 @@ function Invoke-WinarchyDoctor {
 
     # Mover el repo deja las tareas apuntando al lugar viejo: fallan en silencio en cada login.
     $staleTasks = foreach ($task in 'komorebi', 'yasb', 'shell', 'window-slots', 'net-icon', 'health', 'ahk') {
-        $xml = & schtasks.exe /Query /TN "\Winarchy\$task" /XML 2>$null
-        if ($LASTEXITCODE -eq 0 -and $xml -and "$xml" -notlike "*$root*") { $task }
+        if ($taskXml[$task] -and $taskXml[$task] -notlike "*$root*") { $task }
     }
     Add-Check 'autostart tasks point at this repo' (-not $staleTasks) `
         $(if ($staleTasks) { "old path in: $(@($staleTasks) -join ', ')" } else { 'task paths match' }) `
@@ -357,7 +357,7 @@ function Invoke-WinarchyDoctor {
 
     # --- Versión de Winarchy mismo (informativo, best-effort) -------------------------
     $ver = Get-WinarchyVersion
-    $verCheck = Test-WinarchyUpdateAvailable
+    $verCheck = Test-WinarchyUpdateAvailable -Local $ver.Version
     $verDetail = "installed=$($ver.Version)$(if ($ver.Describe) { " ($($ver.Describe))" })"
     if ($verCheck.Latest) {
         $verDetail += "; latest release=$($verCheck.Latest)"

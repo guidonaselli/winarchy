@@ -63,6 +63,7 @@ function ConvertTo-WinarchyRuleTarget {
     #>
     param([Parameter(Mandatory)]$Rule)
     $parts = foreach ($r in @($Rule)) { "$($r.kind)=$($r.id)".ToLowerInvariant() }
+    if ($parts -isnot [array]) { return $parts }   # casi todas las reglas
     ($parts | Sort-Object) -join '&'
 }
 
@@ -70,6 +71,7 @@ function ConvertTo-WinarchyRuleKey {
     <# Identidad exacta, para deduplicar dentro de una misma categoría. #>
     param([Parameter(Mandatory)]$Rule)
     $parts = foreach ($r in @($Rule)) { "$($r.kind)=$($r.id)/$($r.matching_strategy)".ToLowerInvariant() }
+    if ($parts -isnot [array]) { return $parts }   # casi todas las reglas
     ($parts | Sort-Object) -join '&'
 }
 

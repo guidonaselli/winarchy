@@ -3456,6 +3456,27 @@ Describe 'Autostart' {
         $script:MockPwsh = 'C:\Program Files\PowerShell\7\pwsh.exe'
     }
 
+    It 'counts a component as registered from its task or its shortcut, with a single query' {
+        InModuleScope Winarchy {
+            Mock Get-WinarchyAutostartComponents {
+                foreach ($name in 'komorebi', 'ahk') { [pscustomobject]@{ Key = $name; TaskName = $name; LnkName = "winarchy-test-$name.lnk" } }
+            }
+            Mock Get-WinarchyTaskXml { @{ komorebi = '<Task/>' } }
+            $status = Get-WinarchyAutostartStatus
+            $status['komorebi'] | Should -BeTrue
+            $status['ahk'] | Should -BeFalse
+            Should -Invoke Get-WinarchyTaskXml -Times 1 -Exactly
+        }
+    }
+
+    It 'reports no tasks when the task folder does not exist' {
+        InModuleScope Winarchy {
+            $folder = $script:WinarchyTaskFolder
+            try { $script:WinarchyTaskFolder = 'winarchy-test-missing'; (Get-WinarchyTaskXml).Count | Should -Be 0 }
+            finally { $script:WinarchyTaskFolder = $folder }
+        }
+    }
+
     It 'launches the slots daemon through Start-Process, not as the task action itself' {
         InModuleScope Winarchy -Parameters @{ Pwsh = $script:MockPwsh } {
             param($Pwsh)

@@ -20,10 +20,8 @@ function Get-WinarchyVersion {
     if (Test-Path $manifest) {
         try { $version = (Import-PowerShellDataFile -Path $manifest).ModuleVersion } catch { }
     }
-    $describe = $null
-    if (Test-WinarchyGitCheckout) {
-        try { $describe = (& git -C $root describe --tags --always 2>$null | Select-Object -First 1) } catch { }
-    }
+    # sin git o fuera de un checkout queda vacío
+    $describe = try { & git -C $root describe --tags --always 2>$null | Select-Object -First 1 } catch { $null }
     [pscustomobject]@{ Version = $version; Describe = $describe }
 }
 
@@ -71,8 +69,7 @@ function Test-WinarchyUpdateAvailable {
       Compara la versión local con la última release. Devuelve un objeto con .Available (bool),
       .Local, .Latest. Best-effort: si no se pudo chequear, .Available = $false y .Latest = $null.
     #>
-    param([switch]$Force)
-    $local = (Get-WinarchyVersion).Version
+    param([switch]$Force, [string]$Local = (Get-WinarchyVersion).Version)
     $latestTag = Get-WinarchyLatestRelease -Force:$Force
     $available = $false
     if ($local -and $latestTag) {
