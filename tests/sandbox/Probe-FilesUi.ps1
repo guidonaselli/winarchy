@@ -1,5 +1,5 @@
 # Runs in the sandbox: the Files UI suite next to a Files window that is not its own.
-param([string]$Only = 'views,instance,bin,commands,copy,thumbs,handler,keys,archives,inside,edit,outside,places', [switch]$Light)
+param([string]$Only = 'views,instance,bin,commands,copy,thumbs,handler,keys,archives,strip,inside,edit,outside,places', [switch]$Light)
 $log = 'C:\sandbox\files-ui.log'
 # the RAR reader needs a program whose permissions it can change, and a mapped folder is read-only
 foreach ($part in 'files\target\release\winarchy-files.exe', 'files\tools', 'config\files', 'archive\tests\fixtures') {

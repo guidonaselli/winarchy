@@ -1,6 +1,6 @@
 ﻿# End-to-end checks of the release build through UI Automation and real input.
-# Usage: pwsh -File tools/uitest.ps1 [-Only views,instance,bin,commands,copy,thumbs,handler,keys,archives,inside,edit,outside,places]
-param([string[]]$Only = @('views', 'instance', 'bin', 'commands', 'copy', 'thumbs', 'handler', 'keys', 'archives', 'inside', 'edit', 'outside'))
+# Usage: pwsh -File tools/uitest.ps1 [-Only views,instance,bin,commands,copy,thumbs,handler,keys,archives,strip,inside,edit,outside,places]
+param([string[]]$Only = @('views', 'instance', 'bin', 'commands', 'copy', 'thumbs', 'handler', 'keys', 'archives', 'strip', 'inside', 'edit', 'outside'))
 $ErrorActionPreference = 'Stop'
 $Only = $Only -split ','
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
@@ -212,6 +212,49 @@ try {
         Press (Need 'Terminar en segundo plano')
         $ended = $script:App.WaitForExit(120000)
         Check 'the window goes away and the process ends once the archive is whole' ($ended -and (Test-Path (Join-Path $root 'grande.7z'))) ''
+    }
+
+    Section 'strip' {
+        $root = Join-Path $Work 'strip'; $other = Join-Path $root 'otra'
+        New-Item -ItemType Directory -Force $other | Out-Null
+        $bytes = New-Object byte[] (64MB); $random = New-Object Random 7
+        $stream = [IO.File]::Create((Join-Path $root 'grande.bin')); foreach ($i in 1..8) { $random.NextBytes($bytes); $stream.Write($bytes, 0, $bytes.Length) }; $stream.Dispose()
+        Set-Content (Join-Path $other 'chico.txt') 'chico'
+        $says = { param($text) @($script:Root.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | Where-Object { $_.Current.Name -like "*$text*" }).Count -gt 0 }
+        Start-App $root (New-Settings)
+        Click (Need 'grande.bin'); Keys '^k'
+        Click (Field 'Formato' 'ComboBox'); Keys '{DOWN}{ENTER}'; Click (Field 'Nombre'); Keys '{ENTER}'
+        Press (Need 'Pausar'); Start-Sleep 1
+        Shot 'uitest-strip-paused.png'
+        Check 'a job can be paused' ($null -ne (Find 'Reanudar') -and (& $says 'En pausa')) ''
+        $first, $firstRoot = $script:App, $script:Root
+
+        Start-App $other (New-Settings)
+        Click (Need 'chico.txt'); Keys '^k'; Click (Field 'Nombre'); Keys '{ENTER}'; Start-Sleep 2
+        Shot 'uitest-strip-waiting.png'
+        Check 'the job of another window waits for it' ((& $says 'Esperando a otra ventana') -and -not (Test-Path (Join-Path $other 'chico.zip'))) "$(Get-ChildItem $other -Name)"
+        $second, $secondRoot = $script:App, $script:Root
+
+        $script:App, $script:Root = $first, $firstRoot; Raise
+        Press (Need 'Reanudar'); Start-Sleep 1
+        Shot 'uitest-strip-running.png'
+        $area = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+        [void][Win]::MoveWindow($first.MainWindowHandle, 0, 0, 640, $area.Height, $true); Start-Sleep 1
+        Shot 'uitest-strip-narrow.png'
+        $cancel = Need 'Cancelar'; $clock = [Diagnostics.Stopwatch]::StartNew(); Press $cancel
+        while ((& $says 'Comprimiendo') -and $clock.ElapsedMilliseconds -lt 5000) { Start-Sleep -Milliseconds 20 }
+        $clock.Stop(); Start-Sleep 2; Shot 'uitest-strip-canceled.png'
+        Check 'cancelling takes the job away at once' ($clock.ElapsedMilliseconds -lt 1000) "$($clock.ElapsedMilliseconds) ms, reading the screen included"
+        Check 'and leaves nothing' ((@(Get-ChildItem $root -Force -Name | Sort-Object) -join ' ') -eq 'grande.bin otra') "$(Get-ChildItem $root -Force -Name)"
+
+        $script:App, $script:Root = $second, $secondRoot; Raise
+        Check 'then the other window has its turn' ($null -ne (Find 'chico.zip' 10) -and (Test-Path (Join-Path $other 'chico.zip'))) ''
+        Click (Need 'chico.zip'); Keys '^e'; Start-Sleep 1
+        $made = @(Get-ChildItem $other -Name | Where-Object { $_ -notin 'chico.txt', 'chico.zip' })
+        Keys '^+n'; Start-Sleep 1; Keys 'en el medio{ENTER}'
+        Shot 'uitest-strip-undo.png'
+        Press (Need 'Deshacer'); Start-Sleep 3
+        Check 'Undo takes back the extraction, not what came after it' ($made.Count -eq 1 -and (@(Get-ChildItem $other -Name | Sort-Object) -join ' ') -eq 'chico.txt chico.zip en el medio') "$made / $(Get-ChildItem $other -Name)"
     }
 
     Section 'inside' {
