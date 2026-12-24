@@ -95,6 +95,19 @@ ReconcileModifiers() {
     ReconcileWinWatch()
 }
 
+; Un juego puede engancharse delante y Windows descartar el gancho sin avisar: Alt+Tab y Win quedaban muertos hasta reiniciar.
+SetTimer(RehookKeyboard, 3000)
+
+RehookKeyboard(isDown := vk => DllCall('GetAsyncKeyState', 'int', vk, 'short') & 0x8000) {
+    global AltTabOpened
+    if AltTabOpened
+        return
+    for vk in [0x10, 0x11, 0x12, 0x5B, 0x5C]   ; con Shift, Ctrl, Alt o Win apretadas se perdería la combinación en curso
+        if isDown(vk)
+            return
+    InstallKeybdHook(true, true)
+}
+
 ; Fallback instantáneo: presionar Escape limpia modificadores fantasma
 ~*Esc::{
     ReconcileModifiers()
