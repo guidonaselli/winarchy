@@ -3,7 +3,7 @@
 
 use crate::calendar::{civil_from_days, days_from_civil, days_in_month, nth_weekday, weekday, MIN_DAY};
 use crate::zone;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::windows::process::CommandExt;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -65,7 +65,45 @@ pub struct Feed {
     overridden: BTreeSet<(String, i64)>,
 }
 
-pub static FEED: Mutex<Feed> = Mutex::new(Feed { local: String::new(), raw: Vec::new(), overridden: BTreeSet::new() });
+// Los eventos ya expandidos: la interfaz solo filtra.
+#[derive(Default)]
+pub struct Agenda(Vec<Event>);
+
+// shortcut: el panel muestra un año hacia atrás y dos hacia adelante, ampliar si alguien navega más lejos.
+const PAST: i64 = 366 * MIN_DAY;
+const AHEAD: i64 = 732 * MIN_DAY;
+
+pub static FEED: Mutex<Agenda> = Mutex::new(Agenda(Vec::new()));
+
+fn touches(e: &Event, from: i64, to: i64) -> bool {
+    e.start < to && e.end.max(e.start + 1) > from
+}
+
+impl Agenda {
+    // Eventos que tocan [from, to), ordenados por inicio.
+    pub fn occurrences(&self, from: i64, to: i64) -> Vec<Event> {
+        self.0.iter().filter(|e| touches(e, from, to)).cloned().collect()
+    }
+
+    fn expand(feeds: &BTreeMap<String, Feed>, now: i64) -> Agenda {
+        let mut events: Vec<Event> = feeds.values().flat_map(|f| f.occurrences(now - PAST, now + AHEAD)).collect();
+        events.sort_by(|a, b| (a.start, &a.title).cmp(&(b.start, &b.title)));
+        Agenda(events)
+    }
+}
+
+// Baja cada calendario; el que falla (caído, página de login) conserva lo último que tuvo. Devuelve cuántos bajaron.
+fn refresh(feeds: &mut BTreeMap<String, Feed>, urls: &[String], local: &str, fetch: impl Fn(&str) -> Option<String>) -> usize {
+    feeds.retain(|url, _| urls.contains(url));
+    let mut fresh = 0;
+    for url in urls {
+        if let Some(body) = fetch(url).filter(|b| b.contains("BEGIN:VCALENDAR")) {
+            feeds.insert(url.clone(), Feed::parse(&body, local));
+            fresh += 1;
+        }
+    }
+    fresh
+}
 
 fn unfold(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -254,12 +292,6 @@ impl Feed {
         feed
     }
 
-    pub fn merge(&mut self, other: Feed) {
-        self.local = other.local;
-        self.raw.extend(other.raw);
-        self.overridden.extend(other.overridden);
-    }
-
     #[cfg(test)]
     fn is_empty(&self) -> bool {
         self.raw.is_empty()
@@ -368,30 +400,17 @@ fn download(url: &str) -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-// Baja los feeds de `user.json` ("calendar": [urls]) con curl.exe cada 15 min; cada minuto mientras no haya URL o falle.
+// Baja los feeds de `user.json` ("calendar": [urls]) con curl.exe cada 15 min; cada minuto si no bajó ninguno.
 pub fn spawn_feed(theme_path: std::path::PathBuf) {
-    std::thread::spawn(move || loop {
-        let urls = crate::theme::Theme::load(&theme_path).map(|t| t.calendar).unwrap_or_default();
-        let mut wait = 60;
-        if !urls.is_empty() {
-            let local = zone::host();
-            let mut merged = Feed::default();
-            let mut ok = true;
-            for url in &urls {
-                match download(url) {
-                    Some(body) if body.contains("BEGIN:VCALENDAR") => merged.merge(Feed::parse(&body, &local)),
-                    _ => ok = false,
-                }
-            }
-            // Un feed caído o una página de login no deben borrar lo que ya se tenía.
-            if ok {
-                *FEED.lock().unwrap() = merged;
-                wait = 900;
-            }
-        } else {
-            *FEED.lock().unwrap() = Feed::default();
+    std::thread::spawn(move || {
+        let mut feeds = BTreeMap::new();
+        loop {
+            let urls = crate::theme::Theme::load(&theme_path).map(|t| t.calendar).unwrap_or_default();
+            let fresh = refresh(&mut feeds, &urls, &zone::host(), download);
+            let agenda = Agenda::expand(&feeds, crate::calendar::now_local().0 * MIN_DAY);
+            *FEED.lock().unwrap() = agenda;
+            std::thread::sleep(Duration::from_secs(if fresh > 0 { 900 } else { 60 }));
         }
-        std::thread::sleep(Duration::from_secs(wait));
     });
 }
 
@@ -541,6 +560,20 @@ mod tests {
     fn a_date_that_moves_across_midnight_is_found_on_the_local_day() {
         let f = feed(&vevent("UID:q\r\nDTSTART;TZID=Asia/Tokyo:20261103T080000\r\nSUMMARY:Tokio\r\nRRULE:FREQ=DAILY;COUNT=2\r\nRECURRENCE-ID;TZID=Asia/Tokyo:20261103T080000"));
         assert_eq!(starts(&f, day(2026, 11, 2), day(2026, 11, 3)), [day(2026, 11, 2) + 20 * 60]);
+    }
+
+    #[test]
+    fn a_failed_calendar_keeps_its_events_and_does_not_drop_the_others() {
+        let body = |title: &str| format!("BEGIN:VCALENDAR\r\n{}\r\nEND:VCALENDAR", vevent(&format!("UID:t\r\nDTSTART:20261108T100000\r\nSUMMARY:{title}")));
+        let urls = ["a".to_string(), "b".to_string()];
+        let mut feeds = BTreeMap::new();
+        let titles = |feeds: &BTreeMap<String, Feed>| Agenda::expand(feeds, day(2026, 11, 8)).occurrences(day(2026, 11, 8), day(2026, 11, 9)).into_iter().map(|e| e.title).collect::<Vec<_>>();
+        assert_eq!(refresh(&mut feeds, &urls, "Etc/UTC", |u| (u == "a").then(|| body("A"))), 1);
+        assert_eq!(titles(&feeds), ["A"]);
+        assert_eq!(refresh(&mut feeds, &urls, "Etc/UTC", |u| Some(if u == "a" { "<html>".into() } else { body("B") })), 1);
+        assert_eq!(titles(&feeds), ["A", "B"]);
+        refresh(&mut feeds, &urls[1..], "Etc/UTC", |_| None);
+        assert_eq!(titles(&feeds), ["B"], "un calendario quitado se va");
     }
 
     #[test]

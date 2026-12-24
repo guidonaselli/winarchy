@@ -50,7 +50,7 @@ fn ahead(zone: &str, at: i64) -> i64 {
         if !open.contains_key(zone) {
             let id = wide(zone);
             let mut status = U_ZERO_ERROR;
-            let cal = unsafe { ucal_open(id.as_ptr(), id.len() as i32, PCSTR(b"en\0".as_ptr()), UCAL_GREGORIAN, &mut status) };
+            let cal = unsafe { ucal_open(id.as_ptr(), id.len() as i32, PCSTR(c"en".as_ptr().cast()), UCAL_GREGORIAN, &mut status) };
             if status.0 > 0 || cal.is_null() {
                 return 0;
             }
