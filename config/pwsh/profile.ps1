@@ -47,6 +47,10 @@ if (Find-WinarchyBin 'bat') {
     Set-Alias -Name cat -Value bat -Option AllScope -Force
 }
 
+# PowerShell elige winarchy.ps1 antes que winarchy.exe, que contesta sin cargar el módulo.
+$winarchyExe = [System.IO.Path]::GetFullPath("$PSScriptRoot\..\..\bin\winarchy.exe")
+if ([System.IO.File]::Exists($winarchyExe)) { Set-Alias -Name winarchy -Value $winarchyExe }
+
 # --- fzf: Ctrl+R historial difuso, Ctrl+T archivos --------------------------------
 # Invocación directa a fzf.exe: 0 ms de overhead al inicio y sin el freeze (~460 ms) de PSFzf.
 if (Find-WinarchyBin 'fzf') {

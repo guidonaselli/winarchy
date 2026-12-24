@@ -406,9 +406,19 @@ function Test-WinarchyWindowSlots {
 function Stop-WinarchyWindowSlots {
     <# Mata el reconciliador: es un pwsh entre otros, se lo identifica por su línea de
        comando. Get-Process y no CIM: en esta máquina el stack MI falla seguido. #>
-    Get-Process -Name 'pwsh' -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -like '*Start-WindowSlots.ps1*' } |
-        Stop-Process -Force -ErrorAction SilentlyContinue
+    # ese proceso también atiende la CLI: se espera al comando que esté corriendo
+    $busy = [Threading.Mutex]::new($false, "winarchy-cli-$([Diagnostics.Process]::GetCurrentProcess().SessionId)")
+    $free = try { $busy.WaitOne(15000) } catch [Threading.AbandonedMutexException] { $true }
+    try {
+        Get-Process -Name 'pwsh' -ErrorAction SilentlyContinue |
+            Where-Object { $_.CommandLine -like '*Start-WindowSlots.ps1*' } |
+            Stop-Process -Force -PassThru -ErrorAction SilentlyContinue |
+            Wait-Process -Timeout 5 -ErrorAction SilentlyContinue
+    }
+    finally {
+        if ($free) { $busy.ReleaseMutex() }
+        $busy.Dispose()
+    }
 }
 
 function Start-WinarchyWindowSlots {

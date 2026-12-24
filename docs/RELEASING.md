@@ -20,17 +20,17 @@ El orden importa: `install.ps1`, `boot.ps1` y los comandos de cada componente ba
 estar publicados antes de probar la instalación y antes de mover `release`.
 
 1. **Binarios**: bajar los artefactos `winarchy-shell`, `winarchy-assistant`, `winarchy-uwphost`,
-   `winarchy-files` y `winarchy-index` de una corrida verde del CI. Cada release adjunta los cinco, cambien o no.
+   `winarchy-files`, `winarchy-index` y `winarchy-cli` (`winarchy.exe`) de una corrida verde del CI. Cada release adjunta los seis, cambien o no.
    Los builds no son reproducibles: se suben exactamente los archivos cuyo hash se fijó, y sus
    fuentes no pueden haber cambiado entre esa corrida y el commit que se taggea.
 2. **Bump** de `ModuleVersion` en `Winarchy.psd1` (semver: MAJOR.MINOR.PATCH) y
    `Get-FileHash -Algorithm SHA256` de cada binario en `[shell]`, `[assistant]`, `[uwphost]`,
-   `[files]` e `[index]` de `versions.lock.toml`. Commit en `main`.
+   `[files]`, `[index]` y `[cli]` de `versions.lock.toml`. Commit en `main`.
 3. **Checks en verde**: `.\tests\Invoke-WinarchyChecks.ps1` (parseo + Pester + clippy y tests de cada crate). Es lo mismo
    que corre CI; una release no sale con el gate en rojo.
 4. **Tag**: `git tag -a vX.Y.Z -m "winarchy vX.Y.Z"` y `git push origin vX.Y.Z`.
-5. **Pre-release** con los cinco assets: `gh release create vX.Y.Z --prerelease
-   --notes-file <notas> <los cinco .exe>`. Los assets ya son públicos y `releases/latest`
+5. **Pre-release** con los seis assets: `gh release create vX.Y.Z --prerelease
+   --notes-file <notas> <los seis .exe>`. Los assets ya son públicos y `releases/latest`
    (la API del chequeo de updates) la ignora.
 6. **Windows Sandbox** (feature `Containers-DisposableClientVM`) si la release toca
    `install.ps1`, `boot.ps1` o `versions.lock.toml`:
@@ -52,7 +52,7 @@ estar publicados antes de probar la instalación y antes de mover `release`.
 
 `winarchy assistant on`, `winarchy uwphost on`, `winarchy index on` y `winarchy files` bajan su binario del Release
 y lo verifican contra el hash. El de Files deja el anterior como `winarchy-files.exe.prev`;
-`winarchy files --rollback` los intercambia.
+`winarchy files --rollback` los intercambia. `winarchy.exe` lo baja `install.ps1` a `bin\`; si falta o no coincide, atiende `winarchy.cmd`.
 
 ## Notas
 

@@ -913,6 +913,8 @@ function Invoke-WinarchyReload {
         if (Test-WinarchyTaskbarHidden) { Restore-WinarchyNativeTaskbar }
     }
     if ($Light) { return }
+    # con -KeepRunning el comando puede estar corriendo adentro de ese proceso
+    if (-not $KeepRunning) { Stop-WinarchyWindowSlots }
     Start-WinarchyWindowSlots
     $ahk = Join-Path (Get-WinarchyRoot) 'config\ahk\winarchy.ahk'
     $ahkExe = Get-WinarchyAhkExe

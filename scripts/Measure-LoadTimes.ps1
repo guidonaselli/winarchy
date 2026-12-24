@@ -31,6 +31,7 @@ $results = @(
     Measure-Median 'pwsh with profile' { & $pwsh -NoLogo -Command 'prompt | Out-Null' }
     Measure-Median 'import the module' { & $pwsh -NoLogo -NoProfile -Command "Import-Module '$root\module\Winarchy'" }
     Measure-Median 'winarchy theme list' { & "$root\bin\winarchy.cmd" theme list }
+    if (Test-Path "$root\bin\winarchy.exe") { Measure-Median 'winarchy theme list (exe)' { & "$root\bin\winarchy.exe" theme list } }
     Measure-Median 'winarchy doctor' { & "$root\bin\winarchy.cmd" doctor }
     if ($Windows) {
         if (-not $Files) { $Files = "$root\files\target\release\winarchy-files.exe" }

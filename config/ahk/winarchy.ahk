@@ -33,6 +33,7 @@ AwakeFlag := StateDir "\stay-awake.flag"
 NoticeFile := StateDir "\notice.txt"
 GamesTomls := [RepoRoot "\games.toml", RepoRoot "\games.user.toml"]
 WinarchyPs1 := RepoRoot "\bin\winarchy.ps1"
+WinarchyExe := RepoRoot "\bin\winarchy.exe"
 PickerFlag := StateDir "\show-picker.flag"
 WindowFlag := StateDir "\window-menu.flag"
 DirCreate(StateDir)
@@ -796,7 +797,8 @@ Sharex(action) {
 
 Winarchy(args, notify := true) {
     DllCall('user32\AllowSetForegroundWindow', 'int', -1)
-    Run('pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "' WinarchyPs1 '" ' args (notify ? ' --notify' : ''), , 'Hide')
+    cli := FileExist(WinarchyExe) ? '"' WinarchyExe '" ' : 'pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "' WinarchyPs1 '" '
+    Run(cli args (notify ? ' --notify' : ''), , 'Hide')
 }
 
 WinarchyTerminal(args) {

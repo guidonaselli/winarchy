@@ -98,3 +98,7 @@ sha256 = "efe731129fbdd0b3fa5dfcc7d8ea7f48f6d178621245989c2020b56ae8df0b59"
 [files]
 # SHA256 del winarchy-files.exe adjunto al Release (lo fija el release; docs/RELEASING.md). Sin pin no se instala.
 sha256 = "1eab1df299576f47df071d26ed404d3a1964ad60d17f37e638ef738de996a258"
+
+[cli]
+# SHA256 del winarchy.exe adjunto al Release (lo fija el release; docs/RELEASING.md). Sin pin no se instala y atiende winarchy.cmd.
+sha256 = ""

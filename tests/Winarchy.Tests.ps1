@@ -3533,6 +3533,7 @@ Describe 'Runtime configuration environment' {
                 Mock Test-WinarchyProcess { $false }
                 Mock Start-WinarchyKomorebi {}
                 Mock Restore-WinarchyFloatingApps {}
+                Mock Stop-WinarchyWindowSlots { }
                 Mock Start-WinarchyWindowSlots {}
                 Mock Get-WinarchyAhkExe { 'AutoHotkey64.exe' }
                 Mock Get-Command { [pscustomobject]@{ Source = 'C:\Program Files\YASB\yasbc.exe' } } -ParameterFilter { $Name -eq 'yasbc' }
@@ -4860,6 +4861,82 @@ Describe 'Invoke-WinarchyAssistant' {
     }
 }
 
+Describe 'Fast winarchy command' {
+    It 'serves only what cannot restart its own process, ask for elevation or wait for a key' {
+        Add-Type -Path (Join-Path $script:Root 'module\Winarchy\Private\CliServer.cs')
+        foreach ($line in '', 'help', 'theme list', 'Theme Set nord --notify', 'theme', 'bar position top', 'doctor') {
+            [Winarchy.CliServer]::Serves([string[]]@(-split $line)) | Should -BeTrue -Because $line
+        }
+        foreach ($line in 'reload', 'update --self', 'shell activate', 'bar use yasb', 'index on', 'theme add x', 'files', 'doctor --pause', 'mode dark --delay 5', 'nothing') {
+            [Winarchy.CliServer]::Serves([string[]]@(-split $line)) | Should -BeFalse -Because $line
+        }
+    }
+
+    It 'installs a local build, or a release only when its hash matches the pinned one' {
+        InModuleScope Winarchy -Parameters @{ Repo = (Join-Path $TestDrive ([guid]::NewGuid())) } {
+            param($Repo)
+            $local = Join-Path $Repo 'cli\target\release\winarchy.exe'
+            $exe = Join-Path $Repo 'bin\winarchy.exe'
+            New-Item -ItemType Directory (Split-Path $local) -Force | Out-Null
+            $lock = Join-Path $Repo 'versions.lock.toml'
+            Set-Content $lock "[cli]`nsha256 = `"`""
+            Mock Get-WinarchyRoot { $Repo }
+            Mock Get-WinarchyVersion { @{ Version = '1.2.3' } }
+            Mock Write-WinarchyWarn { }
+            Mock Invoke-WebRequest { Set-Content -LiteralPath $OutFile 'release' -NoNewline }
+            Update-WinarchyCli
+            Test-Path $exe | Should -BeFalse
+            Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+
+            Set-Content $lock "[cli]`nsha256 = `"$('0' * 64)`""
+            Update-WinarchyCli
+            Test-Path $exe | Should -BeFalse
+            Should -Invoke Write-WinarchyWarn -Times 1 -Exactly
+
+            $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes('release')))
+            Set-Content $lock "[cli]`nsha256 = `"$hash`""
+            Update-WinarchyCli
+            Update-WinarchyCli
+            Get-Content $exe -Raw | Should -Be 'release'
+            Should -Invoke Invoke-WebRequest -Times 2 -Exactly
+
+            Set-Content $local 'local' -NoNewline
+            Update-WinarchyCli
+            Get-Content $exe -Raw | Should -Be 'local'
+        }
+    }
+
+    It 'waits for the command in progress before stopping its process' {
+        InModuleScope Winarchy {
+            Mock Get-Process { @() } -ParameterFilter { $Name -eq 'pwsh' }
+            $info = [Diagnostics.ProcessStartInfo]@{ FileName = 'pwsh'; UseShellExecute = $false; RedirectStandardOutput = $true; CreateNoWindow = $true }
+            $code = '$m = [Threading.Mutex]::new($false, "winarchy-cli-$([Diagnostics.Process]::GetCurrentProcess().SessionId)"); $null = $m.WaitOne(); "held"; Start-Sleep 2; $m.ReleaseMutex()'
+            foreach ($a in '-NoProfile', '-Command', $code) { $info.ArgumentList.Add($a) }
+            $script:other = [Diagnostics.Process]::Start($info)
+            $script:other.StandardOutput.ReadLine() | Should -Be 'held'
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            Stop-WinarchyWindowSlots
+            $clock.ElapsedMilliseconds | Should -BeGreaterThan 1500
+            $clock.ElapsedMilliseconds | Should -BeLessThan 14000
+            Should -Invoke Get-Process -Times 1 -Exactly -ParameterFilter { $Name -eq 'pwsh' }
+        }
+    }
+
+    It 'points the terminal at the client, which PowerShell would skip for the script' {
+        $repo = Join-Path $TestDrive 'aliased'
+        New-Item -ItemType Directory (Join-Path $repo 'config\pwsh'), (Join-Path $repo 'bin') -Force | Out-Null
+        Copy-Item (Join-Path $script:Root 'config\pwsh\profile.ps1') (Join-Path $repo 'config\pwsh')
+        Set-Content (Join-Path $repo 'bin\winarchy.exe') ''
+        pwsh -NoProfile -NonInteractive -Command ". '$repo\config\pwsh\profile.ps1'; (Get-Alias winarchy).Definition" | Select-Object -Last 1 | Should -Be (Join-Path $repo 'bin\winarchy.exe')
+    }
+
+    It 'gives hotkeys the same command, with PowerShell when the client is missing' {
+        $ahk = Get-Content (Join-Path $script:Root 'config\ahk\winarchy.ahk') -Raw
+        $run = [regex]::Match($ahk, '(?ms)^Winarchy\(args.*?^\}').Value
+        $run | Should -Match "FileExist\(WinarchyExe\) \? .* : 'pwsh\.exe .*WinarchyPs1"
+    }
+}
+
 Describe 'Copy-WinarchyRunningBinary' {
     It 'replaces a running binary without changing the name of its process, and cleans it up later' {
         $repo = Join-Path $TestDrive ('copy-' + [guid]::NewGuid())
@@ -5384,6 +5461,7 @@ Describe 'Monitor health' {
                 Mock Start-Process { }
                 Mock Stop-Process { }
                 Mock Stop-WinarchyShell { $true }
+                Mock Stop-WinarchyWindowSlots { }
                 Mock Start-WinarchyWindowSlots { }
                 Mock Get-WinarchyAhkExe { $null }
                 Mock Invoke-WinarchyKomorebiStaticReload { }
@@ -5866,6 +5944,7 @@ Describe 'Stop-WinarchyShell' {
                     [pscustomobject]@{ Id = 4242; ProcessName = 'winarchy-shell'; SessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId; Path = (Join-Path $script:shellStopRoot 'state\bin\winarchy-shell.exe') }
                 }
             }
+            Mock Stop-WinarchyWindowSlots { }
             Mock Stop-Process { if ($Name -ne 'yasb' -and -not $script:stopFails) { $script:alive = $false }; $script:log.Add('stop') }
             Mock Wait-Process { }
             Mock Restore-WinarchyNativeTaskbar { $script:log.Add('restore') }
@@ -5966,6 +6045,7 @@ Describe 'Stop-WinarchyShell' {
             $script:ShellQuitWaitMs = 0
             $script:ShellReturnWaitMs = 1000
             Mock Start-WinarchyExplorer { $script:explorerReady = $true; $script:log.Add('explorer-ready') }
+            Mock Stop-WinarchyWindowSlots { }
             Mock Stop-Process { $script:alive = $false; $script:log.Add('stop') }
             Mock Wait-Process { }
 

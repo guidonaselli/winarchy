@@ -55,6 +55,7 @@ try {
 catch [System.Threading.AbandonedMutexException] { }   # el dueño anterior murió: el candado es nuestro
 
 Write-Log 'started'
+$cliServer = $null
 
 while ($true) {
     if (-not (Test-WinarchyProcess 'komorebi')) {
@@ -94,6 +95,8 @@ while ($true) {
             })
         $null = $pump.BeginInvoke()
         Write-Log 'subscribed'
+        # recién acá: al iniciar sesión, los slots van primero
+        if (-not $cliServer) { $cliServer = Start-WinarchyCliServer -Log $log }
 
         # Referencia inicial ANTES del primer evento: sin esto, el primer movimiento del
         # usuario no tendría contra qué compararse y se perdería sin aprenderse.
