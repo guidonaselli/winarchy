@@ -54,16 +54,16 @@ Measured on an i7-13700K with an NVMe disk, Windows 11, Microsoft Defender on. T
 | | Winarchy | Others |
 |---|---|---|
 | Copy the small files | **0.31 s** | `robocopy /MT:16` 0.42 s, Windows 12.5 s |
-| Zip the small files | 0.21 s | **7-Zip 0.19 s**, `tar.exe` 0.39 s, WinRAR 0.51 s |
-| Zip one 64 MB file, half of it text | **0.19 s** | WinRAR 0.60 s, `tar.exe` 2.86 s, 7-Zip 3.55 s |
-| 7z the small files | 3.99 s | **7-Zip 2.43 s** |
-| Unzip the small files | **0.21 s** | `tar.exe` 0.51 s, 7-Zip 0.85 s |
+| Zip the small files | 0.17 s | **7-Zip 0.15 s**, `tar.exe` 0.33 s, WinRAR 0.45 s |
+| Zip one 64 MB file, half of it text | **0.17 s** | WinRAR 0.56 s, `tar.exe` 2.76 s, 7-Zip 3.23 s |
+| 7z the small files | **1.70 s** | 7-Zip 2.16 s |
+| Unzip the small files | **0.24 s** | `tar.exe` 0.44 s, 7-Zip 0.84 s |
 | Search every disk, median (p95) | **22 ms (39 ms)** | Everything 51 ms (75 ms) |
 | Memory of the index, working set | **261 MB** | Everything 550 MB |
 
 The archives come out the same size within 2 %, except `tar.exe` with the small files (6 % larger).
 
-- Winarchy loses with 7z on small files, and ties with 7-Zip zipping them.
+- Winarchy loses to 7-Zip by about 25 ms zipping the small files. The archive rows are the median of five rounds (`-Only archive -Rounds 5`).
 - "Windows" is `SHFileOperation`, the copy of the shell, without its window. Winarchy Files uses its own engine from 200 files up.
 - A search is one question with up to 200 answers, asked through each program's own interface, over about 5.5 million names.
 - Winarchy checks an archive before publishing it, and extracts to a hidden folder that takes its name at the end; both are in its times.

@@ -70,7 +70,7 @@ delete, or edit a file and send it back. The original is replaced only when the 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/img/speed-dark.svg">
-    <img src="docs/img/speed-light.svg" alt="Copying 2,100 small files: Winarchy 0.31 s, robocopy 0.42 s, Windows 12.5 s. Zipping a 64 MB file: Winarchy 0.19 s, WinRAR 0.6 s, tar.exe 2.86 s, 7-Zip 3.55 s. Searching every disk: Winarchy 22 ms, Everything 51 ms. 7z of 2,100 small files: Winarchy 3.99 s, 7-Zip 2.43 s." width="830">
+    <img src="docs/img/speed-light.svg" alt="Copying 2,100 small files: Winarchy 0.31 s, robocopy 0.42 s, Windows 12.5 s. Zipping a 64 MB file: Winarchy 0.17 s, WinRAR 0.56 s, tar.exe 2.76 s, 7-Zip 3.23 s. Searching every disk: Winarchy 22 ms, Everything 51 ms. 7z of 2,100 small files: Winarchy 1.70 s, 7-Zip 2.16 s." width="830">
   </picture>
 </p>
 
