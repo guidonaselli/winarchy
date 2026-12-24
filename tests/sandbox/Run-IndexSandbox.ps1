@@ -20,7 +20,7 @@ Copy-Item (Join-Path $PSScriptRoot 'Probe-Index.ps1') $run
 Copy-Item $Index "$run\bin\winarchy-index.exe"
 $maps = [ordered]@{ "$root\scripts" = 'C:\src\scripts'; $PSHOME = 'C:\pwsh' }
 $folders = $maps.GetEnumerator() | ForEach-Object { "<MappedFolder><HostFolder>$($_.Key)</HostFolder><SandboxFolder>$($_.Value)</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>" }
-$config = "<Configuration><vGPU>Disable</vGPU><Networking>Disable</Networking><MemoryInMB>4096</MemoryInMB><MappedFolders><MappedFolder><HostFolder>$run</HostFolder><SandboxFolder>C:\sandbox</SandboxFolder><ReadOnly>false</ReadOnly></MappedFolder>$(-join $folders)</MappedFolders></Configuration>"
+$config = "<Configuration><ClipboardRedirection>Disable</ClipboardRedirection><vGPU>Disable</vGPU><Networking>Disable</Networking><MemoryInMB>4096</MemoryInMB><MappedFolders><MappedFolder><HostFolder>$run</HostFolder><SandboxFolder>C:\sandbox</SandboxFolder><ReadOnly>false</ReadOnly></MappedFolder>$(-join $folders)</MappedFolders></Configuration>"
 $id = ((& $wsb start --raw -c $config | Out-String) | ConvertFrom-Json).Id
 if (-not $id) { throw 'Windows Sandbox did not start: only one can run at a time, and one may be open already.' }
 Write-Host "Sandbox $id, results in $run"

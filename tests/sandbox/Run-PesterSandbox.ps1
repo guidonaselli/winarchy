@@ -63,7 +63,7 @@ if (Test-Path $ahk) { $folders[$ahk] = 'C:\Program Files\AutoHotkey' }
 $mapped = -join ($folders.GetEnumerator() | ForEach-Object {
         "<MappedFolder><HostFolder>$($_.Key)</HostFolder><SandboxFolder>$($_.Value)</SandboxFolder><ReadOnly>$(if ($_.Key -eq $run) { 'false' } else { 'true' })</ReadOnly></MappedFolder>"
     })
-$config = "<Configuration><vGPU>Disable</vGPU><Networking>Disable</Networking><MemoryInMB>4096</MemoryInMB><MappedFolders>$mapped</MappedFolders></Configuration>"
+$config = "<Configuration><ClipboardRedirection>Disable</ClipboardRedirection><vGPU>Disable</vGPU><Networking>Disable</Networking><MemoryInMB>4096</MemoryInMB><MappedFolders>$mapped</MappedFolders></Configuration>"
 $id = ((& $wsb start --raw -c $config | Out-String) | ConvertFrom-Json).Id
 if (-not $id) { throw 'Windows Sandbox did not start: only one can run at a time, and one may be open already.' }
 Write-Host "Sandbox $id, results in $run"
