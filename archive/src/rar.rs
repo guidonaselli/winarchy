@@ -40,6 +40,7 @@ use windows_sys::Win32::{
         Threading::{
             CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, InitializeProcThreadAttributeList,
             LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, ResumeThread,
+            WaitForSingleObject,
             STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
         },
     },
@@ -334,8 +335,17 @@ type Receiving<'t> = (usize, Vec<u8>, Option<Box<dyn crate::Output + 't>>);
 struct Reader {
     job: OwnedHandle,
     out: BufReader<File>,
-    // dropped last: closing the job kills the process
-    _process: OwnedHandle,
+    process: OwnedHandle,
+}
+
+// The process holds the archive open: wait for it to be gone so the file can be moved or deleted.
+impl Drop for Reader {
+    fn drop(&mut self) {
+        unsafe {
+            TerminateJobObject(self.job.as_raw_handle(), 0);
+            WaitForSingleObject(self.process.as_raw_handle(), 5000);
+        }
+    }
 }
 
 impl Reader {
@@ -408,7 +418,7 @@ impl Reader {
             ResumeThread(thread.as_raw_handle());
             drop((child_in, child_out));
             to_child.write_all(&serde_json::to_vec(ask)?)?;
-            Ok(Self { job, out: BufReader::with_capacity(1 << 20, from_child), _process: handle })
+            Ok(Self { job, out: BufReader::with_capacity(1 << 20, from_child), process: handle })
         }
     }
 

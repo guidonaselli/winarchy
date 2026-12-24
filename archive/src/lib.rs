@@ -2,6 +2,7 @@
 #![cfg(windows)]
 
 mod archive;
+pub mod create;
 pub mod names;
 pub mod publish;
 pub mod rar;
@@ -17,7 +18,10 @@ pub use tar::Codec;
 
 use std::{
     fmt, io,
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::{Duration, SystemTime},
 };
 
@@ -85,7 +89,7 @@ impl std::error::Error for Marker {}
 /// What the interface shares with a running job: it cancels, pauses and reads the progress.
 #[derive(Default)]
 pub struct Control {
-    cancel: AtomicBool,
+    cancel: Arc<AtomicBool>,
     pause: AtomicBool,
     done: AtomicU64,
 }
@@ -105,6 +109,11 @@ impl Control {
 
     pub fn canceled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
+    }
+
+    /// The raw flag, for an encoder that polls one itself.
+    pub(crate) fn flag(&self) -> Arc<AtomicBool> {
+        self.cancel.clone()
     }
 
     /// Counts `bytes`, waits while paused and fails once canceled. Every block read or written goes through here.

@@ -927,9 +927,11 @@ name = "winarchy-archive"
 version = "0.1.0"
 dependencies = [
  "bzip2",
+ "crc32fast",
  "flate2",
  "lzma-rust2 0.27.0",
  "rars",
+ "rayon",
  "serde",
  "serde_json",
  "sevenz-rust2",

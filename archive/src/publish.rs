@@ -56,8 +56,16 @@ pub struct Staging {
     added: Vec<PathBuf>,
 }
 
+// The raw calls, unlike std, stop at 260 characters without the verbatim prefix.
 fn wide(path: &Path) -> Vec<u16> {
-    path.as_os_str().encode_wide().chain([0]).collect()
+    let mut text: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if text.len() >= 248 && !text.starts_with(&[92, 92, 63, 92]) && let Ok(full) = std::path::absolute(path) {
+        let full: Vec<u16> = full.as_os_str().encode_wide().collect();
+        let (prefix, skip) = if full.starts_with(&[92, 92]) { (r"\\?\UNC\", 2) } else { (r"\\?\", 0) };
+        text = prefix.encode_utf16().chain(full[skip..].iter().copied()).collect();
+    }
+    text.push(0);
+    text
 }
 
 fn set_attributes(path: &Path, attributes: u32) {
@@ -84,7 +92,7 @@ fn taken(path: &Path) -> bool {
 }
 
 /// Moves `from` to `folder\name`, or to `name (2)` and so on.
-fn move_beside(from: &Path, folder: &Path, name: &str, dir: bool) -> Result<PathBuf> {
+pub(crate) fn move_beside(from: &Path, folder: &Path, name: &str, dir: bool) -> Result<PathBuf> {
     let mut to = folder.join(name);
     let mut number = 1;
     loop {
