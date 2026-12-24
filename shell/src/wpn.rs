@@ -25,6 +25,8 @@ pub type Key = (i64, i64);
 #[derive(Default)]
 struct Store {
     live: Vec<Toast>,
+    // lo que se lista, con las copias que cada aviso representa
+    shown: Vec<(Toast, Vec<Key>)>,
     dismissed: HashSet<Key>,
     state_dir: Option<PathBuf>,
     read: bool,
@@ -92,12 +94,32 @@ impl Store {
         let live: Vec<Toast> = all.iter().rev().filter(|t| !self.dismissed.contains(&t.key())).cloned().collect();
         let changed = !self.read || live != self.live;
         (self.live, self.read) = (live, true);
+        if changed {
+            self.collapse();
+        }
         changed
     }
 
+    // Una app puede repetir el mismo aviso (en cada arranque, o dos veces seguidas): se ve solo el más nuevo.
+    fn collapse(&mut self) {
+        self.shown.clear();
+        for toast in &self.live {
+            match self.shown.iter_mut().find(|(t, _)| t.repeats(toast)) {
+                Some((_, copies)) => copies.push(toast.key()),
+                None => self.shown.push((toast.clone(), Vec::new())),
+            }
+        }
+    }
+
+    // Descartar un aviso descarta también sus copias, o la anterior ocuparía su lugar.
     fn dismiss(&mut self, keys: &[Key]) {
-        self.dismissed.extend(keys);
-        self.live.retain(|t| !keys.contains(&t.key()));
+        let gone: Vec<Key> = self.shown.iter()
+            .map(|(t, copies)| copies.iter().copied().chain([t.key()]).collect::<Vec<_>>())
+            .filter(|group| group.iter().any(|key| keys.contains(key)))
+            .flatten().chain(keys.iter().copied()).collect();
+        self.live.retain(|t| !gone.contains(&t.key()));
+        self.shown.retain(|(t, _)| !gone.contains(&t.key()));
+        self.dismissed.extend(gone);
         self.unsaved = true;
     }
 
@@ -107,6 +129,7 @@ impl Store {
             // la lista va de la más nueva a la más vieja
             let at = self.live.partition_point(|t| t.key() > toast.key());
             self.live.insert(at, toast);
+            self.collapse();
         }
     }
 
@@ -166,13 +189,13 @@ fn flush() {
 
 // Notificaciones vigentes y no descartadas, de la más nueva a la más vieja; las refresca el hilo del relay.
 pub fn latest() -> Vec<Toast> {
-    STORE.lock().unwrap().live.clone()
+    STORE.lock().unwrap().shown.iter().map(|(toast, _)| toast.clone()).collect()
 }
 
 // Cuántas muestra el panel; `None` si el relay no corre o todavía no leyó la base.
 pub fn visible_count() -> Option<usize> {
     let store = STORE.lock().unwrap();
-    store.read.then(|| store.live.len())
+    store.read.then(|| store.shown.len())
 }
 
 // Cambia cada vez que cambia la lista visible, por la base o por un descarte.
@@ -257,6 +280,21 @@ pub struct Toast {
 impl Toast {
     pub fn key(&self) -> Key {
         (self.arrival, self.id)
+    }
+
+    pub fn repeats(&self, other: &Toast) -> bool {
+        (&self.app, &self.title, &self.text, &self.link) == (&other.app, &other.title, &other.text, &other.link)
+            && same_image(self.image.as_deref(), other.image.as_deref())
+    }
+}
+
+// Cada copia puede traer la misma imagen en un temporal propio; una que ya no está no distingue nada.
+fn same_image(a: Option<&str>, b: Option<&str>) -> bool {
+    let (Some(a), Some(b)) = (a, b) else { return a == b };
+    let size = |path| std::fs::metadata(path).map(|m| m.len());
+    a == b || match (size(a), size(b)) {
+        (Ok(x), Ok(y)) => x == y && matches!((std::fs::read(a), std::fs::read(b)), (Ok(x), Ok(y)) if x == y),
+        _ => true,
     }
 }
 
@@ -639,13 +677,67 @@ mod tests {
     #[test]
     fn a_restored_notification_is_listed_again_in_its_place() {
         let mut store = Store::default();
-        let all = [1, 2, 3].map(|id| Toast { id, arrival: id * 10, ..Default::default() });
+        let all = [1, 2, 3].map(|id| Toast { id, arrival: id * 10, title: id.to_string(), ..Default::default() });
         store.refresh(&all);
         let listed = store.live.clone();
         store.dismiss(&[all[1].key()]);
         store.restore(all[1].clone());
         assert_eq!(store.live, listed);
         assert!(!store.refresh(&all));
+    }
+
+    fn notice(id: i64, text: &str) -> Toast {
+        Toast { id, arrival: id * 10, app: Some("App".into()), title: "Aviso".into(), text: text.into(), ..Default::default() }
+    }
+
+    fn shown(store: &Store) -> Vec<i64> {
+        store.shown.iter().map(|(t, _)| t.id).collect()
+    }
+
+    #[test]
+    fn an_identical_notification_is_listed_once_and_leaves_with_its_copies() {
+        let mut store = Store::default();
+        let mut all = vec![notice(1, "x"), notice(2, "y"), notice(3, "x"), notice(4, "x")];
+        store.refresh(&all);
+        assert_eq!(shown(&store), [4, 2]);
+        store.dismiss(&[all[3].key()]);
+        assert_eq!(shown(&store), [2]);
+        assert!(!store.refresh(&all));
+        store.restore(all[3].clone());
+        assert_eq!(shown(&store), [4, 2]);
+        // el globo de una copia vieja también atiende a la nueva
+        store.dismiss(&[all[3].key()]);
+        all.extend([notice(5, "x"), notice(6, "x")]);
+        store.refresh(&all);
+        assert_eq!(shown(&store), [6, 2]);
+        store.dismiss(&[all[4].key()]);
+        assert_eq!(shown(&store), [2]);
+        // descartado antes de que el panel lo leyera
+        store.dismiss(&[notice(7, "z").key()]);
+        all.push(notice(7, "z"));
+        store.refresh(&all);
+        assert_eq!(shown(&store), [2]);
+    }
+
+    #[test]
+    fn notifications_that_differ_in_anything_visible_are_not_copies() {
+        let base = notice(1, "x");
+        assert!(base.repeats(&notice(2, "x")));
+        for other in [notice(2, "y"), Toast { title: "Otro".into(), ..base.clone() }, Toast { app: None, ..base.clone() },
+            Toast { link: Some("a:b".into()), ..base.clone() }, Toast { image: Some("C:/x.png".into()), ..base.clone() }] {
+            assert!(!base.repeats(&other), "{other:?}");
+        }
+        let dir = std::env::temp_dir().join(format!("winarchy-wpn-image-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let with = |name: &str, bytes: Option<&[u8]>| {
+            let path = dir.join(name);
+            if let Some(bytes) = bytes { std::fs::write(&path, bytes).unwrap(); }
+            Toast { image: Some(path.to_string_lossy().into_owned()), ..base.clone() }
+        };
+        let (a, copy, other, longer, missing) = (with("a", Some(b"11")), with("b", Some(b"11")), with("c", Some(b"22")), with("d", Some(b"111")), with("e", None));
+        assert!(a.repeats(&copy) && a.repeats(&missing));
+        assert!(!a.repeats(&other) && !a.repeats(&longer));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -688,7 +780,7 @@ mod tests {
     fn dismissed_toasts_stay_hidden_across_restarts_until_the_service_drops_them() {
         let dir = std::env::temp_dir().join(format!("winarchy-wpn-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let toast = |n| Toast { id: n, arrival: n, ..Default::default() };
+        let toast = |n: i64| Toast { id: n, arrival: n, title: n.to_string(), ..Default::default() };
         let all = [toast(1), toast(2), toast(3)];
         let mut store = Store::default();
         store.load(&dir);
