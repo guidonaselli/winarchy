@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 const MODULE: &str = r#"
 $script:State = 'fresh'
-function Invoke-Winarchy { }
+function Invoke-Winarchy { Write-Host 'warm up' }
 function Invoke-WinarchyCommand {
     param([Parameter(ValueFromRemainingArguments)][string[]]$Arguments)
     switch ($Arguments[1]) {
