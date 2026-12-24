@@ -6599,6 +6599,17 @@ Describe 'Layout apply report' {
     }
 }
 
+Describe 'Windows Terminal theming' {
+    It 'says nothing when Windows Terminal is not installed' {
+        InModuleScope Winarchy {
+            Mock Get-WinarchyTerminalSettingsPath {}
+            Mock Write-WinarchyWarn {}
+            Merge-WinarchyTerminalScheme -SchemeJsonPath 'missing.json' | Should -BeNullOrEmpty
+            Should -Invoke Write-WinarchyWarn -Times 0 -Exactly
+        }
+    }
+}
+
 Describe 'Dynamic accent marker' {
     It 'stays pending while komorebi.json cannot be published, and only publishing drops the file for the next start' {
         InModuleScope Winarchy -Parameters @{ Root = $script:Root; Work = (Join-Path $TestDrive 'accent') } {

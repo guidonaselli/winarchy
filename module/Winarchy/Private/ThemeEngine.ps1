@@ -276,10 +276,7 @@ function Merge-WinarchyTerminalScheme {
         [ValidateSet('dark', 'light')][string]$Mode
     )
     $settingsPath = Get-WinarchyTerminalSettingsPath
-    if (-not $settingsPath) {
-        Write-WinarchyWarn 'Windows Terminal settings.json not found; scheme not applied.'
-        return $null
-    }
+    if (-not $settingsPath) { return }   # opcional: Winarchy no lo abre
     $settings = Get-Content $settingsPath -Raw -Encoding UTF8 | ConvertFrom-Json -AsHashtable
     $scheme = Get-Content $SchemeJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json -AsHashtable
 

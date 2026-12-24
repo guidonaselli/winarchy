@@ -60,7 +60,6 @@ $script:WinarchyNoticesEs = [ordered]@{
     'The Winarchy shell is still running after it was stopped.' = 'La shell de Winarchy sigue corriendo después de cerrarla.'
     'Could not install the native shell (*). Retry later with: winarchy bar use native' = 'No se pudo instalar la shell nativa ($1). Reintentá con: winarchy bar use native'
     'Could not update the native shell (*); using the installed one.' = 'No se pudo actualizar la shell nativa ($1); se usa la instalada.'
-    'Windows Terminal settings.json not found; scheme not applied.' = 'No se encontró la configuración de Windows Terminal; no se aplicaron sus colores.'
     'Windows Terminal profiles use the legacy list format; the Winarchy color scheme was added but not set as default.' = 'Los perfiles de Windows Terminal usan el formato viejo; los colores se agregaron, pero no como predeterminados.'
     'Theme''s jetbrains.icls does not parse as XML; JetBrains skipped.' = 'El archivo jetbrains.icls del tema no es válido; se omitió JetBrains.'
     'colors.scheme.xml of * does not parse; global scheme not pointed.' = 'El archivo colors.scheme.xml de $1 no es válido; no se cambió su esquema.'
