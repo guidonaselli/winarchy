@@ -352,7 +352,7 @@ fn edit_seven(seven: &SevenZ, plan: &Plan, edit: &Edit, file: &mut Output, passw
         }
         counting.set(false);
         let own = opens(block)?;
-        writer.set_content_methods(seven_methods(edit.level, own, control));
+        writer.set_content_methods(seven_methods(edit.level, kept.iter().map(|&i| seven.entries[i].size).sum(), own, control));
         let (reader, pipe) = io::pipe()?;
         let (packed, unpacked) = std::thread::scope(|scope| {
             let decoder = scope.spawn(|| seven.pass(block, own.unwrap_or_default(), &|i| plan.keep[i], pipe, control));
@@ -378,7 +378,7 @@ fn edit_seven(seven: &SevenZ, plan: &Plan, edit: &Edit, file: &mut Output, passw
     }
     let list: Vec<_> = plan.add.iter().map(|&i| &edit.add.list[i]).collect();
     // also what encrypts the list of names
-    writer.set_content_methods(seven_methods(edit.level, password, control));
+    writer.set_content_methods(seven_methods(edit.level, list.iter().map(|i| i.size).sum(), password, control));
     writer.set_encrypt_header(seven.encrypted_names);
     seven_into(&mut writer, &list, control)?;
     writer.finish()?.flush()?;
