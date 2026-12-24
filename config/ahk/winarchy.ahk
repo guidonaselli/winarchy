@@ -367,10 +367,13 @@ KomorebiWindows() {
     global KomorebicExe
     found := Map()
     try {
-        tmp := A_Temp '\winarchy-alttab.json'
-        if !RunBounded(A_ComSpec ' /c ""' KomorebicExe '" state > "' tmp '""', 1)
-            return found
-        json := FileRead(tmp), pos := 1
+        if !(json := KomorebiSocket(KomorebiMessage('state'), 1)) {
+            tmp := A_Temp '\winarchy-alttab.json'
+            if !RunBounded(A_ComSpec ' /c ""' KomorebicExe '" state > "' tmp '""', 1)
+                return found
+            json := FileRead(tmp)
+        }
+        pos := 1
         while pos := RegExMatch(json, '"hwnd":\s*(\d+)', &m, pos)
             found[Integer(m[1])] := true, pos += m.Len
     }
@@ -433,20 +436,111 @@ RunBounded(command, seconds) {
 }
 
 Komorebic(cmd) {
-    Run('"' KomorebicExe '" ' cmd, , 'Hide')
+    message := KomorebiMessage(cmd)
+    if !(message && KomorebiSocket(message))
+        Run('"' KomorebicExe '" ' cmd, , 'Hide')
+}
+
+; Los comandos en orden; false si komorebic no terminó a tiempo.
+KomorebiRun(commands, seconds := 2) {
+    batch := ''
+    for cmd in commands {
+        if !(message := KomorebiMessage(cmd)) {
+            batch := ''
+            break
+        }
+        batch .= message '`n'
+    }
+    if (batch && KomorebiSocket(batch))
+        return true
+    for cmd in commands
+        if !RunBounded('"' KomorebicExe '" ' cmd, seconds)
+            return false
+    return true
+}
+
+; Lo que komorebic manda por el socket para ese comando; vacío si no está en la tabla.
+KomorebiMessage(cmd) {
+    static types := Map(
+        'cycle-focus', 'CycleFocusWindow', 'cycle-monitor', 'CycleFocusMonitor', 'cycle-move', 'CycleMoveWindow',
+        'cycle-move-to-monitor', 'CycleMoveContainerToMonitor', 'cycle-move-workspace-to-monitor', 'CycleMoveWorkspaceToMonitor',
+        'cycle-send-to-monitor', 'CycleSendContainerToMonitor', 'cycle-stack', 'CycleStack', 'cycle-workspace', 'CycleFocusWorkspace',
+        'flip-layout', 'FlipLayout', 'focus', 'FocusWindow', 'focus-last-workspace', 'FocusLastWorkspace', 'focus-monitor', 'FocusMonitorNumber',
+        'focus-monitor-at-cursor', 'FocusMonitorAtCursor', 'focus-stack-window', 'FocusStackWindow', 'focus-workspace', 'FocusWorkspaceNumber',
+        'minimize', 'Minimize', 'move', 'MoveWindow', 'move-to-monitor', 'MoveContainerToMonitorNumber',
+        'move-to-workspace', 'MoveContainerToWorkspaceNumber', 'move-workspace-to-monitor', 'MoveWorkspaceToMonitorNumber',
+        'promote', 'Promote', 'promote-focus', 'PromoteFocus', 'quick-load-resize', 'QuickLoad', 'quick-save-resize', 'QuickSave',
+        'resize-axis', 'ResizeWindowAxis', 'resize-delta', 'ResizeDelta', 'resize-edge', 'ResizeWindowEdge', 'retile', 'Retile',
+        'send-to-workspace', 'SendContainerToWorkspaceNumber', 'stack', 'StackWindow', 'stack-all', 'StackAll', 'state', 'State',
+        'toggle-float', 'ToggleFloat', 'toggle-lock', 'ToggleLock', 'toggle-maximize', 'ToggleMaximize', 'toggle-monocle', 'ToggleMonocle',
+        'toggle-mouse-follows-focus', 'ToggleMouseFollowsFocus', 'toggle-pause', 'TogglePause', 'toggle-transparency', 'ToggleTransparency',
+        'toggle-window-container-behaviour', 'ToggleWindowContainerBehaviour', 'toggle-workspace-layer', 'ToggleWorkspaceLayer',
+        'unstack', 'UnstackWindow', 'unstack-all', 'UnstackAll', 'workspace-layout', 'WorkspaceLayout', 'workspace-tiling', 'WorkspaceTiling')
+    words := StrSplit(cmd, ' ')
+    if !types.Has(words[1])
+        return ''
+    content := ''
+    Loop words.Length - 1 {
+        word := words[A_Index + 1]
+        content .= (A_Index > 1 ? ',' : '') (IsInteger(word) ? word : word = 'enable' ? 'true' : word = 'disable' ? 'false'
+            : word = 'bsp' ? '"BSP"' : '"' StrReplace(StrTitle(StrReplace(word, '-', ' ')), ' ') '"')
+    }
+    if words.Length > 2
+        content := '[' content ']'
+    return '{"type":"' types[words[1]] '"' (words.Length > 1 ? ',"content":' content : '') '}'
+}
+
+; Un mensaje por línea y todos en una conexión: komorebi atiende cada conexión en su propio hilo y entre dos no hay orden.
+; Sin `seconds` devuelve si salieron; con `seconds`, la respuesta. Vacío = no se pudo, y se usa komorebic.exe.
+KomorebiSocket(text, seconds := 0, path := '') {
+    static ready := DllCall('LoadLibrary', 'str', 'ws2_32', 'ptr') && !DllCall('ws2_32\WSAStartup', 'ushort', 0x202, 'ptr', Buffer(512))
+    if !ready || (s := DllCall('ws2_32\socket', 'int', 1, 'int', 1, 'int', 0, 'ptr')) = -1   ; AF_UNIX, SOCK_STREAM
+        return ''
+    try {
+        address := Buffer(110, 0), NumPut('ushort', 1, address)
+        StrPut(path || EnvGet('LOCALAPPDATA') '\komorebi\komorebi.sock', address.Ptr + 2, 108, 'UTF-8')
+        if DllCall('ws2_32\connect', 'ptr', s, 'ptr', address, 'int', address.Size)
+            return ''
+        size := StrPut(text, 'UTF-8') - 1, data := Buffer(size + 1), StrPut(text, data, 'UTF-8')
+        if DllCall('ws2_32\send', 'ptr', s, 'ptr', data, 'int', size, 'int', 0) != size
+            return ''
+        DllCall('ws2_32\shutdown', 'ptr', s, 'int', 1)
+        if !seconds
+            return true
+        reply := Buffer(1 << 20), used := 0, deadline := A_TickCount + seconds * 1000
+        poll := Buffer(16, 0), NumPut('ptr', s, 'short', 0x100, poll)   ; POLLRDNORM
+        loop {
+            if !DllCall('ws2_32\WSAPoll', 'ptr', poll, 'uint', 1, 'int', 15) {
+                if A_TickCount > deadline
+                    return ''
+                Sleep(-1)   ; las demás teclas no esperan a komorebi
+                continue
+            }
+            if used = reply.Size
+                reply.Size *= 2
+            got := DllCall('ws2_32\recv', 'ptr', s, 'ptr', reply.Ptr + used, 'int', reply.Size - used, 'int', 0)
+            if got < 0
+                return ''
+            if !got
+                return StrGet(reply, used, 'UTF-8')
+            used += got
+        }
+    } finally DllCall('ws2_32\closesocket', 'ptr', s)
 }
 
 ; komorebi no sigue al mouse en un escritorio vacío: sin esto SUPER+N cae en el monitor del
 ; último foco y no en el que se está mirando.
 FocusWorkspace(index) {
-    RunBounded('"' KomorebicExe '" focus-monitor-at-cursor', 1)
-    Komorebic('focus-workspace ' index)
+    KomorebiRun(['focus-monitor-at-cursor', 'focus-workspace ' index], 1)
 }
 
 ; Estado vivo de komorebi como objeto JS; `first` es un comando de komorebic a correr antes.
 KomorebiState(first := '') {
     global KomorebicExe
     static calls := 0
+    ask := first ? KomorebiMessage(first) : ''
+    if (!first || ask) && (json := KomorebiSocket((ask ? ask '`n' : '') KomorebiMessage('state'), 2))   ; en pausa komorebi corta antes del estado
+        return ParseJson(json)
     tmp := A_Temp '\winarchy-state-' (++calls) '.json'   ; un atajo puede interrumpir a otro que está leyendo
     try {
         if !RunBounded(A_ComSpec ' /c "' (first ? '"' KomorebicExe '" ' first ' & ' : '') '"' KomorebicExe '" state > "' tmp '""', 2)
@@ -491,9 +585,7 @@ MonitorToward(dir, cmd) {
 
 ; komorebi solo tiene un paso de resize global (50): se cambia para este resize y se restaura.
 ResizeStep(args, delta) {
-    global KomorebicExe
-    for cmd in ['resize-delta ' delta, 'resize-axis ' args, 'resize-delta 50']
-        RunBounded('"' KomorebicExe '" ' cmd, 2)
+    KomorebiRun(['resize-delta ' delta, 'resize-axis ' args, 'resize-delta 50'])
 }
 
 ; Como Hyprland `e+1`: salta los workspaces vacios. wrap=false (la rueda) se detiene en los extremos.
@@ -579,14 +671,12 @@ SetWorkspaceMode(mode, layout := '', m := '', w := '') {
 }
 
 ApplyMode(m, w, commands, again := true) {
-    global KomorebicExe
     static repeats := Map()
     at := A_Now
     if (again && repeats.Has(m ' ' w))
         SetTimer(repeats[m ' ' w], 0)
-    for cmd in commands
-        if !RunBounded('"' KomorebicExe '" ' cmd, 2)
-            return WLog('komorebi did not answer: ' cmd)
+    if !KomorebiRun(commands)
+        return WLog('komorebi did not answer: ' commands[1])
     SetTimer(PersistWorkspaceModes, -600)   ; una ráfaga de ciclos guarda una sola vez
     if !again
         return
@@ -764,19 +854,17 @@ DragResize(hwnd, x0, y0, held) {
         return
     MouseGetPos(&x, &y)
     dx := x - x0, dy := y - y0
-    K := (cmd) => RunBounded('"' KomorebicExe '" ' cmd, 2)
-    committed := false
+    commands := []
     for axis in [[dx, col = 0 ? 'left' : 'right', skipX], [dy, row = 0 ? 'up' : 'down', skipY]] {
         d := axis[1], edge := axis[2]
         if axis[3] || Abs(d) < 20
             continue
-        committed := true
         grows := (edge = 'left' || edge = 'up') ? d < 0 : d > 0
-        K('resize-delta ' Abs(d) * 2)               ; komorebi moves the shared edge by half the delta
-        K('resize-edge ' edge (grows ? ' increase' : ' decrease'))
+        commands.Push('resize-delta ' Abs(d) * 2, 'resize-edge ' edge (grows ? ' increase' : ' decrease'))   ; komorebi moves the shared edge by half the delta
     }
-    K('resize-delta 50')
-    if !committed
+    if commands.Length
+        commands.Push('resize-delta 50'), KomorebiRun(commands)
+    else
         DllCall('user32\SetWindowPos', 'ptr', hwnd, 'ptr', 0, 'int', wx, 'int', wy, 'int', ww, 'int', wh, 'uint', 0x4014)
 }
 
@@ -2519,7 +2607,6 @@ WindowToggleFloat(target) {
 
 ; komorebi solo actúa sobre la ventana enfocada: si no se la puede traer al frente no se toca ninguna otra.
 WindowApply(target, commands) {
-    global KomorebicExe
     try {
         DllCall('user32\GetWindowThreadProcessId', 'ptr', target.hwnd, 'uint*', &pid := 0)
         if pid = target.pid {
@@ -2529,7 +2616,7 @@ WindowApply(target, commands) {
                 for command in commands {
                     ; shortcut: komorebi no dice qué hwnd tiene enfocado; si alguna vez actúa sobre otra, compararlo contra su estado
                     Sleep(150)
-                    if !RunBounded('"' KomorebicExe '" ' command, 2)
+                    if !KomorebiRun([command])
                         break
                     done++
                 }

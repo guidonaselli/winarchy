@@ -2563,13 +2563,13 @@ OpenMainMenu(window, true)
     It 'applies a layout picked from the island to the main monitor, wherever the cursor is' {
         if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
         Invoke-Ahk -Functions 'WinarchyLayoutItems', 'SetWorkspaceMode', 'ApplyMode', 'CycleWorkspaceMode', 'FocusedWorkspace', 'WorkspaceModeOf' -Body @'
-KomorebicExe := 'k'
 RepeatMode(*) => 0
 WLog(*) => 0
 WinarchyText(text) => text
 PersistWorkspaceModes() => 0
-RunBounded(line, seconds) {
-    Say(line)
+KomorebiRun(commands) {
+    for cmd in commands
+        Say(cmd)
     return true
 }
 ; el cursor está en el monitor 1
@@ -2585,12 +2585,62 @@ for monitor in [0, '']
         if item.text = 'Grid' || item.text = 'Floating' || item.text = 'Next mode'
             item.action.Call(), Sleep(200)
 '@ | Should -Be @(
-            '[focus-monitor 0]', '"k" workspace-layout 0 2 grid', '"k" workspace-tiling 0 2 enable', '"k" retile'
-            '[focus-monitor 0]', '"k" workspace-tiling 0 2 disable'
-            '[focus-monitor 0]', '"k" workspace-layout 0 2 scrolling', '"k" workspace-tiling 0 2 enable', '"k" retile'
-            '[focus-monitor-at-cursor]', '"k" workspace-layout 1 4 grid', '"k" workspace-tiling 1 4 enable', '"k" retile'
-            '[focus-monitor-at-cursor]', '"k" workspace-tiling 1 4 disable'
-            '[focus-monitor-at-cursor]', '"k" workspace-layout 1 4 scrolling', '"k" workspace-tiling 1 4 enable', '"k" retile')
+            '[focus-monitor 0]', 'workspace-layout 0 2 grid', 'workspace-tiling 0 2 enable', 'retile'
+            '[focus-monitor 0]', 'workspace-tiling 0 2 disable'
+            '[focus-monitor 0]', 'workspace-layout 0 2 scrolling', 'workspace-tiling 0 2 enable', 'retile'
+            '[focus-monitor-at-cursor]', 'workspace-layout 1 4 grid', 'workspace-tiling 1 4 enable', 'retile'
+            '[focus-monitor-at-cursor]', 'workspace-tiling 1 4 disable'
+            '[focus-monitor-at-cursor]', 'workspace-layout 1 4 scrolling', 'workspace-tiling 1 4 enable', 'retile')
+    }
+
+    It 'sends a sequence to komorebi over one connection, reads its state, and falls back to komorebic' {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        $socket = Join-Path ([IO.Path]::GetTempPath()) "winarchy-$PID.sock"
+        Remove-Item $socket -Force -ErrorAction SilentlyContinue
+        $listener = [Net.Sockets.Socket]::new('Unix', 'Stream', 'Unspecified')
+        $listener.Bind([Net.Sockets.UnixDomainSocketEndPoint]::new($socket)); $listener.Listen(5)
+        $server = Start-ThreadJob -ArgumentList $listener {
+            param($listener)
+            foreach ($reply in '', ('{"name":"ñ' + 'x' * 1500000 + '"}'), $null) {
+                $client = $listener.Accept(); $buffer = [byte[]]::new(4096); $text = ''
+                while (($read = $client.Receive($buffer)) -gt 0) { $text += [Text.Encoding]::UTF8.GetString($buffer, 0, $read) }
+                $text.TrimEnd() -replace "`n", ' + '
+                if ($null -eq $reply) { Start-Sleep 3 } elseif ($reply) { $null = $client.Send([Text.Encoding]::UTF8.GetBytes($reply)) }
+                $client.Dispose()
+            }
+        }
+        try {
+            Invoke-Ahk -Functions 'KomorebiMessage', 'KomorebiSocket' -Body @"
+path := '$socket'
+Say(KomorebiSocket(KomorebiMessage('resize-delta 15') '``n' KomorebiMessage('resize-axis horizontal increase') '``n', , path))
+reply := KomorebiSocket(KomorebiMessage('state'), 5, path)
+Say(StrLen(reply) ' ' SubStr(reply, 1, 10) ' ' SubStr(reply, -3))
+start := A_TickCount
+Say('[' KomorebiSocket(KomorebiMessage('focus-monitor-at-cursor') '``n' KomorebiMessage('state'), 1, path) '] ' (A_TickCount - start < 2500))
+Say('[' KomorebiSocket('x', , path 'none') ']')
+Say('[' KomorebiMessage('stop') ']')
+for cmd in ['workspace-tiling 0 2 disable', 'workspace-layout 1 4 bsp', 'workspace-layout 1 4 ultrawide-vertical-stack', 'cycle-stack previous', 'retile']
+    Say(KomorebiMessage(cmd))
+"@ | Should -Be @('1', '1500012 {"name":"ñ x"}', '[] 1', '[]', '[]',
+                '{"type":"WorkspaceTiling","content":[0,2,false]}', '{"type":"WorkspaceLayout","content":[1,4,"BSP"]}'
+                '{"type":"WorkspaceLayout","content":[1,4,"UltrawideVerticalStack"]}', '{"type":"CycleStack","content":"Previous"}', '{"type":"Retile"}')
+            $server | Receive-Job -Wait | Should -Be @('{"type":"ResizeDelta","content":15} + {"type":"ResizeWindowAxis","content":["Horizontal","Increase"]}'
+                '{"type":"State"}', '{"type":"FocusMonitorAtCursor"} + {"type":"State"}')
+        }
+        finally { $listener.Dispose(); Remove-Job $server -Force; Remove-Item $socket -Force -ErrorAction SilentlyContinue }
+        Invoke-Ahk -Functions 'Komorebic', 'KomorebiRun', 'KomorebiMessage' -Body @'
+KomorebicExe := 'k'
+KomorebiSocket(text) {
+    Say('socket ' text)
+    return false
+}
+RunBounded(line, seconds) {
+    Say(line)
+    return true
+}
+KomorebiRun(['promote', 'retile'])
+KomorebiRun(['promote', 'unknown'])
+'@ | Should -Be @('socket {"type":"Promote"}', '{"type":"Retile"}', '', '"k" promote', '"k" retile', '"k" promote', '"k" unknown')
     }
 
     It 'repeats a layout only when komorebi.json was written around the choice, and only the last one' {
@@ -2598,11 +2648,12 @@ for monitor in [0, '']
         New-Item -ItemType Directory (Join-Path $TestDrive 'config\komorebi') -Force | Out-Null
         Set-Content (Join-Path $TestDrive 'config\komorebi\komorebi.json') '{}'
         Invoke-Ahk -Functions 'ApplyMode', 'RepeatMode' -Body @"
-KomorebicExe := 'k', RepoRoot := '$TestDrive'
+RepoRoot := '$TestDrive'
 WLog(*) => 0
 PersistWorkspaceModes() => Say('save')
-RunBounded(line, seconds) {
-    Say(line)
+KomorebiRun(commands) {
+    for cmd in commands
+        Say(cmd)
     return true
 }
 json := RepoRoot '\config\komorebi\komorebi.json'
@@ -2616,7 +2667,7 @@ Say('--'), FileSetTime(DateAdd(A_Now, -60, 'Seconds'), json)
 ApplyMode(0, 1, ['slow'])
 Sleep(4500), FileSetTime(A_Now, json)
 Sleep(7000)
-"@ | Should -Be @('"k" old', 'save', '--', '"k" first', '"k" last', 'save', '"k" last', 'save', '--', '"k" slow', 'save', '"k" slow', 'save')
+"@ | Should -Be @('old', 'save', '--', 'first', 'last', 'save', 'last', 'save', '--', 'slow', 'save', 'slow', 'save')
     }
 
     It 'opens the Winarchy menu from the tray icon, never the native one' {
@@ -6761,6 +6812,22 @@ Describe 'komorebi queries' {
             (Invoke-WinarchyKomorebic retile).Trim() | Should -Be 'exe retile'
             Mock Read-WinarchyKomorebiSocket { '' }
             (Invoke-WinarchyKomorebic state).Trim() | Should -Be 'exe state'
+        }
+    }
+
+    It 'sends a slot reorder as one ordered message and repeats it with komorebic only when it could not be sent' {
+        InModuleScope Winarchy {
+            $commands = @(Get-WinarchySlotCommands -Move ([pscustomobject]@{ Monitor = 1; Workspace = 2; From = 0; To = 1; Focused = 0; Count = 2 }))
+            Mock Invoke-WinarchyKomorebic { }
+            Mock Read-WinarchyKomorebiSocket { '' }
+            Invoke-WinarchyKomorebiSequence -Commands $commands
+            Should -Invoke Read-WinarchyKomorebiSocket -Times 1 -Exactly -ParameterFilter {
+                $Message -ceq "{`"type`":`"FocusMonitorWorkspaceNumber`",`"content`":[1,2]}`n{`"type`":`"CycleMoveWindow`",`"content`":`"Next`"}"
+            }
+            Should -Invoke Invoke-WinarchyKomorebic -Times 0 -Exactly
+            Mock Read-WinarchyKomorebiSocket { $null }
+            Invoke-WinarchyKomorebiSequence -Commands $commands
+            Should -Invoke Invoke-WinarchyKomorebic -Times $commands.Count -Exactly
         }
     }
 }

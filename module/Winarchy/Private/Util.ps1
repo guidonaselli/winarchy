@@ -305,13 +305,15 @@ $script:WinarchyKomorebicTimeoutMs = 15000
 $script:KomorebiQueries = @{ 'state' = 'State'; 'global-state' = 'GlobalState'; 'monitor-information' = 'MonitorInformation' }
 
 function Read-WinarchyKomorebiSocket {
-    <# La misma respuesta que imprime `komorebic <consulta>`, sin arrancarlo (3 ms contra 55). Vacío si no se pudo. #>
+    <# Manda mensajes JSON (uno por línea) sin arrancar komorebic (3 ms contra 55) y espera a que komorebi los termine.
+       Devuelve lo que contestó; $null si no se pudo. #>
     param([Parameter(Mandatory)][string]$Message)
+    if ($env:WINARCHY_TEST_LOG) { return $null }   # una prueba nunca le habla al komorebi del escritorio
     $socket = [Net.Sockets.Socket]::new([Net.Sockets.AddressFamily]::Unix, [Net.Sockets.SocketType]::Stream, [Net.Sockets.ProtocolType]::Unspecified)
     try {
         $socket.ReceiveTimeout = $script:WinarchyKomorebicTimeoutMs
         $socket.Connect([Net.Sockets.UnixDomainSocketEndPoint]::new("$env:LOCALAPPDATA\komorebi\komorebi.sock"))
-        $null = $socket.Send([Text.Encoding]::UTF8.GetBytes("{`"type`":`"$Message`"}"))
+        $null = $socket.Send([Text.Encoding]::UTF8.GetBytes($Message))
         $socket.Shutdown([Net.Sockets.SocketShutdown]::Send)
         $reply = [IO.MemoryStream]::new()
         $buffer = [byte[]]::new(65536)
@@ -320,9 +322,24 @@ function Read-WinarchyKomorebiSocket {
     }
     catch [Net.Sockets.SocketException] {
         if ($_.Exception.SocketErrorCode -eq 'TimedOut') { throw "komorebi did not answer in $($script:WinarchyKomorebicTimeoutMs / 1000) s." }
-        ''
+        $null
     }
     finally { $socket.Dispose() }
+}
+
+function Invoke-WinarchyKomorebiSequence {
+    <# Una secuencia de foco y movimientos por una sola conexión: komorebi atiende cada conexión en su propio hilo y entre dos no hay orden. #>
+    param([Parameter(Mandatory)][object[]]$Commands)
+    $messages = foreach ($command in $Commands) {
+        switch ($command[0]) {
+            'focus-monitor-workspace' { "{`"type`":`"FocusMonitorWorkspaceNumber`",`"content`":[$($command[1]),$($command[2])]}" }
+            'cycle-focus' { "{`"type`":`"CycleFocusWindow`",`"content`":`"$((Get-Culture).TextInfo.ToTitleCase($command[1]))`"}" }
+            'cycle-move' { "{`"type`":`"CycleMoveWindow`",`"content`":`"$((Get-Culture).TextInfo.ToTitleCase($command[1]))`"}" }
+            default { throw "komorebi sequence: unknown command '$_'." }
+        }
+    }
+    if ($null -ne (Read-WinarchyKomorebiSocket -Message ($messages -join "`n"))) { return }
+    foreach ($command in $Commands) { $null = Invoke-WinarchyKomorebic @command }
 }
 
 function Invoke-WinarchyKomorebic {
@@ -337,8 +354,8 @@ function Invoke-WinarchyKomorebic {
     #>
     param([Parameter(Mandatory, ValueFromRemainingArguments)][string[]]$Arguments)
     if ($Arguments.Count -eq 1 -and $script:KomorebiQueries.ContainsKey($Arguments[0])) {
-        $reply = Read-WinarchyKomorebiSocket -Message $script:KomorebiQueries[$Arguments[0]]
-        if ($reply.Trim()) { return $reply }
+        $reply = Read-WinarchyKomorebiSocket -Message "{`"type`":`"$($script:KomorebiQueries[$Arguments[0]])`"}"
+        if ("$reply".Trim()) { return $reply }
     }
     $exe = (Get-Command komorebic -ErrorAction SilentlyContinue)?.Source
     if (-not $exe) { throw 'komorebic not found in PATH.' }
