@@ -141,9 +141,23 @@
     "tray_and_multi_window": [
       {
         "kind": "Exe",
-        "id": "anki.exe",
+        "id": "Anki.exe",
         "matching_strategy": "Equals"
       }
+    ],
+    "floating": [
+      [
+        {
+          "kind": "Exe",
+          "id": "Anki.exe",
+          "matching_strategy": "Equals"
+        },
+        {
+          "kind": "Title",
+          "id": "- Anki",
+          "matching_strategy": "DoesNotEndWith"
+        }
+      ]
     ]
   },
   "ApplicationFrameHost": {
@@ -389,6 +403,15 @@
       {
         "kind": "Exe",
         "id": "Clash Verge.exe",
+        "matching_strategy": "Equals"
+      }
+    ]
+  },
+  "Claude": {
+    "layered": [
+      {
+        "kind": "Exe",
+        "id": "claude.exe",
         "matching_strategy": "Equals"
       }
     ]
@@ -3127,6 +3150,11 @@
       {
         "kind": "Exe",
         "id": "msiexec.exe",
+        "matching_strategy": "Equals"
+      },
+      {
+        "kind": "Class",
+        "id": "MsiDialogCloseClass",
         "matching_strategy": "Equals"
       }
     ]
