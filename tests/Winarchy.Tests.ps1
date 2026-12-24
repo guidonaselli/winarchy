@@ -6288,7 +6288,7 @@ Describe 'Terminal profile' {
         $copy = Join-Path $TestDrive 'repo\config\pwsh'
         New-Item -ItemType Directory -Path $copy -Force | Out-Null
         Copy-Item (Join-Path $script:Root 'config\pwsh\profile.ps1') $copy
-        $run = { pwsh -NoProfile -NonInteractive -Command ". '$copy\profile.ps1'; [string](Get-Command prompt).Definition; 'continuation=' + (Get-PSReadLineOption).ContinuationPrompt" | Out-String }
+        $run = { pwsh -NoProfile -NonInteractive -Command "Import-Module PSReadLine; . '$copy\profile.ps1'; [string](Get-Command prompt).Definition; 'continuation=' + (Get-PSReadLineOption).ContinuationPrompt" | Out-String }
         $first = & $run
         $first | Should -Match '__zoxide_hook'
         $init = Join-Path $TestDrive 'repo\state\pwsh-init'
@@ -6300,6 +6300,12 @@ Describe 'Terminal profile' {
         $lines = Get-Content (Join-Path $init 'zoxide.ps1')
         Set-Content (Join-Path $init 'zoxide.ps1') ($lines[0].Replace('zoxide.exe ', 'zoxide.exe 1'), '# from another version')
         & $run | Should -Be $first -Because 'an update keeps its build date, which can be older than what was saved'
+
+        $asked = pwsh -NoProfile -NonInteractive -Command "Import-Module PSReadLine; . '$copy\profile.ps1'; [bool]`$WinarchyFirstPrompt; `$early = prompt; [bool]`$WinarchyFirstPrompt; `$early -and [string]`$early -ceq [string](prompt)"
+        $asked | Should -Be @('True', 'False', 'True') -Because 'the prompt asked for while loading is the same one, and is used once'
+        Remove-Item (Join-Path $init 'starship.ps1')
+        pwsh -NoProfile -NonInteractive -Command ". '$copy\profile.ps1'; [bool]`$WinarchyFirstPrompt" | Should -Be 'False'
+        Test-Path (Join-Path $init 'starship.ps1') | Should -BeFalse -Because 'a command without a console shows no prompt'
     }
 }
 
