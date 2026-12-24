@@ -38,7 +38,7 @@ if ($profileErrors.Trim()) { "profile errors: $profileErrors" }
 
 $doctor = & (Join-Path $Root 'bin\winarchy.cmd') doctor *>&1 | Out-String
 $doctor | Set-Content (Join-Path $Out 'doctor.txt')
-$allowed = @('Flow Launcher running')
+$allowed = @()
 if (-not $lock['index']['sha256']) { $allowed += 'file index answers' }   # sin release publicado no hay binario que verificar
 if ($Mode -eq 'coexistence') { $allowed += 'komorebi running', 'native shell running (single instance)', 'AHK winarchy.ahk running', 'autostart registered' }
 foreach ($line in $doctor -split "`r?`n") {

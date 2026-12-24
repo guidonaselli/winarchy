@@ -102,8 +102,6 @@ function Invoke-WinarchyDoctor {
     }
     Add-Check 'AHK winarchy.ahk running' $ahkAlive `
         'sole hotkey owner' "AutoHotkey64.exe `"$root\config\ahk\winarchy.ahk`""
-    Add-Check 'Flow Launcher running' (Test-WinarchyProcess 'Flow.Launcher') `
-        'launcher' "& `"$env:LOCALAPPDATA\FlowLauncher\Flow.Launcher.exe`""
     # Solo importa si hay slots declarados: sin ellos el daemon no tendría nada que hacer.
     $slotPrefs = @(Import-WinarchyWindowPrefs | Where-Object { $null -ne $_.Slot })
     if ($slotPrefs.Count -gt 0) {
@@ -252,7 +250,6 @@ function Invoke-WinarchyDoctor {
     # cuatro versiones atrás sin que nada lo dijera (winget oculta los paquetes pinneados).
     foreach ($pinned in @(
         @{ Name = 'YASB'; Key = 'yasb'; Path = (Get-Command yasb -ErrorAction SilentlyContinue)?.Source },
-        @{ Name = 'Flow Launcher'; Key = 'flow'; Path = "$env:LOCALAPPDATA\FlowLauncher\Flow.Launcher.exe" },
         @{ Name = 'AutoHotkey v2'; Key = 'ahk'; Path = Get-WinarchyAhkExe },
         @{ Name = 'WezTerm'; Key = 'wezterm'; Path = Get-WinarchyWeztermExe },
         @{ Name = 'Everything'; Key = 'everything'; Path = "$env:ProgramFiles\Everything\Everything.exe" }
@@ -260,7 +257,7 @@ function Invoke-WinarchyDoctor {
         $found = $pinned.Path -and (Test-Path $pinned.Path)
         if (-not $found -and ($pinned.Key -eq 'everything' -or ($pinned.Key -eq 'yasb' -and (Get-WinarchyActiveBar) -ne 'yasb'))) { continue }   # opcionales
         $installed = if ($found) { (Get-Item $pinned.Path).VersionInfo.ProductVersion } else { $null }
-        # Flow reporta 4 componentes (2.1.3.0) contra el 2.1.3 del lockfile
+        # algunas apps reportan 4 componentes (2.1.3.0) contra el 2.1.3 del lockfile
         $pin = $lock['core'][$pinned.Key]
         $matchesLock = $installed -and ($installed -eq $pin -or $installed.StartsWith("$pin."))
         if ($pinned.Key -eq 'wezterm' -and $found -and $pinned.Path.StartsWith((Get-WinarchyStateDir), [StringComparison]::OrdinalIgnoreCase)) {
@@ -294,16 +291,6 @@ function Invoke-WinarchyDoctor {
             elseif ($index.State -eq 'Ready') { ($index.Volumes | ForEach-Object { "$($_.Label) $($_.Health), $($_.Entries.ToString('N0'))" }) -join '; ' }
             else { "$($index.State.ToLower()): the menu finds no files" }) `
         'winarchy index on'
-
-    if (@("$env:ProgramFiles\Everything\Everything.exe", "${env:ProgramFiles(x86)}\Everything\Everything.exe") | Where-Object { Test-Path $_ }) {
-        $explorerSettings = Join-Path "$env:APPDATA\FlowLauncher" 'Settings\Plugins\Flow.Launcher.Plugin.Explorer\Settings.json'
-        $explorer = if (Test-Path $explorerSettings) { Get-Content $explorerSettings -Raw | ConvertFrom-Json }
-        $legacyPlugin = @(Get-ChildItem (Join-Path "$env:APPDATA\FlowLauncher" 'Plugins') -Directory -Filter 'Everything-*' -ErrorAction SilentlyContinue)
-        $flowOnEverything = $explorer -and $explorer.IndexSearchEngine -eq 1 -and $explorer.FileSearchKeywordEnabled -and -not $legacyPlugin
-        Add-Check 'Flow file search on Everything' $flowOnEverything `
-            $(if ($flowOnEverything) { "Explorer plugin on the Everything index (SUPER+S → '$($explorer.FileSearchActionKeyword) ')" } elseif ($legacyPlugin) { 'legacy standalone Everything plugin still installed (archived upstream, fails on Flow 2.x)' } else { 'Explorer plugin not on the Everything engine / SUPER+S keyword off' }) `
-            'winarchy update --self  (or .\install.ps1)'
-    }
 
     # Defender escaneando en tiempo real cada captura de ShareX, o cada spawn de
     # pwsh.exe/komorebic.exe por hotkey, es la causa más probable del lag "solo la primera vez" que no se ve en ninguna config.

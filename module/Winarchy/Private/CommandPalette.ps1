@@ -1,4 +1,4 @@
-﻿# CommandPalette.ps1 — comandos de Winarchy como accesos directos que Flow indexa
+﻿# CommandPalette.ps1 — comandos de Winarchy como accesos directos que indexa cualquier lanzador
 
 $script:PaletteCommands = @(
     @{ Name = 'Choose theme';      NameEs = 'Elegir tema';                 Args = 'theme gallery' }

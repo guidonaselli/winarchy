@@ -42,9 +42,9 @@ metadata:
   `winarchy update --core` may bump them.
 - Before system changes (registry, autostart): snapshot in `backups\<timestamp>\`.
 - **Winarchy is the single update channel.** Third-party auto-updaters are off
-  (YASB `update_check`, Flow `AutoUpdates`); do not re-enable them. Likewise the
-  stack shows **one tray icon** (hosted by `winarchy.ahk`) — YASB's own tray and
-  Flow's notify icon are hidden on purpose. Do not turn them back on.
+  (YASB `update_check`); do not re-enable them. Likewise the
+  stack shows **one tray icon** (hosted by `winarchy.ahk`) — YASB's own tray
+  is hidden on purpose. Do not turn it back on.
 
 ## Discovery-first workflow
 Prefer discovering the current command surface dynamically:
@@ -84,7 +84,7 @@ winarchy window place <exe> float  # how its windows open: default|tile|float|ig
 winarchy rules remove ignore exe <exe>  # drop one of your own rules.toml rules
 winarchy accent sync [--force]     # re-sync the dynamic theme with the Windows accent
 winarchy accent status             # system accent vs applied accent
-winarchy reload                    # reload komorebi, the active bar, AHK and Flow
+winarchy reload                    # reload komorebi, the active bar and AHK
 winarchy doctor                    # stack diagnostics
 ```
 

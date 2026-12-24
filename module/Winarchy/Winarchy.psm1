@@ -44,8 +44,8 @@ function Show-WinarchyHelp {
     wezterm context-menu install|remove|status
                               "Open in WezTerm" in Explorer's right-click menu (HKCU only)
     update [--core]           Update the packages Winarchy declares (+ scoop)
-                              --core: the pinned ones (komorebi/YASB/Flow/AHK/WezTerm)
-                              (único canal de updates: YASB/Flow tienen su auto-update off)
+                              --core: the pinned ones (komorebi/YASB/AHK/WezTerm)
+                              (único canal de updates: YASB tiene su auto-update off)
     update --self             Update Winarchy itself (git pull release + migration)
     menu                      Open the Winarchy menu
     webapp install <n> <url>  Create a webapp as a dedicated window
@@ -90,7 +90,7 @@ function Show-WinarchyHelp {
     index [status|on|off]     File search service behind the menu and Files (on and off ask for UAC)
     taskbar <hide|autohide|show>   Native Windows taskbar mode (hide: gone, dock only)
     harden [--revert]         Turn off Bing search, ads, suggestions, widgets and tips (HKCU)
-    reload                    Reload komorebi, YASB, AHK and Flow
+    reload                    Reload komorebi, YASB and AHK
     heal-monitors             Restart komorebi if it lost track of a monitor (runs by itself
                               when a display is plugged, unplugged or powered back on)
     doctor                    Stack diagnostics (green/red + suggested fix)

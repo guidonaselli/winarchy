@@ -3,15 +3,13 @@
 # los actualiza (y reescribe este archivo) tras revisar changelogs.
 # Fijado el 2026-06-09. Último repaso de dependencias: 2026-12-24
 # (YASB 2.0.9 -> 2.1.0 (se queda en 2.x: 3.0 no migra la config), AHK 2.0.33 -> 2.0.35,
-#  Flow, ShareX, komorebi, WezTerm y Everything ya al día; ASC al último commit.)
+#  ShareX, komorebi, WezTerm y Everything ya al día; ASC al último commit.)
 
 [core]
 komorebi = "0.1.41"
 yasb = "2.1.0"
-# Flow y AHK también van pinneados: el stack depende de su comportamiento concreto
-# (ToggleFlow relanza el exe de Flow; AHK es el dueño único de hotkeys), así que un major
-# suyo no debe entrar por `winarchy update` sin que alguien lea el changelog.
-flow = "2.1.4"
+# AHK también va pinneado: es el dueño único de hotkeys, así que un major suyo no debe
+# entrar por `winarchy update` sin que alguien lea el changelog.
 ahk = "2.0.35"
 # WezTerm es el terminal por defecto: su config la genera Winarchy entera, así que un
 # cambio de su API de config no debe entrar por `winarchy update`. Ojo con el pin: la
@@ -36,7 +34,6 @@ sha256 = "651d7d418bc4776d15d010811c9912760486d97c0185912b32db1a1fe3a5c62a"
 # id de winget -> requerido (true = lo instala install.ps1)
 "LGUG2Z.komorebi" = true
 "AutoHotkey.AutoHotkey" = true
-"Flow-Launcher.Flow-Launcher" = true
 "ShareX.ShareX" = true
 # Reemplaza al administrador de tareas (Ctrl+Shift+Esc y el menú del sistema); sin él se abre el de Windows.
 "Ray-lea.Argus" = true

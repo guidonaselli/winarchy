@@ -16,7 +16,7 @@ pub const PLACE_ROWS: usize = 2;
 // Nombres (en inglés o español) de los pineados por defecto, en orden; el primer app que contiene el texto gana.
 const DEFAULT_PINS: &[&[&str]] = &[
     &["edge"], &["files", "explorador"], &["wezterm"], &["settings", "configuración"], &["calculator", "calculadora"], &["notepad", "bloc de notas"],
-    &["store"], &["photos", "fotos"], &["paint"], &["terminal"], &["flow launcher"], &["task manager", "administrador de tareas"],
+    &["store"], &["photos", "fotos"], &["paint"], &["terminal"], &["task manager", "administrador de tareas"],
 ];
 
 pub fn sort_dedupe(apps: &mut Vec<App>) {

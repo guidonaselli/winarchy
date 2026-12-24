@@ -62,7 +62,6 @@ $script:WinarchyNoticesEs = [ordered]@{
     'Could not update the native shell (*); using the installed one.' = 'No se pudo actualizar la shell nativa ($1); se usa la instalada.'
     'Windows Terminal settings.json not found; scheme not applied.' = 'No se encontró la configuración de Windows Terminal; no se aplicaron sus colores.'
     'Windows Terminal profiles use the legacy list format; the Winarchy color scheme was added but not set as default.' = 'Los perfiles de Windows Terminal usan el formato viejo; los colores se agregaron, pero no como predeterminados.'
-    'Flow Launcher not found; Flow theme not applied.' = 'No se encontró Flow Launcher; no se aplicó su tema.'
     'Theme''s jetbrains.icls does not parse as XML; JetBrains skipped.' = 'El archivo jetbrains.icls del tema no es válido; se omitió JetBrains.'
     'colors.scheme.xml of * does not parse; global scheme not pointed.' = 'El archivo colors.scheme.xml de $1 no es válido; no se cambió su esquema.'
     'Theme''s vscode.json does not parse; VS Code skipped.' = 'El archivo vscode.json del tema no es válido; se omitió VS Code.'

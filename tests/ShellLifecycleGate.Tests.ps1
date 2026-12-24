@@ -453,7 +453,6 @@ ExitApp()
         $quit = $quit.Replace('TrayTip(', 'RecordTrayTip(').
             Replace("Komorebic('stop')", "Report('teardown:komorebi')").
             Replace("RunWait('taskkill /IM yasb.exe /F', , 'Hide')", "Report('teardown:yasb')").
-            Replace("RunWait('taskkill /IM Flow.Launcher.exe /F', , 'Hide')", "Report('teardown:flow')").
             Replace("ShellIsland('quit')", "Report('teardown:shell')").
             Replace('ProcessWaitClose(shellPid, 1.5)', "RecordShellWait()").
             Replace('ProcessClose(shellPid)', "Report('teardown:close-shell')").
@@ -834,6 +833,6 @@ WinPressed\(\) \{.{0,400}?WatchMouseWithWin\(''On''\)'
     }
 
     It 'routes the dock Start request to the launcher instead of a Win key Explorer would handle' {
-        $script:StartAhk | Should -Match '(?s)if SessionShellActive\(\)\s+ToggleFlow\(\)\s+else\s+Send\(''\{LWin\}''\)'
+        $script:StartAhk | Should -Match '(?s)if SessionShellActive\(\)\s+FallbackLauncher\(\)\s+else\s+Send\(''\{LWin\}''\)'
     }
 }

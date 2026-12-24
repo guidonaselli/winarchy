@@ -103,6 +103,8 @@ foreach ($id in $packageIds) {
         winget pin add --id $id --exact --source winget --accept-source-agreements 2>$null | Out-Null   # update general nunca toca el core
     }
 }
+# Flow ya no es parte de Winarchy: quien lo tenía lo conserva, sin el pin que le frenaba las actualizaciones.
+winget pin remove --id Flow-Launcher.Flow-Launcher --exact --source winget 2>$null | Out-Null
 # PATH del proceso con lo que acaba de instalar winget.
 $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
 
@@ -164,9 +166,6 @@ Install-WinarchySkill
 # --- 3d. Comandos de Winarchy visibles desde el lanzador ------------------------------
 Sync-WinarchyPalette
 
-# --- 3e. Perfil de Flow (primer arranque) ----------------------------------------------
-Initialize-WinarchyFlow
-
 # --- 4. Theme (genera todos los configs) --------------------------------------------
 # Siempre re-renderiza, no solo en la primera instalacion: install.ps1 es tambien la
 # migracion de `winarchy update --self`, y sin esto un cambio en templates/ nunca
@@ -187,10 +186,10 @@ if (Get-Process komorebi -ErrorAction SilentlyContinue) {
 }
 
 # --- 4b. Identidad unificada: tray único + auto-updates de terceros off ---------------
-# Idempotente: se reaplica en cada install/repair, así un update de Flow/ShareX/Everything
+# Idempotente: se reaplica en cada install/repair, así un update de ShareX/Everything
 # no reintroduce su tray/auto-update. YASB ya queda configurado por su config.yaml
 # (show_systray/update_check off); AHK hostea el tray del stack; komorebi no tiene tray.
-foreach ($step in 'Set-WinarchyFlowIdentity', 'Set-WinarchyShareXIdentity', 'Set-WinarchyArgusIdentity', 'Set-WinarchyEverythingIdentity', 'Set-WinarchyFlowKeywords', 'Set-WinarchyDefenderExclusions') {
+foreach ($step in 'Set-WinarchyShareXIdentity', 'Set-WinarchyArgusIdentity', 'Set-WinarchyEverythingIdentity', 'Set-WinarchyDefenderExclusions') {
     try { & $step }
     catch { Write-WinarchyWarn "$step skipped: $($_.Exception.Message)" }
 }

@@ -322,10 +322,7 @@ function Set-WinarchyFlowTheme {
     <# Copia el xaml al dir de themes de Flow y apunta Settings.json a "Winarchy". #>
     param([Parameter(Mandatory)][string]$XamlPath, [string]$FontFamily)
     $flowDir = "$env:APPDATA\FlowLauncher"
-    if (-not (Test-Path $flowDir)) {
-        Write-WinarchyWarn 'Flow Launcher not found; Flow theme not applied.'
-        return
-    }
+    if (-not (Test-Path $flowDir)) { return }   # opcional: Winarchy no lo instala
     $themesDir = Join-Path $flowDir 'Themes'
     if (-not (Test-Path $themesDir)) { New-Item -ItemType Directory -Path $themesDir -Force | Out-Null }
     $target = Join-Path $themesDir 'Winarchy.xaml'
@@ -870,8 +867,8 @@ function Restore-WinarchyLockSpotlight {
 }
 
 function Invoke-WinarchyReload {
-    <# Recarga komorebi, YASB, AHK y Flow para reflejar configs nuevas.
-       -Light: solo komorebi y la barra (sync de accent: no matar AHK/Flow por un color).
+    <# Recarga komorebi, YASB y AHK para reflejar configs nuevas.
+       -Light: solo komorebi y la barra (sync de accent: no matar AHK por un color).
        -KeepRunning: la shell y AHK que ya corren toman el tema, la barra y el dock solos; reiniciarlos deja unos segundos sin barra ni atajos. #>
     param([switch]$Light, [switch]$KeepRunning)
     $root = Get-WinarchyRoot
@@ -925,10 +922,6 @@ function Invoke-WinarchyReload {
     if ($ahkExe -and -not ($KeepRunning -and (Test-WinarchyAhk))) {
         Remove-Item Env:CLAUDE_CODE_CHILD_SESSION, Env:CLAUDECODE -ErrorAction SilentlyContinue
         Start-Process $ahkExe -ArgumentList "/restart `"$ahk`""
-    }
-    if (Test-WinarchyProcess 'Flow.Launcher') {
-        Stop-Process -Name 'Flow.Launcher' -Force -ErrorAction SilentlyContinue
-        Start-WinarchyFlow
     }
 }
 

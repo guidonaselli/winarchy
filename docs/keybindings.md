@@ -7,9 +7,9 @@
 |---|---|
 | `SUPER+Return` | WezTerm (the default terminal) |
 | `SUPER+D` | Show/restore the desktop (only when Winarchy is the session shell; Explorer handles it otherwise) |
-| `Win` (tap) | Start menu (session shell only): pinned apps and pinned folders/files (drop them on the dock logo; right-click or Shift+F10 to unpin), all apps, search by typing, power menu. Right-click an app (here or on the dock) to run it as administrator, or `Ctrl+Shift`+click it (here `Ctrl+Shift+Enter` too); Store apps do not offer it. Clicking the dock logo opens the same menu. Outside the session shell it opens Flow Launcher |
-| `SUPER+Space` | Launcher: apps, the window in front and every Winarchy action in one search, drawn by the native shell. Type to search, `Enter` runs, `→`/`←` go in and out of a submenu, `Esc` undoes one step. Restart, shut down, sign out, updates and quitting ask for a second `Enter`. Without the shell (YASB, or if it does not answer) it opens Flow Launcher |
-| `SUPER+S` | Search files and folders by name through Winarchy's own index, inside the same menu; `SUPER+Space` shows them too, under apps and actions. `Enter` opens, `Ctrl+Enter` lists the rest: open its location, copy its path, run it as administrator. Same fallback: Flow scoped to files |
+| `Win` (tap) | Start menu (session shell only): pinned apps and pinned folders/files (drop them on the dock logo; right-click or Shift+F10 to unpin), all apps, search by typing, power menu. Right-click an app (here or on the dock) to run it as administrator, or `Ctrl+Shift`+click it (here `Ctrl+Shift+Enter` too); Store apps do not offer it. Clicking the dock logo opens the same menu. Outside the session shell it is the Windows Start menu |
+| `SUPER+Space` | Launcher: apps, the window in front and every Winarchy action in one search, drawn by the native shell. Type to search, `Enter` runs, `→`/`←` go in and out of a submenu, `Esc` undoes one step. Restart, shut down, sign out, updates and quitting ask for a second `Enter`. Without the shell (YASB, or if it does not answer) it opens Flow Launcher if installed, or a plain Winarchy menu |
+| `SUPER+S` | Search files and folders by name through Winarchy's own index, inside the same menu; `SUPER+Space` shows them too, under apps and actions. `Enter` opens, `Ctrl+Enter` lists the rest: open its location, copy its path, run it as administrator. Same fallback |
 | `SUPER+Shift+Return` or `SUPER+Shift+B` | Default browser |
 | `SUPER+Shift+F`, `SUPER+E` | Winarchy Files if installed (`winarchy files` installs it), else Explorer |
 | `SUPER+N` | Notification center (Windows native; with the Winarchy session shell it opens or closes the shell's own panel, as the dock clock does) |
@@ -32,12 +32,9 @@
 In the Winarchy menu, the system menu, the keybindings viewer and the theme and wallpaper pickers, `Home` and
 `End` jump to the first and last selectable entry while the search box is empty.
 
-Typing `app ` in Flow Launcher scopes it to the `Program` plugin
-(action keyword `app`), and typing `f ` (what `SUPER+S` does when the shell is not there) to the `Explorer` plugin's
-file search (action keyword `f`, files only; on the Windows index, or on Everything if you have it). `Set-WinarchyFlowKeywords` adds both
-additively — the default `*` stays, so plain Flow keeps searching
-everything. This mirrors Omarchy's Walker-based Apps list without curating a
-manual app list: Flow already indexes installed programs.
+Without the shell, `SUPER+Space` and `SUPER+S` open Flow Launcher if you have it (`SUPER+S` types `f ` first: give that
+action keyword to its Explorer plugin to search files only), or else the Winarchy menu drawn by AutoHotkey. Winarchy no
+longer installs, updates or configures Flow beyond its theme.
 
 ## Webapps (browser `--app=` windows, tileable)
 | Keybinding | Action |
