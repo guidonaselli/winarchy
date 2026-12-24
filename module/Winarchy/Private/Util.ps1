@@ -359,6 +359,8 @@ function Invoke-WinarchyKomorebic {
     }
     $exe = (Get-Command komorebic -ErrorAction SilentlyContinue)?.Source
     if (-not $exe) { throw 'komorebic not found in PATH.' }
+    # una prueba sin mock falla acá en vez de mover las ventanas del escritorio
+    if ($env:WINARCHY_TEST_LOG -and $exe -like '*.exe' -and -not $script:KomorebiQueries.ContainsKey($Arguments[0])) { throw "komorebic $($Arguments -join ' ') reached from a test." }
     $info = [System.Diagnostics.ProcessStartInfo]::new()
     $info.FileName = $exe
     foreach ($argument in $Arguments) { $info.ArgumentList.Add($argument) }
