@@ -156,6 +156,10 @@ impl BalloonQueue {
         (removed, next)
     }
 
+    fn holds(&self, sequence: u64) -> bool {
+        self.current.iter().chain(&self.pending).any(|r| r.sequence == sequence)
+    }
+
     pub fn current(&self) -> Option<&BalloonRequest> {
         self.current.as_ref()
     }
@@ -529,6 +533,11 @@ fn enqueue_balloon(balloon: BalloonRequest) {
 // Toast de Windows sin ícono de bandeja dueño: no hay ventana a la que devolver eventos (callback 0).
 // La tabla guarda lo que abre el clic (enlace, ruta o shell:AppsFolder\AUMID); se limpia al terminar el toast.
 pub fn submit_toast(toast: crate::wpn::Toast, timeout_ms: u32) {
+    // el mismo aviso ya está a la vista o en la cola
+    let copies: Vec<u64> = toast_targets().lock().unwrap().iter().filter(|(_, (_, t))| t.repeats(&toast)).map(|(sequence, _)| *sequence).collect();
+    if copies.iter().any(|sequence| BALLOONS.lock().unwrap().holds(*sequence)) {
+        return;
+    }
     let sequence = NEXT_BALLOON_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let (title, text) = (toast.title.clone(), toast.text.clone());
     if let Some(open) = crate::wpn::open_toast(&toast) {

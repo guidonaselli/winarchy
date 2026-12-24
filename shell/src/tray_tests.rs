@@ -530,3 +530,21 @@ fn only_waiting_toasts_leave_the_queue() {
     assert_eq!(queue.current().map(|r| r.sequence), Some(1));
     assert_eq!(queue.finish().map(|r| r.sequence), Some(3));
 }
+
+#[test]
+fn a_toast_identical_to_one_still_waiting_is_not_popped_up_again() {
+    let toast = |id: i64, text: &str| crate::wpn::Toast { id, arrival: id, app: Some("Winarchy.Test.App".into()), title: "copias".into(), text: text.into(), ..Default::default() };
+    let queued = || {
+        let queue = BALLOONS.lock().unwrap();
+        queue.current.iter().chain(&queue.pending).filter(|r| r.title == "copias").map(|r| r.text.clone()).collect::<Vec<_>>()
+    };
+    submit_toast(toast(1, "a"), 5000);
+    submit_toast(toast(2, "a"), 5000);
+    submit_toast(toast(3, "b"), 5000);
+    assert_eq!(queued(), ["a", "b"]);
+    *BALLOONS.lock().unwrap() = BalloonQueue::default();
+    // ya no espera nadie: el mismo texto vuelve a ser un aviso nuevo
+    submit_toast(toast(4, "a"), 5000);
+    assert_eq!(queued(), ["a"]);
+    *BALLOONS.lock().unwrap() = BalloonQueue::default();
+}
