@@ -2692,10 +2692,11 @@ for cmd in ['workspace-tiling 0 2 disable', 'workspace-layout 1 4 bsp', 'workspa
                 '{"type":"State"}', '{"type":"FocusMonitorAtCursor"} + {"type":"State"}')
         }
         finally { $listener.Dispose(); Remove-Job $server -Force; Remove-Item $socket -Force -ErrorAction SilentlyContinue }
-        Invoke-Ahk -Functions 'Komorebic', 'KomorebiRun', 'KomorebiMessage' -Body @'
+        Invoke-Ahk -Functions 'Komorebic', 'KomorebiRun', 'KomorebiMessage', 'ResizeStep' -Body @'
 KomorebicExe := 'k'
-KomorebiSocket(text) {
+KomorebiSocket(text, seconds := 0, path := '', &sent := false) {
     Say('socket ' text)
+    sent := seconds > 0
     return false
 }
 RunBounded(line, seconds) {
@@ -2704,7 +2705,10 @@ RunBounded(line, seconds) {
 }
 KomorebiRun(['promote', 'retile'])
 KomorebiRun(['promote', 'unknown'])
-'@ | Should -Be @('socket {"type":"Promote"}', '{"type":"Retile"}', '', '"k" promote', '"k" retile', '"k" promote', '"k" unknown')
+ResizeStep('horizontal increase', 15)
+'@ | Should -Be @('socket {"type":"Promote"}', '{"type":"Retile"}', '', '"k" promote', '"k" retile', '"k" promote', '"k" unknown'
+            'socket {"type":"ResizeDelta","content":15}', '{"type":"ResizeWindowAxis","content":["Horizontal","Increase"]}', ''
+            'socket {"type":"ResizeDelta","content":50}', '', '"k" resize-delta 50')
     }
 
     It 'repeats a layout only when komorebi.json was written around the choice, and only the last one' {
@@ -6989,6 +6993,11 @@ Describe 'Dynamic accent marker' {
                 Set-WinarchyTheme -Name 'auto-accent' -LightRefresh
                 Get-Content (Join-Path $Work 'state\dynamic-accent') -Raw | Should -Be '#123456'
                 Test-Path $next | Should -BeFalse
+                Should -Invoke Update-WinarchyLockScreen -Times 2 -Exactly
+
+                Mock Invoke-WinarchyReload { throw 'no reload' }
+                { Set-WinarchyTheme -Name 'auto-accent' -LightRefresh } | Should -Throw '*NOT applied*'
+                Should -Invoke Update-WinarchyLockScreen -Times 2 -Exactly
             }
             finally { $env:USERPROFILE = $oldProfile }
         }
@@ -7616,7 +7625,7 @@ Describe 'Lock screen Spotlight flag' {
         Mock -ModuleName Winarchy Disable-WinarchyLockSpotlight { }
         InModuleScope Winarchy { Set-WinarchyLockScreen -ImagePath 'C:\missing.png'; Complete-WinarchyLockScreen }
         Should -Invoke -ModuleName Winarchy Disable-WinarchyLockSpotlight -Times 0 -Exactly
-        Should -Invoke -ModuleName Winarchy Write-WinarchyWarn -Times 1 -Exactly
+        Should -Invoke -ModuleName Winarchy Write-WinarchyWarn -Times 1 -Exactly -ParameterFilter { $Message -notlike '*CLIXML*' }
     }
 
     It 'creates nothing when Windows has no such key' {

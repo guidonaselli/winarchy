@@ -67,7 +67,7 @@ try { $owned = $startMutex.WaitOne(30000) } catch [Threading.AbandonedMutexExcep
 if (-not $owned) { Write-Log 'otro arranque de komorebi está en curso; no hago nada.'; exit 0 }
 
 $early = Get-Process komorebi -ErrorAction SilentlyContinue |
-    Where-Object { $_.SessionId -eq $sessionId -and $_.StartTime -gt (Get-Date).AddSeconds(-60) } | Select-Object -First 1
+    Where-Object { $_.SessionId -eq $sessionId -and $_.StartTime -gt (Get-Date).AddMinutes(-5) } | Select-Object -First 1
 if (-not $early -and (Test-KomorebiRunning)) { Write-Log 'komorebi ya estaba corriendo; no hago nada.'; exit 0 }
 
 Write-Log "--- arranque (autostart), $([int]((Get-Date) - [Diagnostics.Process]::GetCurrentProcess().StartTime).TotalSeconds) s después de crearse este proceso ---"

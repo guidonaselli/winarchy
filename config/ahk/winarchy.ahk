@@ -441,8 +441,8 @@ Komorebic(cmd) {
         Run('"' KomorebicExe '" ' cmd, , 'Hide')
 }
 
-; Los comandos en orden; false si komorebic no terminó a tiempo.
-KomorebiRun(commands, seconds := 2) {
+; Los comandos en orden; false si komorebic no terminó a tiempo. Con `wait` vuelve cuando komorebi los atendió.
+KomorebiRun(commands, seconds := 2, wait := false) {
     batch := ''
     for cmd in commands {
         if !(message := KomorebiMessage(cmd)) {
@@ -451,7 +451,7 @@ KomorebiRun(commands, seconds := 2) {
         }
         batch .= message '`n'
     }
-    if (batch && KomorebiSocket(batch))
+    if (batch && (KomorebiSocket(batch, wait ? seconds : 0, , &sent) || sent))   ; ya enviados no se repiten, aunque no conteste
         return true
     for cmd in commands
         if !RunBounded('"' KomorebicExe '" ' cmd, seconds)
@@ -492,7 +492,8 @@ KomorebiMessage(cmd) {
 
 ; Un mensaje por línea y todos en una conexión: komorebi atiende cada conexión en su propio hilo y entre dos no hay orden.
 ; Sin `seconds` devuelve si salieron; con `seconds`, la respuesta. Vacío = no se pudo, y se usa komorebic.exe.
-KomorebiSocket(text, seconds := 0, path := '') {
+KomorebiSocket(text, seconds := 0, path := '', &sent := false) {
+    sent := false
     static ready := DllCall('LoadLibrary', 'str', 'ws2_32', 'ptr') && !DllCall('ws2_32\WSAStartup', 'ushort', 0x202, 'ptr', Buffer(512))
     if !ready || (s := DllCall('ws2_32\socket', 'int', 1, 'int', 1, 'int', 0, 'ptr')) = -1   ; AF_UNIX, SOCK_STREAM
         return ''
@@ -504,6 +505,7 @@ KomorebiSocket(text, seconds := 0, path := '') {
         size := StrPut(text, 'UTF-8') - 1, data := Buffer(size + 1), StrPut(text, data, 'UTF-8')
         if DllCall('ws2_32\send', 'ptr', s, 'ptr', data, 'int', size, 'int', 0) != size
             return ''
+        sent := true
         DllCall('ws2_32\shutdown', 'ptr', s, 'int', 1)
         if !seconds
             return true
@@ -585,7 +587,8 @@ MonitorToward(dir, cmd) {
 
 ; komorebi solo tiene un paso de resize global (50): se cambia para este resize y se restaura.
 ResizeStep(args, delta) {
-    KomorebiRun(['resize-delta ' delta, 'resize-axis ' args, 'resize-delta 50'])
+    KomorebiRun(['resize-delta ' delta, 'resize-axis ' args], , true)
+    KomorebiRun(['resize-delta 50'])   ; aparte: komorebi corta la conexión en el primer comando que falla
 }
 
 ; Como Hyprland `e+1`: salta los workspaces vacios. wrap=false (la rueda) se detiene en los extremos.
@@ -854,16 +857,16 @@ DragResize(hwnd, x0, y0, held) {
         return
     MouseGetPos(&x, &y)
     dx := x - x0, dy := y - y0
-    commands := []
+    resized := false
     for axis in [[dx, col = 0 ? 'left' : 'right', skipX], [dy, row = 0 ? 'up' : 'down', skipY]] {
         d := axis[1], edge := axis[2]
         if axis[3] || Abs(d) < 20
             continue
         grows := (edge = 'left' || edge = 'up') ? d < 0 : d > 0
-        commands.Push('resize-delta ' Abs(d) * 2, 'resize-edge ' edge (grows ? ' increase' : ' decrease'))   ; komorebi moves the shared edge by half the delta
+        resized := true, KomorebiRun(['resize-delta ' Abs(d) * 2, 'resize-edge ' edge (grows ? ' increase' : ' decrease')], , true)   ; komorebi moves the shared edge by half the delta
     }
-    if commands.Length
-        commands.Push('resize-delta 50'), KomorebiRun(commands)
+    if resized
+        KomorebiRun(['resize-delta 50'])
     else
         DllCall('user32\SetWindowPos', 'ptr', hwnd, 'ptr', 0, 'int', wx, 'int', wy, 'int', ww, 'int', wh, 'uint', 0x4014)
 }

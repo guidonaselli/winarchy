@@ -813,6 +813,7 @@ namespace Winarchy.Native {
 
         // WM_SETTINGCHANGE a todas las ventanas, un hilo por proceso: HWND_BROADCAST las espera de a una
         public static void Announce(uint action, string area) {
+            pending.RemoveAll(t => t.IsCompleted);
             var windows = new HashSet<IntPtr>();
             EnumWindows((h, l) => { windows.Add(h); return true; }, IntPtr.Zero);
             // EnumWindows omite las de Inicio y Quick Settings
@@ -885,6 +886,7 @@ function Set-WinarchyLockScreen {
        Corre en otro proceso (WinRT no se proyecta en pwsh 7): Complete-WinarchyLockScreen lo espera. #>
     param([Parameter(Mandatory)][string]$ImagePath)
     $script = @'
+trap { [Console]::Out.WriteLine($_.Exception.GetBaseException().Message); exit 1 }
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
 $null = [Windows.System.UserProfile.LockScreen, Windows.System.UserProfile, ContentType = WindowsRuntime]
@@ -909,6 +911,11 @@ if (-not $asAction.Invoke($null, @([Windows.System.UserProfile.LockScreen]::SetI
     $script:LockScreenJob = @{ Process = $process; Output = $process.StandardOutput.ReadToEndAsync(); Errors = $process.StandardError.ReadToEndAsync() }
 }
 
+function Stop-WinarchyLockScreen {
+    if ($script:LockScreenJob) { try { $script:LockScreenJob.Process.Kill() } catch { } }
+    $script:LockScreenJob = $null
+}
+
 function Complete-WinarchyLockScreen {
     $job = $script:LockScreenJob
     if (-not $job) { return }
@@ -919,7 +926,7 @@ function Complete-WinarchyLockScreen {
         return
     }
     if ($job.Process.ExitCode -ne 0) {
-        $detail = "$($job.Errors.Result)$($job.Output.Result)".Trim() -split "`n" | Select-Object -First 1
+        $detail = "$($job.Output.Result)$($job.Errors.Result)".Trim() -split "`n" | Select-Object -First 1
         Write-WinarchyWarn "Lock screen image not applied: $detail"
         return
     }
@@ -1159,12 +1166,12 @@ function Set-WinarchyTheme {
             Set-Content -Path $marker -Value $applied -Encoding UTF8 -NoNewline
         }
         elseif (-not $dynamicAccent -and (Test-Path $marker)) { Remove-Item $marker -Force }
-        # El aviso a las ventanas y la pantalla de bloqueo corren en segundo plano mientras sigue el resto; se esperan al final.
+        Invoke-WinarchyReload -Light:$LightRefresh -KeepRunning:($KeepRunning -or $LightRefresh)
+        # Después de la recarga, que si falla deshace el tema. Corren en segundo plano mientras sigue el resto; se esperan al final.
         if (-not $LightRefresh) { Set-WinarchyWindowsAppearance -Mode $theme['mode'] -AccentHex $theme['colors']['accent'] -SkipAccent:$dynamicAccent }
         if (-not $LightRefresh -or $dynamicAccent) {
             Update-WinarchyLockScreen -ThemeDir $themeDir -Colors $theme['colors'] -Dynamic:$dynamicAccent
         }
-        Invoke-WinarchyReload -Light:$LightRefresh -KeepRunning:($KeepRunning -or $LightRefresh)
 
         if (-not $LightRefresh) {
             Sync-WinarchyJetBrains -ThemeDir $themeDir
@@ -1180,6 +1187,7 @@ function Set-WinarchyTheme {
     }
     catch {
         Write-WinarchyErr "Failed to apply theme: $($_.Exception.Message) — starting rollback."
+        Stop-WinarchyLockScreen
         foreach ($t in $targets) {
             if (-not $t['Staged']) { continue }
             $relative = [IO.Path]::GetRelativePath($root, $t.Output)

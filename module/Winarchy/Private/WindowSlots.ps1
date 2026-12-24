@@ -275,10 +275,14 @@ function Invoke-WinarchySlotReconcile {
         return
     }
     $restore = Get-WinarchySlotRestore -State $state -Move $moves
-    $commands = @(foreach ($move in $moves) { Get-WinarchySlotCommands -Move $move })
-    $steps = @($commands | Where-Object { $_[0] -eq 'cycle-move' }).Count
-    if ($restore) { $commands += @(Get-WinarchyFocusCommands -Location $restore) }
-    Invoke-WinarchyKomorebiSequence -Commands $commands
+    $steps = 0
+    # una secuencia por ventana: komorebi corta la conexión en el primer comando que falla
+    foreach ($move in $moves) {
+        $commands = @(Get-WinarchySlotCommands -Move $move)
+        $steps += @($commands | Where-Object { $_[0] -eq 'cycle-move' }).Count
+        Invoke-WinarchyKomorebiSequence -Commands $commands
+    }
+    if ($restore) { Invoke-WinarchyKomorebiSequence -Commands @(Get-WinarchyFocusCommands -Location $restore) }
     if (-not $Quiet) { Write-WinarchyOk "$($moves.Count) window(s) moved to their slot." }
     # Devuelve los eventos de movimiento que este reordenamiento va a generar: el daemon los
     # descuenta para no aprender su propia corrección como si fuera del usuario.
