@@ -12,6 +12,8 @@ pub(super) struct EvalCtx {
     canonical_lower_name: Vec<u8>,
     canonical_orig_name: Vec<u8>,
     path_chain: Vec<EntryId>,
+    /// Folder whose path opens `lower_path`, and its length: neighbours usually share it.
+    lower_parent: Option<(EntryId, usize)>,
     lower_built: bool,
     orig_built: bool,
     canonical_lower_path_built: bool,
@@ -34,9 +36,19 @@ impl EvalCtx {
     #[inline]
     fn lower_path<'a>(&'a mut self, idx: &VolumeIndex, memo: &PathMemos, id: EntryId) -> &'a [u8] {
         if !self.lower_built {
-            self.lower_path.clear();
-            if id != VolumeIndex::ROOT {
-                memo.append_lower_parent(idx, id, &mut self.lower_path, &mut self.path_chain);
+            if id == VolumeIndex::ROOT {
+                self.lower_path.clear();
+                self.lower_parent = None;
+            } else {
+                let parent = memo.parent(id);
+                match self.lower_parent {
+                    Some((known, len)) if known == parent => self.lower_path.truncate(len),
+                    _ => {
+                        self.lower_path.clear();
+                        memo.append_lower_parent(idx, id, &mut self.lower_path, &mut self.path_chain);
+                        self.lower_parent = Some((parent, self.lower_path.len()));
+                    }
+                }
             }
             self.lower_path.extend_from_slice(idx.lower_name(id));
             self.lower_built = true;

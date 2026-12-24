@@ -75,7 +75,7 @@ pub struct VolumeIndex {
 
 pub(super) type DerivedMap = FxHashMap<std::any::TypeId, Arc<dyn Any + Send + Sync>>;
 
-/// The previous generation's values stick around (`prev`) so incremental builders can extend them instead of starting over; a value is consumed (removed) the first time its type resolves under the new generation, and anything never consumed drops on the following generation change.
+/// The previous generation's values stick around (`prev`) so incremental builders can extend them instead of starting over, however many generations pass before the next query; a value is consumed (removed) the first time its type resolves under a newer generation.
 pub(super) struct DerivedCache {
     generation: u64,
     current: DerivedMap,
@@ -400,7 +400,8 @@ impl VolumeIndex {
     /// Return the cached content-derived value of type `T`, rebuilding or incrementally extending it whenever the cached one is not [`DerivedValidity::is_current`] for this index.
     ///
     /// A rejected value — stale by its own key, or simply not covering every row yet — becomes the incremental builder's previous input, as does the value cached under the preceding content generation.
-    /// A failed or cancelled build publishes nothing: the last completed value stays available (and still rejected), so the next call retries instead of answering from data that was never validated.
+    /// The builder gets the cache's own reference, so it can grow the value in place instead of copying it.
+    /// A failed or cancelled build publishes nothing and the next call starts over, instead of answering from data that was never validated.
     pub(crate) fn cached_derived_or_try_update<T, E, F>(&self, build: F) -> Result<Arc<T>, E>
     where
         T: Any + Send + Sync + DerivedValidity,
@@ -414,30 +415,24 @@ impl VolumeIndex {
             prev: DerivedMap::default(),
         });
         if cache.generation != self.content_generation {
-            cache.prev = std::mem::take(&mut cache.current);
+            let current = std::mem::take(&mut cache.current);
+            cache.prev.extend(current);
             cache.generation = self.content_generation;
         }
 
-        let current = cache
+        let previous = cache
             .current
-            .get(&key)
-            .cloned()
+            .remove(&key)
+            .or_else(|| cache.prev.remove(&key))
             .and_then(|value| value.downcast::<T>().ok());
-        if let Some(value) = current.as_ref()
+        if let Some(value) = previous.as_ref()
             && value.is_current(self)
         {
+            cache.current.insert(key, value.clone());
             return Ok(value.clone());
         }
 
-        let previous = current.or_else(|| {
-            cache
-                .prev
-                .get(&key)
-                .cloned()
-                .and_then(|value| value.downcast::<T>().ok())
-        });
         let value = Arc::new(build(previous)?);
-        cache.prev.remove(&key);
         cache.current.insert(key, value.clone());
         Ok(value)
     }

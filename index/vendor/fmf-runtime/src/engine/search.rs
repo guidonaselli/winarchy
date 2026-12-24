@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use parking_lot::Mutex;
+
 use crate::index::{EntryId, SortKey, VolumeIndex};
 use crate::metrics::QueryTrace;
 use crate::query::{self, QueryOptions};
@@ -136,24 +138,23 @@ impl Engine {
             cancellation.check()?;
             let guard = slot.index.read();
             let Some(idx) = guard.as_ref() else { continue };
-            let cache = slot.last_query.lock();
-            let prev_ids = if query_cache_enabled() {
-                cache.as_ref().and_then(|c| {
+            let containing = |cache: &Mutex<Option<VolumeQueryCache>>| {
+                let cache = cache.lock();
+                cache.as_ref().filter(|_| query_cache_enabled()).and_then(|c| {
                     (c.content_generation == idx.content_generation()
                         && c.structural_generation == idx.structural_generation()
                         && query::subsumes(&c.compiled, &c.opt, compiled, opt))
                     .then(|| c.ids.clone())
                 })
-            } else {
-                None
             };
-            drop(cache);
-            let (r, m) = match &prev_ids {
-                Some(ids) => {
-                    refined += 1;
-                    query::refine_cancellable(idx, compiled, opt, ids, cancellation)?
-                }
-                None => query::search_cancellable(idx, compiled, opt, cancellation)?,
+            let (r, m) = if let Some(ids) = containing(&slot.last_query) {
+                refined += 1;
+                query::refine_cancellable(idx, compiled, opt, &ids, cancellation)?
+            } else if let Some(ids) = containing(&slot.last_candidates).filter(|_| opt.limit.is_some() && opt.sort != SortKey::Name) {
+                refined += 1;
+                query::search_within_cancellable(idx, compiled, opt, &ids, cancellation)?
+            } else {
+                query::search_cancellable(idx, compiled, opt, cancellation)?
             };
             cancellation.check()?;
             trace.memo_us += m.memo_us;
@@ -161,6 +162,15 @@ impl Engine {
             trace.materialize_us += m.materialize_us;
             trace.entries_scanned += m.entries_scanned;
             trace.excluded_skipped += m.excluded_skipped;
+            if let Some(candidates) = r.candidates {
+                *slot.last_candidates.lock() = Some(VolumeQueryCache {
+                    compiled: compiled.clone(),
+                    opt: *opt,
+                    content_generation: r.content_generation,
+                    structural_generation: r.structural_generation,
+                    ids: Arc::from(candidates),
+                });
+            }
             let ids: Arc<[EntryId]> = Arc::from(r.ids);
             if r.complete {
                 pending_caches.push((

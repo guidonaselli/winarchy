@@ -483,6 +483,14 @@ pub(super) struct PathMemos {
 
 impl PathMemos {
     #[inline]
+    pub(super) fn parent(&self, id: EntryId) -> EntryId {
+        self.topology
+            .as_ref()
+            .expect("compiled path query builds topology")
+            .parents[id as usize]
+    }
+
+    #[inline]
     pub(super) fn append_lower_parent(
         &self,
         idx: &VolumeIndex,
@@ -874,6 +882,30 @@ mod tests {
             idx.len(),
             "the rejected value was extended, not returned as-is"
         );
+    }
+
+    #[test]
+    fn dir_topology_survives_unqueried_changes_and_is_handed_over_without_a_copy() {
+        let mut idx = deep_index();
+        search_sorted(&idx, "path:日本語 note", SortKey::Name);
+        let before = idx.len();
+        for record in [900, 901] {
+            let from = idx.len() as u32;
+            let generation = idx.content_generation();
+            idx.upsert_synthetic(&raw(record, 300, &u16s("later-note.txt"), false, 5, 7));
+            idx.merge_new_into_permutations(from).unwrap();
+            assert_ne!(idx.content_generation(), generation);
+        }
+        let grown = idx
+            .cached_derived_or_try_update(|previous| {
+                let previous: std::sync::Arc<DirTopology> = previous.expect("two changes later it is still there");
+                assert_eq!(previous.covers_entries, before);
+                assert_eq!(std::sync::Arc::strong_count(&previous), 1, "nothing forces a copy");
+                DirTopology::extend_from_cancellable(&idx, previous, &QueryCancellation::new())
+            })
+            .unwrap();
+        assert_eq!(grown.covers_entries, idx.len());
+        assert_memo_matches_oracle(&idx);
     }
 
     #[test]

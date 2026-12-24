@@ -42,6 +42,8 @@ pub struct SearchResult {
     pub structural_generation: u64,
     /// False when [`QueryOptions::limit`] may have cut matches off, so the ids cannot seed a refinement.
     pub complete: bool,
+    /// Live entries whose name passed the driver, in id order: a superset of the matches that [`search_within_cancellable`] can narrow without another sweep.
+    pub candidates: Option<Vec<EntryId>>,
 }
 
 /// Per-volume stage timings for [`crate::metrics::QueryTrace`].
@@ -104,6 +106,7 @@ pub fn search_cancellable(
                 ids,
                 content_generation: idx.content_generation(),
                 structural_generation: idx.structural_generation(),
+                candidates: None,
             },
             metrics,
         ));
@@ -127,7 +130,11 @@ pub fn search_cancellable(
 
     let has_unset = sets.iter().any(Option::is_none);
 
-    let ids = materialize_filtered(idx, opt, cancellation, |ctx, id| {
+    let candidates = match (&opt.limit, sets.as_slice()) {
+        (Some(_), [Some(set)]) if opt.sort != SortKey::Name => live_in_set(idx, set, cancellation)?,
+        _ => None,
+    };
+    let keep = |ctx: &mut EvalCtx, id: EntryId| {
         let nid = idx.name_id_of(id);
         if !has_unset
             && !sets
@@ -143,7 +150,11 @@ pub fn search_cancellable(
             .iter()
             .zip(&sets)
             .any(|(g, set)| group_matches(idx, &memo, ctx, g, set.as_deref(), nid, id))
-    })?;
+    };
+    let ids = match (&candidates, opt.limit) {
+        (Some(rows), Some(limit)) => first_by_stat(idx, Some(rows), limit.get() as usize, opt, cancellation, keep)?,
+        _ => materialize_filtered(idx, opt, cancellation, keep)?,
+    };
     metrics.entries_scanned = idx.len() as u64;
     metrics.materialize_us = stage.lap();
 
@@ -154,6 +165,86 @@ pub fn search_cancellable(
             ids,
             content_generation: idx.content_generation(),
             structural_generation: idx.structural_generation(),
+            candidates,
+        },
+        metrics,
+    ))
+}
+
+/// Above this many rows a candidate list costs more than the walk it saves.
+const MAX_CANDIDATES: usize = 1 << 19;
+
+/// Live entries whose name is in `set`, in id order, or `None` past [`MAX_CANDIDATES`].
+fn live_in_set(
+    idx: &VolumeIndex,
+    set: &[u64],
+    cancellation: &QueryCancellation,
+) -> Result<Option<Vec<EntryId>>, QueryCancelled> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    const CHUNK: u32 = 1 << 14;
+
+    if set.iter().all(|word| *word == 0) {
+        return Ok(Some(Vec::new()));
+    }
+    let found = AtomicUsize::new(0);
+    let len = idx.len() as u32;
+    let chunks: Vec<Vec<EntryId>> = (0..len.div_ceil(CHUNK))
+        .into_par_iter()
+        .map(|chunk| -> Result<_, QueryCancelled> {
+            cancellation.check()?;
+            if found.load(Ordering::Relaxed) > MAX_CANDIDATES {
+                return Ok(Vec::new());
+            }
+            let start = chunk * CHUNK;
+            let out: Vec<EntryId> = (start..start.saturating_add(CHUNK).min(len))
+                .filter(|&id| name_id_in_set(set, idx.name_id_of(id)) && idx.is_live(id))
+                .collect();
+            found.fetch_add(out.len(), Ordering::Relaxed);
+            Ok(out)
+        })
+        .collect::<Result<_, _>>()?;
+    Ok((found.into_inner() <= MAX_CANDIDATES).then(|| chunks.concat()))
+}
+
+/// The first rows of a size/mtime-ordered query, taken from the candidates of an earlier query that provably contains it (subsume.rs) at the same index generation.
+/// Every term is evaluated again, so the candidates only have to be a superset.
+///
+/// # Panics
+///
+/// Panics without a row limit or in name order.
+pub fn search_within_cancellable(
+    idx: &VolumeIndex,
+    q: &CompiledQuery,
+    opt: &QueryOptions,
+    candidates: &[EntryId],
+    cancellation: &QueryCancellation,
+) -> Result<(SearchResult, SearchMetrics), QueryCancelled> {
+    let limit = opt.limit.expect("only limited queries keep candidates").get() as usize;
+    assert!(opt.sort != SortKey::Name, "candidates are ranked by size or date");
+    let mut metrics = SearchMetrics {
+        driver: q.driver_label(),
+        ..Default::default()
+    };
+    let mut stage = crate::metrics::Stage::start();
+    let memo = path_memos(idx, q, cancellation)?;
+    metrics.memo_us = stage.lap();
+    let ids = first_by_stat(idx, Some(candidates), limit, opt, cancellation, |ctx, id| {
+        idx.is_live(id)
+            && (opt.include_hidden_system || !idx.is_excluded(id))
+            && q.groups
+                .iter()
+                .any(|g| terms_match_iter(idx, &memo, ctx, g.all_terms(), id))
+    })?;
+    metrics.entries_scanned = candidates.len() as u64;
+    metrics.materialize_us = stage.lap();
+    cancellation.check()?;
+    Ok((
+        SearchResult {
+            complete: is_complete(&ids, opt),
+            ids,
+            content_generation: idx.content_generation(),
+            structural_generation: idx.structural_generation(),
+            candidates: None,
         },
         metrics,
     ))
@@ -234,6 +325,7 @@ pub fn refine_cancellable(
             ids,
             content_generation: idx.content_generation(),
             structural_generation: idx.structural_generation(),
+            candidates: None,
         },
         metrics,
     ))
@@ -323,8 +415,10 @@ fn first_by_name(
 
 /// Size/mtime order with a row limit: bounded selection over the columns, so no permutation is built or kept.
 /// A row that cannot beat the current worst kept key is skipped before its name is looked at.
+/// `rows` narrows the walk to those entries; `None` is every entry.
 fn first_by_stat(
     idx: &VolumeIndex,
+    rows: Option<&[EntryId]>,
     limit: usize,
     opt: &QueryOptions,
     cancellation: &QueryCancellation,
@@ -342,7 +436,7 @@ fn first_by_stat(
         }
     };
     let worst_kept = AtomicU64::new(u64::MAX);
-    let len = idx.len() as u32;
+    let len = rows.map_or(idx.len(), <[_]>::len) as u32;
     let mut best: Vec<(u64, EntryId)> = (0..len.div_ceil(CHUNK))
         .into_par_iter()
         .map(|chunk| -> Result<_, QueryCancelled> {
@@ -350,7 +444,8 @@ fn first_by_stat(
             let mut ctx = EvalCtx::default();
             let mut out: Vec<(u64, EntryId)> = Vec::new();
             let start = chunk * CHUNK;
-            for id in start..start.saturating_add(CHUNK).min(len) {
+            for at in start..start.saturating_add(CHUNK).min(len) {
+                let id = rows.map_or(at, |rows| rows[at as usize]);
                 let key = key(id);
                 if key > worst_kept.load(Ordering::Relaxed) || !keep(&mut ctx, id) {
                     continue;
@@ -396,7 +491,7 @@ fn materialize_filtered(
         let limit = limit.get() as usize;
         return match opt.sort {
             SortKey::Name => first_by_name(idx, limit, opt.desc, cancellation, keep),
-            SortKey::Size | SortKey::Mtime => first_by_stat(idx, limit, opt, cancellation, keep),
+            SortKey::Size | SortKey::Mtime => first_by_stat(idx, None, limit, opt, cancellation, keep),
         };
     }
 
@@ -1319,10 +1414,21 @@ mod proptests {
         CaseMode, CompiledQuery, QueryOptions, RegexScope, compile, compile_whole_regex, parse,
         subsumes,
     };
-    use super::{EntryId, refine, search};
+    use super::{EntryId, QueryCancellation, refine, search, search_within_cancellable};
     use crate::index::{Frn, RawEntry, SortKey, VolumeIndex, VolumeIndexBuilder};
 
     static REFINED_PAIRS: AtomicU64 = AtomicU64::new(0);
+
+    /// First rows of `q` out of the candidates `previous` leaves behind, when it leaves any.
+    fn within(idx: &VolumeIndex, previous: &CompiledQuery, q: &CompiledQuery, opt: &QueryOptions, limit: u32) -> Option<Vec<EntryId>> {
+        let limited = QueryOptions {
+            limit: std::num::NonZeroU32::new(limit),
+            ..*opt
+        };
+        let candidates = search(idx, previous, &limited).0.candidates?;
+        let found = search_within_cancellable(idx, q, &limited, &candidates, &QueryCancellation::new());
+        Some(found.expect("fresh cancellation token cannot cancel").0.ids)
+    }
 
     /// Name fragments spanning the matcher domains the subsumption algebra bridges: ASCII case pairs (smart-case fold ↔ orig), multibyte UTF-8 (fold is length-preserving per code point), a surrogate pair, and extension-shaped tails.
     /// Short and overlapping so random concatenations collide and the typed prefixes/suffixes actually subsume.
@@ -1527,6 +1633,9 @@ mod proptests {
                     && subsumes(pq, &opt, &q, &opt)
                 {
                     let refined = refine(&idx, &q, &opt, pids).0.ids;
+                    if let Some(first) = within(&idx, pq, &q, &opt, 3) {
+                        prop_assert_eq!(&first, &fresh[..fresh.len().min(3)], "candidates diverged at `{}` (opt {:?})", text, opt);
+                    }
                     prop_assert_eq!(
                         &refined,
                         &fresh,
@@ -1564,6 +1673,7 @@ mod proptests {
         let idx = build_index(&entries);
 
         let mut local_fired = 0u64;
+        let mut within_fired = 0u64;
         for sort in [SortKey::Name, SortKey::Size, SortKey::Mtime] {
             for case in [CaseMode::Smart, CaseMode::Insensitive, CaseMode::Sensitive] {
                 let opt = QueryOptions {
@@ -1585,6 +1695,10 @@ mod proptests {
                             "refine diverged from fresh search at `{text}` (opt {opt:?})"
                         );
                         local_fired += 1;
+                        if let Some(first) = within(&idx, pq, &q, &opt, 3) {
+                            assert_eq!(first, fresh[..fresh.len().min(3)], "candidates diverged at `{text}` (opt {opt:?})");
+                            within_fired += 1;
+                        }
                     }
                     prev = Some((q, fresh));
                 }
@@ -1594,6 +1708,7 @@ mod proptests {
             local_fired >= 9,
             "subsumption barely fired ({local_fired}) — the oracle is vacuous"
         );
+        assert!(within_fired >= 6, "candidates were barely used ({within_fired})");
         REFINED_PAIRS.fetch_add(local_fired, Ordering::Relaxed);
     }
 }
