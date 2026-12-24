@@ -17,7 +17,7 @@ $run = Join-Path $Out "$(Get-Date -Format 'yyyyMMdd-HHmmss')-floating-drag"
 New-Item -ItemType Directory -Path $run -Force | Out-Null
 Copy-Item (Join-Path $PSScriptRoot 'Probe-FloatingDrag.ps1') $run
 $config = @"
-<Configuration><vGPU>Disable</vGPU><Networking>Disable</Networking><MemoryInMB>4096</MemoryInMB><MappedFolders>
+<Configuration><ClipboardRedirection>Disable</ClipboardRedirection><vGPU>Disable</vGPU><Networking>Disable</Networking><MemoryInMB>4096</MemoryInMB><MappedFolders>
 <MappedFolder><HostFolder>$run</HostFolder><SandboxFolder>C:\sandbox</SandboxFolder><ReadOnly>false</ReadOnly></MappedFolder>
 <MappedFolder><HostFolder>$(Join-Path $root 'config')</HostFolder><SandboxFolder>C:\repo\config</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>
 <MappedFolder><HostFolder>$Komorebi</HostFolder><SandboxFolder>C:\komorebi-bin</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>

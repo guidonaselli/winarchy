@@ -52,7 +52,7 @@ $hostIdentity = @{ computer_name = $env:COMPUTERNAME; machine_guid = (Get-ItemPr
 [IO.File]::WriteAllText((Join-Path $inputPath 'host-identity.json'), ($hostIdentity | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
 $inputXml = [Security.SecurityElement]::Escape($inputPath)
 $outputXml = [Security.SecurityElement]::Escape($output)
-$config = "<Configuration><vGPU>Disable</vGPU><Networking>Disable</Networking><MemoryInMB>4096</MemoryInMB><MappedFolders><MappedFolder><HostFolder>$inputXml</HostFolder><SandboxFolder>C:\probe</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder><MappedFolder><HostFolder>$outputXml</HostFolder><SandboxFolder>C:\sandbox</SandboxFolder><ReadOnly>false</ReadOnly></MappedFolder></MappedFolders></Configuration>"
+$config = "<Configuration><ClipboardRedirection>Disable</ClipboardRedirection><vGPU>Disable</vGPU><Networking>Disable</Networking><MemoryInMB>4096</MemoryInMB><MappedFolders><MappedFolder><HostFolder>$inputXml</HostFolder><SandboxFolder>C:\probe</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder><MappedFolder><HostFolder>$outputXml</HostFolder><SandboxFolder>C:\sandbox</SandboxFolder><ReadOnly>false</ReadOnly></MappedFolder></MappedFolders></Configuration>"
 $id=$null; $prepared=$false
 function Invoke-Guest([string]$As,[string]$Command,[int]$Timeout=120) {
   $job=Start-Job -ArgumentList $wsb,$script:id,$As,$Command -ScriptBlock { param($e,$i,$a,$c); $r=& $e exec --raw --id $i -r $a -c $c 2>&1|Out-String; if($LASTEXITCODE){throw $r}; $r }
