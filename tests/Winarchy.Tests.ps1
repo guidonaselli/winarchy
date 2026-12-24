@@ -306,6 +306,43 @@ Describe 'Theme VS Code drop-in' {
         }
     }
 
+    It 'knows from the editor files whether an extension is there, and says no when unsure' {
+        InModuleScope Winarchy -Parameters @{ Dir = (Join-Path $TestDrive 'vscode') } {
+            param($Dir)
+            $extensions = Join-Path $Dir 'home\extensions'
+            $user = Join-Path $Dir 'user'
+            New-Item -ItemType Directory -Path "$extensions\a.b-1.0.0", "$user\globalStorage", "$user\profiles\p1" -Force | Out-Null
+            '{}' | Set-Content "$extensions\a.b-1.0.0\package.json"
+            '{"userDataProfiles":[{"name":"Work","location":"p1"}]}' | Set-Content "$user\globalStorage\storage.json"
+            '[{"identifier":{"id":"A.B"},"relativeLocation":"a.b-1.0.0"},{"identifier":{"id":"c.d"},"relativeLocation":"c.d-1.0.0"}]' | Set-Content "$extensions\extensions.json"
+            '[]' | Set-Content "$user\profiles\p1\extensions.json"
+            $editor = @{ Home = (Join-Path $Dir 'home'); Settings = (Join-Path $user 'settings.json') }
+            Test-WinarchyVSCodeExtension -Editor $editor -Extension 'a.b' | Should -BeTrue
+            Test-WinarchyVSCodeExtension -Editor $editor -Extension 'c.d' | Should -BeFalse -Because 'its folder is gone'
+            Test-WinarchyVSCodeExtension -Editor $editor -Extension 'a.b' -ProfileName 'Work' | Should -BeFalse
+            Test-WinarchyVSCodeExtension -Editor $editor -Extension 'a.b' -ProfileName 'Unknown' | Should -BeFalse
+            Test-WinarchyVSCodeExtension -Editor @{ Home = "$Dir\none"; Settings = "$Dir\none\s.json" } -Extension 'a.b' | Should -BeFalse
+        }
+    }
+
+    It 'does not open the editor when every profile already has the extension' {
+        InModuleScope Winarchy -Parameters @{ Dir = (Join-Path $TestDrive 'vscode-sync') } {
+            param($Dir)
+            New-Item -ItemType Directory -Path $Dir -Force | Out-Null
+            '{ "name": "X", "extension": "a.b" }' | Set-Content "$Dir\vscode.json"
+            '{}' | Set-Content "$Dir\settings.json"
+            "@echo ran>>`"$Dir\calls`"" | Set-Content "$Dir\winarchy-fake-code.cmd"
+            Mock Get-Command { [pscustomobject]@{ Source = "$Dir\winarchy-fake-code.cmd" } } -ParameterFilter { $Name -eq 'winarchy-fake-code' }
+            Mock Get-WinarchyVSCodeEditors { @(@{ Name = 'Fake'; Cli = 'winarchy-fake-code'; Settings = "$Dir\settings.json"; Home = $Dir }) }
+            Mock Get-WinarchyVSCodeProfileNames { 'Work' }
+            Mock Test-WinarchyVSCodeExtension { $true }
+            Sync-WinarchyVSCode -ThemeDir $Dir
+            Should -Invoke Test-WinarchyVSCodeExtension -Times 1 -Exactly -ParameterFilter { -not $ProfileName }
+            Should -Invoke Test-WinarchyVSCodeExtension -Times 1 -Exactly -ParameterFilter { $ProfileName -eq 'Work' }
+            Test-Path "$Dir\calls" | Should -BeFalse
+        }
+    }
+
     It 'accepts the extension ids shipped by the themes' {
         InModuleScope Winarchy {
             Get-ChildItem (Get-WinarchyThemesDir) -Directory -Filter * |
@@ -6690,6 +6727,44 @@ Describe 'Windows Terminal theming' {
     }
 }
 
+Describe 'WezTerm config validation' {
+    It 'asks WezTerm once for the same file, and never remembers an invalid one' {
+        InModuleScope Winarchy -Parameters @{ Dir = (Join-Path $TestDrive 'wezterm-check') } {
+            param($Dir)
+            New-Item -ItemType Directory -Path $Dir -Force | Out-Null
+            $fake = Join-Path $Dir 'wezterm.cmd'
+            "@echo ran>>`"$Dir\calls`"`r`n@if exist `"$Dir\bad`" echo syntax error" | Set-Content $fake
+            Mock Get-WinarchyStateDir { $Dir }
+            Mock Get-Command { [pscustomobject]@{ Source = $fake } } -ParameterFilter { $Name -eq 'wezterm' }
+            $config = Join-Path $Dir 'wezterm.lua'
+            'return {}' | Set-Content $config
+            Assert-WinarchyWeztermConfig -Path $config
+            Assert-WinarchyWeztermConfig -Path $config
+            @(Get-Content "$Dir\calls").Count | Should -Be 1
+            'return {' | Set-Content $config
+            New-Item "$Dir\bad" -ItemType File | Out-Null
+            { Assert-WinarchyWeztermConfig -Path $config } | Should -Throw '*invalid*'
+            { Assert-WinarchyWeztermConfig -Path $config } | Should -Throw '*invalid*'
+        }
+    }
+}
+
+Describe 'komorebi queries' {
+    It 'reads the socket for the known queries and runs komorebic for the rest or when there is no answer' {
+        InModuleScope Winarchy -Parameters @{ Dir = $TestDrive } {
+            param($Dir)
+            $fake = Join-Path $Dir 'komorebic-query.cmd'
+            '@echo exe %*' | Set-Content $fake
+            Mock Get-Command { [pscustomobject]@{ Source = $fake } } -ParameterFilter { $Name -eq 'komorebic' }
+            Mock Read-WinarchyKomorebiSocket { '{"from":"socket"}' }
+            Invoke-WinarchyKomorebic state | Should -Be '{"from":"socket"}'
+            (Invoke-WinarchyKomorebic retile).Trim() | Should -Be 'exe retile'
+            Mock Read-WinarchyKomorebiSocket { '' }
+            (Invoke-WinarchyKomorebic state).Trim() | Should -Be 'exe state'
+        }
+    }
+}
+
 Describe 'Dynamic accent marker' {
     It 'stays pending while komorebi.json cannot be published, and only publishing drops the file for the next start' {
         InModuleScope Winarchy -Parameters @{ Root = $script:Root; Work = (Join-Path $TestDrive 'accent') } {
@@ -6919,6 +6994,7 @@ Describe 'Nothing waits forever or breaks on third-party data' {
         InModuleScope Winarchy -Parameters @{ fake = $fake } {
             param($fake)
             Mock Get-Command { [pscustomobject]@{ Source = $fake } } -ParameterFilter { $Name -eq 'komorebic' }
+            Mock Read-WinarchyKomorebiSocket { '' }
             $default = $script:WinarchyKomorebicTimeoutMs
             $default | Should -Be 15000
             $script:WinarchyKomorebicTimeoutMs = 500
@@ -7344,10 +7420,9 @@ Describe 'Lock screen Spotlight flag' {
     }
 
     It 'leaves the flag alone when the image could not be set' {
-        Mock -ModuleName Winarchy powershell.exe { $global:LASTEXITCODE = 1; 'refused' }
         Mock -ModuleName Winarchy Write-WinarchyWarn { }
         Mock -ModuleName Winarchy Disable-WinarchyLockSpotlight { }
-        InModuleScope Winarchy { Set-WinarchyLockScreen -ImagePath 'C:\missing.png' }
+        InModuleScope Winarchy { Set-WinarchyLockScreen -ImagePath 'C:\missing.png'; Complete-WinarchyLockScreen }
         Should -Invoke -ModuleName Winarchy Disable-WinarchyLockSpotlight -Times 0 -Exactly
         Should -Invoke -ModuleName Winarchy Write-WinarchyWarn -Times 1 -Exactly
     }

@@ -118,6 +118,8 @@ function Set-WinarchyBackground {
     Set-WinarchyWallpaper -ThemeDir $themeDir
     $lockImage = Get-WinarchyLockScreenImage -ThemeDir $themeDir
     if ($lockImage) { Set-WinarchyLockScreen -ImagePath $lockImage }
+    Complete-WinarchyLockScreen
+    Wait-WinarchyDesktopNotice
     Write-WinarchyOk "Background: $File"
 }
 

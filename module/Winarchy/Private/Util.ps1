@@ -302,6 +302,28 @@ function Get-WinarchyKomorebiJson {
 }
 
 $script:WinarchyKomorebicTimeoutMs = 15000
+$script:KomorebiQueries = @{ 'state' = 'State'; 'global-state' = 'GlobalState'; 'monitor-information' = 'MonitorInformation' }
+
+function Read-WinarchyKomorebiSocket {
+    <# La misma respuesta que imprime `komorebic <consulta>`, sin arrancarlo (3 ms contra 55). Vacío si no se pudo. #>
+    param([Parameter(Mandatory)][string]$Message)
+    $socket = [Net.Sockets.Socket]::new([Net.Sockets.AddressFamily]::Unix, [Net.Sockets.SocketType]::Stream, [Net.Sockets.ProtocolType]::Unspecified)
+    try {
+        $socket.ReceiveTimeout = $script:WinarchyKomorebicTimeoutMs
+        $socket.Connect([Net.Sockets.UnixDomainSocketEndPoint]::new("$env:LOCALAPPDATA\komorebi\komorebi.sock"))
+        $null = $socket.Send([Text.Encoding]::UTF8.GetBytes("{`"type`":`"$Message`"}"))
+        $socket.Shutdown([Net.Sockets.SocketShutdown]::Send)
+        $reply = [IO.MemoryStream]::new()
+        $buffer = [byte[]]::new(65536)
+        while (($read = $socket.Receive($buffer)) -gt 0) { $reply.Write($buffer, 0, $read) }
+        [Text.Encoding]::UTF8.GetString($reply.ToArray())
+    }
+    catch [Net.Sockets.SocketException] {
+        if ($_.Exception.SocketErrorCode -eq 'TimedOut') { throw "komorebi did not answer in $($script:WinarchyKomorebicTimeoutMs / 1000) s." }
+        ''
+    }
+    finally { $socket.Dispose() }
+}
 
 function Invoke-WinarchyKomorebic {
     <#
@@ -314,6 +336,10 @@ function Invoke-WinarchyKomorebic {
       CreateNoWindow y stdout redirigido.
     #>
     param([Parameter(Mandatory, ValueFromRemainingArguments)][string[]]$Arguments)
+    if ($Arguments.Count -eq 1 -and $script:KomorebiQueries.ContainsKey($Arguments[0])) {
+        $reply = Read-WinarchyKomorebiSocket -Message $script:KomorebiQueries[$Arguments[0]]
+        if ($reply.Trim()) { return $reply }
+    }
     $exe = (Get-Command komorebic -ErrorAction SilentlyContinue)?.Source
     if (-not $exe) { throw 'komorebic not found in PATH.' }
     $info = [System.Diagnostics.ProcessStartInfo]::new()
