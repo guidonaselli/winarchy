@@ -2,8 +2,8 @@
 name: winarchy
 description: >
   Required for end-user customization of a Winarchy system — the Omarchy-style
-  integration layer for Windows 11 (komorebi tiling + YASB bar + AutoHotkey v2
-  hotkeys + Flow Launcher + theme engine + `winarchy` CLI). Use for themes,
+  integration layer for Windows 11 (komorebi tiling + native bar and dock or YASB +
+  AutoHotkey v2 hotkeys + menu + theme engine + `winarchy` CLI). Use for themes,
   hotkeys, the bar, webapps, game mode, screenshots, autostart and the
   user-facing `winarchy` command. Do not use for Winarchy source development.
 license: Apache-2.0
@@ -18,11 +18,14 @@ metadata:
 - running or discovering `winarchy` commands
 - switching/applying themes, or adding a theme
 - editing hotkeys in `config\ahk\winarchy.ahk`
-- editing the bar (`config\yasb\`) or the tiling WM (`config\komorebi\`)
+- changing the bar and dock (`winarchy bar ...`; `config\yasb\` only when YASB is the active bar) or the tiling WM (`config\komorebi\`)
 - managing webapps, game mode, screenshots, the Windows accent sync
 - diagnosing the stack (`winarchy doctor`)
 
 ## Critical invariants (do NOT break)
+- **The native shell (`winarchy-shell.exe`, "Winarchy Island") is the default bar; YASB is
+  optional.** `state\bar` holds `native` or `yasb`; without that file, a machine that has YASB
+  keeps it. Check which one is active before touching the bar.
 - **AutoHotkey v2 is the ONLY owner of global hotkeys.** Never enable whkd or
   Seelen/PowerToys hotkeys. New hotkeys go in `config\ahk\winarchy.ahk`.
 - **komorebi is never run elevated.**
@@ -66,6 +69,9 @@ winarchy background gallery        # wallpaper picker for the active theme (Wina
 winarchy update                    # update third-party apps (winget+scoop); warns if a new Winarchy release exists
 winarchy update --core             # also bump pinned komorebi/YASB and rewrite versions.lock.toml
 winarchy update --self             # update Winarchy itself (git pull release + idempotent migration)
+winarchy bar use <native|yasb>     # switch the active bar (installs the pinned YASB if missing)
+winarchy bar position [top|bottom] # no argument: show the current value
+winarchy bar dock <on|float|hide|auto|off>   # dock, native shell only
 winarchy menu                      # open the Winarchy menu
 winarchy webapp install <n> <url>  # create a webapp as a dedicated window
 winarchy webapp remove <n>         # remove a webapp
@@ -78,7 +84,7 @@ winarchy window place <exe> float  # how its windows open: default|tile|float|ig
 winarchy rules remove ignore exe <exe>  # drop one of your own rules.toml rules
 winarchy accent sync [--force]     # re-sync the dynamic theme with the Windows accent
 winarchy accent status             # system accent vs applied accent
-winarchy reload                    # reload komorebi, YASB, AHK and Flow
+winarchy reload                    # reload komorebi, the active bar, AHK and Flow
 winarchy doctor                    # stack diagnostics
 ```
 
@@ -119,7 +125,7 @@ tray menu rather than introducing a second tray icon.
 - Validate PowerShell with
   `[System.Management.Automation.Language.Parser]::ParseFile` before committing.
 
-## Notes for this machine
+## Notes
 - Shell is PowerShell; run bash-only snippets explicitly via `bash -lc` if needed.
 - PowerToys is optional: Winarchy only merges game `.exe`s into Quick Accent's
   `excluded_apps` when present — it does not otherwise manage PowerToys.
