@@ -109,6 +109,9 @@ function Invoke-WinarchyDoctor {
             "keeps $($slotPrefs.Count) window(s) in their tile position" `
             'winarchy reload   (or run scripts\Start-WindowSlots.ps1 hidden)'
     }
+    if (Test-Path (Join-Path $root 'bin\winarchy.exe')) {
+        Add-Check 'fast CLI running' (Test-WinarchyCliServer) 'answers winarchy commands without starting PowerShell' 'winarchy reload'
+    }
 
     # Opt-in: sin `assistant.enabled` el asistente no se espera.
     if (Test-Path (Join-Path $root 'state\assistant.enabled')) {

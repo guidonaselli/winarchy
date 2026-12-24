@@ -26,6 +26,10 @@ config/wezterm/wezterm.lua
 /files/dist/
 /index/target/
 /archive/target/
+/cli/target/
+
+# winarchy.exe, instalado por install.ps1 junto al .cmd
+/bin/winarchy.exe*
 
 # Overrides del usuario (locales a cada máquina)
 config/ahk/user.ahk

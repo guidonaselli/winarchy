@@ -460,9 +460,9 @@ function Install-WinarchyShellBinary {
 }
 
 function Copy-WinarchyRunningBinary {
-    <# Deja $Source como state\bin\$Name aunque la versión anterior esté corriendo. #>
-    param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][string]$Name)
-    $dest = Join-Path (Join-Path (Get-WinarchyStateDir) 'bin') $Name
+    <# Deja $Source como $Directory\$Name aunque la versión anterior esté corriendo. #>
+    param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][string]$Name, [string]$Directory = (Join-Path (Get-WinarchyStateDir) 'bin'))
+    $dest = Join-Path $Directory $Name
     New-Item -ItemType Directory -Path (Split-Path $dest -Parent) -Force | Out-Null
     # un .exe en uso no se puede pisar, pero sí mover; uno en uso sobrevive a esta pasada
     Remove-Item "$dest.*.old" -Recurse -Force -ErrorAction SilentlyContinue
