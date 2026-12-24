@@ -56,6 +56,7 @@ mod taskbar;
 mod tray_host;
 mod tray_notifications;
 mod weather_flyout;
+mod zone;
 mod wifi;
 mod uwphost;
 
