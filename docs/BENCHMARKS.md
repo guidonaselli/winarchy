@@ -1,7 +1,7 @@
 # Benchmarks
 
-Numbers for the native shell (`winarchy-shell.exe`). Everything here is reproducible with the
-commands below; nothing is estimated. Read the caveats before quoting a number.
+Numbers for the native shell (`winarchy-shell.exe`), the file index and the copy and archive engines
+of Winarchy Files. Everything here is reproducible with the commands below; nothing is estimated. Read the caveats before quoting a number.
 
 ## Resource use in a live session
 
@@ -38,6 +38,36 @@ Explorer was stopped with its own clean-exit message and the shell restarted wit
 The stack without Explorer holds about 160 MB against about 360 MB with it. The shell grows because it then draws the desktop and owns the tray. With the dock set to `hide`, a mouse at the bottom edge revealed it listing the open apps.
 
 Finding: komorebi in `Cloak` mode aborts when Explorer is absent (`Class not registered`, HRESULT 0x80040154, `MoveContainerToWorkspace`), because `Cloak` goes through Explorer's ImmersiveShell COM server. With the custom shell installed, `komorebi.json` is therefore generated with `window_hiding_behaviour: "Hide"`.
+
+## Copying, archives and file search
+
+`scripts/Measure-Files.ps1` makes its own files, times every tool in turn (interleaved, median of three rounds; 120 searches
+each) and removes them. 7-Zip, WinRAR and Everything are measured only if they are installed. It takes about two minutes, most
+of it waiting for the copy of Windows and for 7-Zip.
+
+```powershell
+pwsh -NoProfile -File scripts\Measure-Files.ps1
+```
+
+Measured on an i7-13700K with an NVMe disk, Windows 11, Microsoft Defender on. The small files are 2,100 of 4 KB of text.
+
+| | Winarchy | Others |
+|---|---|---|
+| Copy the small files | **0.31 s** | `robocopy /MT:16` 0.42 s, Windows 12.5 s |
+| Zip the small files | 0.21 s | **7-Zip 0.19 s**, `tar.exe` 0.39 s, WinRAR 0.51 s |
+| Zip one 64 MB file, half of it text | **0.19 s** | WinRAR 0.60 s, `tar.exe` 2.86 s, 7-Zip 3.55 s |
+| 7z the small files | 3.99 s | **7-Zip 2.43 s** |
+| Unzip the small files | **0.21 s** | `tar.exe` 0.51 s, 7-Zip 0.85 s |
+| Search every disk, median (p95) | **22 ms (39 ms)** | Everything 51 ms (75 ms) |
+| Memory of the index, working set | **261 MB** | Everything 550 MB |
+
+The archives come out the same size within 2 %, except `tar.exe` with the small files (6 % larger).
+
+- Winarchy loses with 7z on small files, and ties with 7-Zip zipping them.
+- "Windows" is `SHFileOperation`, the copy of the shell, without its window. Winarchy Files uses its own engine from 200 files up.
+- A search is one question with up to 200 answers, asked through each program's own interface, over about 5.5 million names.
+- Winarchy checks an archive before publishing it, and extracts to a hidden folder that takes its name at the end; both are in its times.
+- The copy is timed in a debug build, because its driver is a test.
 
 ## Hot-path microbenchmarks
 

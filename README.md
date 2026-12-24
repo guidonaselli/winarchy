@@ -2,29 +2,92 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo/winarchy-mark.svg">
     <source media="(prefers-color-scheme: light)" srcset="assets/logo/winarchy-mark-ink.svg">
-    <img src="assets/logo/winarchy-mark.svg" alt="Winarchy" width="220">
+    <img src="assets/logo/winarchy-mark.svg" alt="Winarchy" width="160">
   </picture>
 </p>
 
-> A love letter to Linux workflows — rebuilt, carefully, for Windows 11.
+<h3 align="center">Windows 11, tiled, themed and driven from the keyboard.</h3>
 
-Winarchy brings the [Omarchy](https://omarchy.org) way of working to a Windows desktop: keyboard-driven tiling,
-one theme across every app, and a single CLI. It is for people who like that flow and still need Windows for
-games and Windows-only software. It is not a clone or a Linux layer.
+<p align="center">
+  <a href="https://winarchy.guidonaselli.workers.dev">Website</a> ·
+  <a href="#install">Install</a> ·
+  <a href="docs/keybindings.md">Keybindings</a> ·
+  <a href="docs/BENCHMARKS.md">Benchmarks</a>
+</p>
 
-## What you get
+<p align="center"><img src="docs/img/loop.webp" alt="Opening tiled windows, finding a file from the menu and changing the theme of the whole desktop" width="960"></p>
 
-- **Tiling** with [komorebi](https://github.com/LGUG2Z/komorebi): tiling, scrolling or floating per workspace,
-  window placement memory and community application rules.
-- **A native Rust shell**: the [Island bar](docs/island.md), a per-monitor dock with live thumbnails, a Start menu
-  and an Alt+Tab switcher that reaches every workspace.
+Winarchy brings the [Omarchy](https://omarchy.org) way of working to Windows: tiling, one theme across every app and a
+single CLI, with its own bar, dock, Start, menu and file manager written in Rust. It is for people who like that flow and
+still need Windows for games and Windows-only software. It is not a clone or a Linux layer.
+
+## Install
+
+From a normal (non-admin) PowerShell window on Windows 11:
+
+```powershell
+irm https://raw.githubusercontent.com/guidonaselli/winarchy/release/boot.ps1 | iex
+```
+
+It runs next to your current desktop. `winarchy doctor` says what is wrong and how to fix it, and `.\uninstall.ps1` puts
+Windows back.
+
+## One command, every surface
+
+`winarchy theme set tokyo-night` repaints the bar, the dock, the menu, Files, komorebi, WezTerm, Windows Terminal, Neovim,
+btop and your editors in one atomic step, and can undo it. [24 themes](docs/themes.md) ship with it, and `auto-accent`
+follows the accent of Windows.
+
+<table>
+  <tr>
+    <td><img src="docs/img/theme-tokyo-night.webp" alt="Tokyo Night" width="310"></td>
+    <td><img src="docs/img/theme-gruvbox.webp" alt="Gruvbox" width="310"></td>
+    <td><img src="docs/img/theme-catppuccin-latte.webp" alt="Catppuccin Latte" width="310"></td>
+  </tr>
+  <tr>
+    <td><img src="docs/img/theme-everforest.webp" alt="Everforest" width="310"></td>
+    <td><img src="docs/img/theme-rose-pine.webp" alt="Rosé Pine" width="310"></td>
+    <td><img src="docs/img/theme-retro-82.webp" alt="Retro 82" width="310"></td>
+  </tr>
+</table>
+
+## A menu that finds everything
+
+`SUPER+Space` opens apps, themes, windows and settings; `SUPER+S` finds a file on any disk as you type, from Winarchy's own
+index. `Ctrl+Enter` lists what you can do with a result.
+
+<p align="center"><img src="docs/img/menu.webp" alt="The menu over the desktop, finding files by name" width="860"></p>
+
+## A file manager that opens archives as folders
+
+Winarchy Files goes inside a zip, 7z, tar or RAR as if it were a folder, and changes zip and 7z in place: drag, rename,
+delete, or edit a file and send it back. The original is replaced only when the new one is complete and checked.
+
+<p align="center"><img src="docs/img/files.webp" alt="Winarchy Files with a zip open as a folder" width="860"></p>
+
+## Fast, and measured
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/img/speed-dark.svg">
+    <img src="docs/img/speed-light.svg" alt="Copying 2,100 small files: Winarchy 0.31 s, robocopy 0.42 s, Windows 12.5 s. Zipping a 64 MB file: Winarchy 0.19 s, WinRAR 0.6 s, tar.exe 2.86 s, 7-Zip 3.55 s. Searching every disk: Winarchy 22 ms, Everything 51 ms. 7z of 2,100 small files: Winarchy 3.99 s, 7-Zip 2.43 s." width="830">
+  </picture>
+</p>
+
+The shell is a 1.5 MB binary that used 53 MB and 0.38 % of one core where Explorer used 294 MB and 2.58 %. Without Explorer,
+the whole stack holds about 160 MB against 360 MB. The method, the commands and the caveats are in
+[docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+
+## Also in the box
+
+- **Tiling** with [komorebi](https://github.com/LGUG2Z/komorebi): tiling, scrolling or floating per workspace, and windows
+  that go back to their place.
+- **[The Island](docs/island.md) and a dock** on every monitor, with live thumbnails, a Start menu and an Alt+Tab that reaches
+  every workspace.
 - **SUPER keybindings**, owned by AutoHotkey v2: [reference](docs/keybindings.md), or `SUPER+K` in session.
-- **[Themes](docs/themes.md)** applied atomically, with rollback, to the shell, komorebi, WezTerm, Windows Terminal,
-  Neovim, btop and optional editors; `auto-accent` follows the Windows accent.
-- **A themed terminal**: WezTerm plus starship, fzf, zoxide, eza and bat on PowerShell 7.
-- **Game mode**: games are never tiled and the launcher stays closed over fullscreen.
-- **Files**, a native file manager in Rust (`winarchy files`), and an optional voice assistant.
-- **One update channel** and a `doctor` that says what is wrong and how to fix it.
+- **A themed terminal**: WezTerm with starship, fzf, zoxide, eza and bat on PowerShell 7.
+- **Game mode**: games are never tiled and the menu stays closed over a fullscreen one.
+- **An optional voice assistant**, and **one update channel** for all of it.
 
 ## Two ways to run it
 
@@ -39,18 +102,12 @@ games and Windows-only software. It is not a clone or a Linux layer.
 The session shell is newer and has gaps: read [what it covers and what it does not](docs/session-shell.md) before
 activating it, and do not activate it on a machine you cannot recover.
 
-## Installation
+<details>
+<summary><b>Manual install, updates and uninstall</b></summary>
 
-From a normal (non-admin) PowerShell window on Windows 11:
-
-```powershell
-irm https://raw.githubusercontent.com/guidonaselli/winarchy/release/boot.ps1 | iex
-```
-
-It installs Git and PowerShell 7 with winget if they are missing, clones Winarchy into
-`C:\winarchy` and runs `install.ps1` in coexistence mode. Running it again updates the
-checkout. Set `$env:WINARCHY_DIR` for another folder, or `$env:WINARCHY_ACTIVATE = '1'` to
-activate right away.
+The one-liner installs Git and PowerShell 7 with winget if they are missing, clones Winarchy into `C:\winarchy` and runs
+`install.ps1` in coexistence mode; `-Activate` turns on the desktop behavior (autostart, taskbar auto-hide). Running it again
+updates the checkout. Set `$env:WINARCHY_DIR` for another folder, or `$env:WINARCHY_ACTIVATE = '1'` to activate right away.
 
 Manual install (needs Git and PowerShell 7; run it from `pwsh`):
 
@@ -67,11 +124,7 @@ winarchy doctor
 When something misbehaves, `winarchy logs` prints the last lines of every log of the stack
 (CLI and AutoHotkey share `state\winarchy.log`: changes, warnings, errors, wallpaper, launcher placement).
 
-### Notes
-
-- `.\install.ps1` installs in **coexistence mode** by default.
-- `-Activate` enables the desktop behavior (autostart, taskbar auto-hide, etc.).
-- If you are migrating from Seelen UI:
+If you are migrating from Seelen UI:
 
 ```powershell
 .\scripts\migrate-from-seelen.ps1
@@ -83,9 +136,7 @@ Rollback:
 .\scripts\rollback-to-seelen.ps1
 ```
 
-### Uninstall
-
-From `pwsh`, in the Winarchy folder:
+**Uninstall.** From `pwsh`, in the Winarchy folder:
 
 ```powershell
 .\uninstall.ps1 -DryRun   # lists what it would do, changes nothing
@@ -98,7 +149,10 @@ and the winget pins. Run it from an admin PowerShell to also remove the Defender
 `-RemovePackages` also uninstalls komorebi and YASB; the other apps stay. Your backups stay in
 `backups\`; delete the folder when you no longer need them.
 
-## CLI
+</details>
+
+<details>
+<summary><b>CLI</b></summary>
 
 ```text
 winarchy theme set <name> | next | list
@@ -106,7 +160,7 @@ winarchy background list | gallery | set <file> | next
 winarchy agent list | set <id> | launch
 winarchy bar position [top|bottom]
 winarchy bar dock <on|float|hide|auto|off>
-winarchy bar cluster <primary|off|N>   # dock que lleva reloj, notificaciones y Quick Settings
+winarchy bar cluster <primary|off|N>   # dock that carries the clock, notifications and Quick Settings
 winarchy bar use <native|yasb>
 winarchy files [folder]                 # Rust file manager
 winarchy assistant on|off|status       # voice assistant
@@ -132,19 +186,9 @@ winarchy health [scan|review]           # crashes and hangs by signature; review
 winarchy logs [n]
 ```
 
-Details: [updates, terminal, game mode, workspace modes, window placement and application rules](docs/guide.md).
+</details>
 
-## Performance
-
-The native shell is a 1.5 MB Rust binary. In a live session (30 s sample, dock and cluster on) it used
-**53 MB** of working set and **0.38 %** of one core, while `explorer.exe` on the same machine used
-294 MB and 2.58 %. Hot paths take nanoseconds (`hit_test` 16 ns, dock layout 88 ns). Method, commands
-and caveats are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
-
-Without Explorer the stack holds about 160 MB against about 360 MB with it. In a clean Windows Sandbox,
-installing Winarchy in coexistence mode added 5 processes and about 63 MB of resident Winarchy processes
-(`winarchy-shell` 14 MB, `komorebi` 33 MB, `AutoHotkey64` 16 MB), with idle CPU of the whole machine going from
-0.01 % to 0.12 %. Those Sandbox figures come from a single run.
+[Guide](docs/guide.md): updates, terminal, game mode, workspace modes, window placement and application rules.
 
 ## Stack
 
@@ -168,12 +212,9 @@ that updates never touch, runtime state lives in `state/`, snapshots in `backups
 
 ## Credits
 
-- **Omarchy** for the inspiration and the workflow taste
-- **komorebi**
-- **YASB**
-- **Flow Launcher**
-- **AutoHotkey**
-- and the Windows power-user ecosystem that makes projects like this possible
+[Omarchy](https://omarchy.org) for the inspiration and the workflow taste, [komorebi](https://github.com/LGUG2Z/komorebi),
+[AutoHotkey](https://www.autohotkey.com), [WezTerm](https://wezterm.org), [YASB](https://github.com/amnweb/yasb) for its tray
+hook, and the projects in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## License
 
