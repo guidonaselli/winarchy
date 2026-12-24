@@ -6843,6 +6843,45 @@ Describe 'Dynamic accent marker' {
     }
 }
 
+Describe 'keyboard hook' {
+    It 'hooks again on its own, and never under a held modifier or an open switcher' {
+        $exe = @("$env:LOCALAPPDATA\Programs\AutoHotkey\v2\AutoHotkey64.exe", "$env:ProgramFiles\AutoHotkey\v2\AutoHotkey64.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+        if (-not $exe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        $source = Get-Content (Join-Path $script:Root 'config\ahk\winarchy.ahk') -Raw
+        $source | Should -Match '(?m)^SetTimer\(RehookKeyboard, \d+\)'
+        $function = [regex]::Match($source, '(?ms)^RehookKeyboard\(.*?^\}').Value
+        $function | Should -Not -BeNullOrEmpty
+        $script = Join-Path $TestDrive 'rehook.ahk'
+        $out = Join-Path $TestDrive 'rehook.txt'
+        Set-Content $script @"
+#Requires AutoHotkey v2.0
+#NoTrayIcon
+#Warn All, StdOut
+calls := ''
+InstallKeybdHook(install, force) {
+    global calls .= install ' ' force ';'
+}
+$function
+AltTabOpened := false
+RehookKeyboard((vk) => false)
+FileAppend('free=' calls '|', '$out')
+for held in [0x10, 0x11, 0x12, 0x5B, 0x5C] {
+    calls := ''
+    RehookKeyboard((vk) => vk = held)
+    FileAppend(calls, '$out')
+}
+AltTabOpened := true
+calls := ''
+RehookKeyboard((vk) => false)
+FileAppend('open=' calls, '$out')
+ExitApp
+"@
+        $process = Start-Process $exe -ArgumentList '/ErrorStdOut', "`"$script`"" -PassThru
+        $process.WaitForExit(10000) | Should -BeTrue
+        Get-Content $out -Raw | Should -Be 'free=1 1;|open='
+    }
+}
+
 Describe 'Alt+Tab order' {
     It 'lists windows from the most recently used, keeping the never-focused ones after' {
         $exe = @("$env:LOCALAPPDATA\Programs\AutoHotkey\v2\AutoHotkey64.exe", "$env:ProgramFiles\AutoHotkey\v2\AutoHotkey64.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
