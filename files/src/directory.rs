@@ -78,7 +78,8 @@ fn entry_of(entry: &fs::DirEntry) -> io::Result<Entry> {
         name: entry.file_name().to_string_lossy().into_owned(),
         path: entry.path(),
         is_directory: file_type.is_dir() || file_type.is_symlink_dir(),
-        hidden: metadata.as_ref().is_some_and(|m| m.file_attributes() & HIDDEN_OR_SYSTEM != 0),
+        // an archive still being written is not a file to open or delete
+        hidden: entry.file_name().to_string_lossy().starts_with(".winarchy-new-") || metadata.as_ref().is_some_and(|m| m.file_attributes() & HIDDEN_OR_SYSTEM != 0),
         attributes: metadata.as_ref().map_or(0, |m| m.file_attributes()),
         created: metadata.as_ref().and_then(|m| m.created().ok()),
         size: metadata.as_ref().map_or(0, |m| m.len()),
@@ -713,7 +714,7 @@ pub fn properties(entry: &Entry) -> String {
     )
 }
 
-fn format_time(time: Option<std::time::SystemTime>) -> String {
+pub fn format_time(time: Option<std::time::SystemTime>) -> String {
     let Some(secs) = time
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|seconds| seconds.as_secs() as i64)

@@ -327,7 +327,7 @@ pub fn clean_up(records: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{collections::BTreeMap, process::Command, sync::atomic::AtomicBool};
+    use std::{collections::BTreeMap, os::windows::process::CommandExt, process::Command, sync::atomic::AtomicBool};
 
     struct Scratch(PathBuf);
 
@@ -397,7 +397,7 @@ mod tests {
 
     fn permissions(path: &Path) -> String {
         let script = format!("(Get-Acl -LiteralPath '{}').Sddl", path.display().to_string().trim_start_matches(r"\\?\"));
-        String::from_utf8(Command::new("powershell.exe").args(["-NoProfile", "-Command", &script]).output().unwrap().stdout).unwrap()
+        String::from_utf8(Command::new("powershell.exe").args(["-NoProfile", "-Command", &script]).creation_flags(0x0800_0000).output().unwrap().stdout).unwrap()
     }
 
     fn reason(outcome: Outcome) -> String {

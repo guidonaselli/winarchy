@@ -6,6 +6,8 @@ mod handler;
 mod i18n;
 mod pdf;
 mod clipboard;
+mod archive_view;
+mod jobs;
 #[cfg(windows)]
 mod copy;
 mod iconset;
@@ -21,6 +23,7 @@ mod thumbs;
 #[cfg(windows)]
 mod xaml_drag;
 
+use archive_view::Msg;
 use directory::Entry;
 use group::{Group, Line};
 use std::{
@@ -225,6 +228,7 @@ impl Explorer {
         // Recycle Bin rows are the shell's `$R…` files: only Restore and Delete permanently are safe on them
         let in_bin = self.view == Place::RecycleBin;
         let editable = some && !binned;
+        let extractable = editable && self.selected.iter().all(|path| archive_view::is_archive(path));
         let command = |label: &str, message: Message, icon: Option<icons::Icon>, enabled: bool| Command {
             label: tr_dynamic(label),
             message: Some(message),
@@ -258,8 +262,13 @@ impl Explorer {
             command("Show in folder", Message::ShowInFolder, Some(icons::Icon::FolderOpen), one && !binned),
             command("Paste as shortcut", Message::PasteShortcut, Some(icons::Icon::LinkSimple), clipboard::has_files() && in_folder),
             command("Create shortcut", Message::CreateShortcut, Some(icons::Icon::LinkSimple), one && editable),
-            command("Compress to zip", Message::Compress, Some(icons::Icon::FileZip), editable && !self.transferring),
-            command("Extract here", Message::Extract, Some(icons::Icon::FileZip), one && !binned && !self.transferring && self.selected.iter().next().is_some_and(|path| path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")))),
+            command("Extract here", Message::Archive(Msg::Here(jobs::Folder::Smart)), Some(icons::Icon::FileZip), extractable),
+            command("Extract into folder", Message::Archive(Msg::Here(jobs::Folder::Own)), Some(icons::Icon::FileZip), extractable),
+            command("Extract to…", Message::Archive(Msg::ToDialog), Some(icons::Icon::FileZip), extractable),
+            command("Test archive", Message::Archive(Msg::Test), Some(icons::Icon::FileZip), extractable),
+            command("Compress to zip", Message::Archive(Msg::Quick), Some(icons::Icon::FileZip), editable),
+            command("Compress…", Message::Archive(Msg::CompressDialog), Some(icons::Icon::FileZip), editable),
+            command("Forget saved passwords", Message::Archive(Msg::Forget), None, true),
             command("Edit in Notepad", Message::RunVerb("notepad"), Some(icons::Icon::PencilSimple), one && !binned),
             command("Share", Message::Share, Some(icons::Icon::ShareNetwork),editable),
             command("Add tags", Message::Ask(Prompt::Tags), Some(icons::Icon::Tag),editable),
@@ -355,6 +364,8 @@ enum Undo {
     Recycle(Vec<(PathBuf, PathBuf)>),
     Copy(Vec<(PathBuf, PathBuf)>),
     Move(Vec<(PathBuf, PathBuf)>),
+    // what an archive job made, as it left it; the number is the job
+    Extracted(u64, Vec<(PathBuf, jobs::Snapshot)>),
 }
 
 impl Undo {
@@ -385,6 +396,7 @@ impl Undo {
                     })
                     .collect::<Option<_>>()?,
             ),
+            Undo::Extracted(..) => return None,
         })
     }
 
@@ -409,6 +421,7 @@ impl Undo {
             }
             Undo::Copy(items) => transfer_groups(&items, false),
             Undo::Move(items) => transfer_groups(&items, true),
+            Undo::Extracted(_, made) => take_back(&made, shell::recycle),
         }
     }
 
@@ -427,6 +440,42 @@ impl Undo {
             }
             _ => None,
         }
+    }
+}
+
+// Only what is still exactly as the job left it: an edited or added file keeps its whole item where it is.
+fn take_back(made: &[(PathBuf, jobs::Snapshot)], recycle: impl FnOnce(&[PathBuf]) -> Result<bool, String>) -> Result<bool, String> {
+    let there: Vec<_> = made.iter().filter(|(path, _)| path.symlink_metadata().is_ok()).collect();
+    let untouched: Vec<PathBuf> = there.iter().filter(|(path, left)| jobs::snapshot(path) == *left).map(|(path, _)| path.clone()).collect();
+    let changed = there.len() - untouched.len();
+    // what is inside a folder that is going goes with it
+    let outermost: Vec<PathBuf> = untouched.iter().filter(|path| !untouched.iter().any(|other| *path != other && path.starts_with(other))).cloned().collect();
+    if !outermost.is_empty() && !recycle(&outermost)? {
+        return Ok(false);
+    }
+    if changed > 0 { Err(format!("{changed} {}", tr("changed since, left in place"))) } else { Ok(true) }
+}
+
+#[cfg(test)]
+mod take_back_tests {
+    use super::*;
+
+    #[test]
+    fn what_was_edited_after_the_job_is_left_where_it_is() {
+        let root = std::env::temp_dir().join(format!("winarchy-takeback-{}", std::process::id()));
+        fs::create_dir_all(root.join("folder")).unwrap();
+        fs::write(root.join("folder").join("a"), "a").unwrap();
+        fs::write(root.join("file"), "b").unwrap();
+        let made: Vec<_> = [root.join("folder"), root.join("file"), root.join("gone")].into_iter().map(|path| (path.clone(), jobs::snapshot(&path))).collect();
+        fs::write(root.join("folder").join("new"), "mine").unwrap();
+        let mut taken = Vec::new();
+        let result = take_back(&made, |paths| {
+            taken = paths.to_vec();
+            Ok(true)
+        });
+        assert!(result.is_err());
+        assert_eq!(taken, [root.join("file")]);
+        let _ = fs::remove_dir_all(root);
     }
 }
 
@@ -612,9 +661,9 @@ enum Message {
     ToggleFastCopy,
     Command(String),
     Crumb(String),
-    Compress,
-    Extract,
-    ArchiveDone(Result<(), String>, Option<PathBuf>),
+    Archive(archive_view::Msg),
+    FocusDialog(bool),
+    Ignore,
     RunVerb(&'static str),
     OpenWithApp(PathBuf),
     EmptyRecycleBin,
@@ -823,6 +872,9 @@ struct Explorer {
     // Recycle Bin items waiting for the delete confirmation; empty while no dialog is open.
     asking: Option<Erase>,
     cancel_ref: ElementRef<Button>,
+    dialog_ref: ElementRef<TextBox>,
+    password_ref: ElementRef<PasswordBox>,
+    archives: archive_view::Archives,
     thumbs: std::sync::Arc<std::collections::HashMap<PathBuf, PathBuf>>,
     open_with: Vec<(String, PathBuf, Option<PathBuf>)>,
     view: Place,
@@ -946,6 +998,9 @@ impl Component for Explorer {
             bin_origins: std::collections::HashMap::new(),
             asking: None,
             cancel_ref: ElementRef::new(),
+            dialog_ref: ElementRef::new(),
+            password_ref: ElementRef::new(),
+            archives: Default::default(),
             thumbs: std::sync::Arc::default(),
             open_with: Vec::new(),
             view: Place::Folder,
@@ -1448,67 +1503,9 @@ impl Component for Explorer {
                 self.save_settings();
                 self.refresh_status();
             }
-            Message::Compress => {
-                if self.selected.is_empty() || self.transferring {
-                    return;
-                }
-                let mut items: Vec<_> = self.selected.iter().cloned().collect();
-                items.sort();
-                let stem = match &items[..] {
-                    [one] => one.file_name().map(|n| n.to_string_lossy().into_owned()),
-                    _ => self.path.file_name().map(|n| n.to_string_lossy().into_owned()),
-                }
-                .unwrap_or_else(|| "archive".to_owned());
-                let archive = self.path.join(format!("{stem}.zip"));
-                if archive.exists() {
-                    self.status = tr("Archive already exists").to_owned();
-                    self.has_error = true;
-                    return;
-                }
-                let parent = self.path.clone();
-                self.transferring = true;
-                self.has_error = false;
-                self.status = tr("Compress to zip").to_owned() + "…";
-                let _task = context.spawn_background(move |_| {
-                    let result = shell::compress(&items, &parent, &archive);
-                    Message::ArchiveDone(result, Some(archive))
-                });
-            }
-            Message::Extract => {
-                let Some(archive) = self
-                    .selected
-                    .iter()
-                    .next()
-                    .filter(|path| self.selected.len() == 1 && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")))
-                    .cloned()
-                else {
-                    return;
-                };
-                if self.transferring {
-                    return;
-                }
-                self.transferring = true;
-                self.has_error = false;
-                self.status = tr("Extract here").to_owned() + "…";
-                let _task = context.spawn_background(move |_| {
-                    Message::ArchiveDone(shell::extract(&archive).map(drop), None)
-                });
-            }
-            Message::ArchiveDone(result, created) => {
-                self.transferring = false;
-                match result {
-                    Ok(()) => {
-                        if let Some(archive) = created {
-                            self.record(Undo::RemoveFile(archive));
-                        }
-                        self.load_path(self.path.clone(), context);
-                    }
-                    Err(error) => {
-                        self.status = format!("{}: {error}", tr("Archive failed"));
-                        self.has_error = true;
-                    }
-                }
-            }
+            Message::Archive(message) => self.archive_message(message, context),
+            Message::FocusDialog(back) => self.focus_dialog(back, context),
+            Message::Ignore => {}
             Message::OpenWithApp(exe) => {
                 if let [file] = &self.selected.iter().collect::<Vec<_>>()[..] {
                     let result = shell::execute("open", &exe.to_string_lossy(), Some(&format!("\"{}\"", file.display())));
@@ -2431,6 +2428,9 @@ impl Component for Explorer {
         let visible = self.visible_entries();
         let revision = self.list_revision(&needle, visible.len());
         keys::set_menu_open(self.menu.is_some());
+        keys::set_dialog_open(self.archive_dialog());
+        let selected = self.selected.iter().next().and_then(|path| path.file_name()).map(|name| name.to_string_lossy().into_owned());
+        keys::set_modal(self.archive_dialog() || self.asking.is_some(), selected);
         let hovered = self.hovered_row.clone();
         let moving = self.dragged.clone();
         let (selected, theme, sender, busy) = (
@@ -2704,12 +2704,10 @@ impl Component for Explorer {
         let footer = StackPanel::new()
             .spacing(STACK_GAP)
             .margin(Thickness::new(CARD_PADDING, FOOTER_GAP, CONTENT_MARGIN, FOOTER_GAP))
-            .children((
-                caption(
-                    &self.status,
-                    self.theme.as_ref().map(|theme| if self.has_error { theme.urgent() } else { theme.muted() }),
-                ),
-            ));
+            .keyed_children(self.archive_strip(context).map(|strip| KeyedView::new(0usize, strip)).into_iter().chain([KeyedView::new(
+                1usize,
+                caption(&self.status, self.theme.as_ref().map(|theme| if self.has_error { theme.urgent() } else { theme.muted() })),
+            )]));
         let mut prompt_items = Vec::new();
         if let Some(prompt) = self.prompt {
             let (field, changed) = if prompt.uses_destination() {
@@ -3057,6 +3055,9 @@ impl Component for Explorer {
             let key = if matches!(erase, Erase::Everything) { 4usize } else { 3 };
             items.push(KeyedView::new(key, self.erase_dialog(erase, context)));
         }
+        if let Some(dialog) = self.archive_dialog_view(context) {
+            items.push(KeyedView::new(5usize, dialog));
+        }
         Grid::new().background_optional(background).keyed_children(items)
     }
 }
@@ -3166,7 +3167,7 @@ impl Explorer {
         match kind {
             MenuKind::Item if self.view == Place::RecycleBin => pick(&["Restore", "Delete permanently"]),
             MenuKind::Background if self.view == Place::RecycleBin => pick(&["Restore all", "Empty Recycle Bin"]),
-            MenuKind::Item => ["Cut", "Copy", "Paste here", "Rename selected", "Delete to Recycle Bin", "Compress to zip", "Extract here", OPEN_WITH, ORGANIZE, "Properties", "Show more options"].iter().filter_map(|label| find(label)).collect(),
+            MenuKind::Item => ["Cut", "Copy", "Paste here", "Rename selected", "Delete to Recycle Bin", "Extract here", "Extract to…", "Compress to zip", "Compress…", OPEN_WITH, ORGANIZE, "Properties", "Show more options"].iter().filter_map(|label| find(label)).filter(|command| command.enabled || !matches!(command.message, Some(Message::Archive(_)))).collect(),
             MenuKind::Organize => ["Copy path", "Share", "Add tags", "Add to favorites", "Remove from favorites", "Pin to sidebar", "Unpin from sidebar", "Terminal here"].iter().filter_map(|label| find(label)).collect(),
             MenuKind::OpenWith => commands.iter().filter(|command| matches!(command.message, Some(Message::OpenWithApp(_))) || command.label == tr_dynamic("Choose another app…")).collect(),
             MenuKind::Side => ["Open in new tab", "Pin to sidebar", "Unpin from sidebar", "Add to favorites", "Remove from favorites", "Copy path", "Properties", "Show more options"].iter().filter_map(|label| find(label)).collect(),
@@ -3282,7 +3283,21 @@ impl Explorer {
             }
             return;
         }
+        if self.archive_dialog() {
+            match key {
+                keys::Key::Cancel => self.archive_message(Msg::Dismiss, context),
+                keys::Key::Confirm => self.archive_message(Msg::Accept(archive_view::Choice::Main), context),
+                keys::Key::Tab { back } => self.focus_dialog(back, context),
+                _ => {}
+            }
+            return;
+        }
         match key {
+            keys::Key::Tab { .. } => {}
+            keys::Key::ExtractHere | keys::Key::ExtractTo | keys::Key::CompressTo if self.menu.is_some() => {}
+            keys::Key::ExtractHere => self.archive_message(Msg::Here(jobs::Folder::Smart), context),
+            keys::Key::ExtractTo => self.archive_message(Msg::ToDialog, context),
+            keys::Key::CompressTo => self.archive_message(Msg::CompressDialog, context),
             keys::Key::Copy => self.update(Message::Clip(false), context),
             keys::Key::Cut => self.update(Message::Clip(true), context),
             keys::Key::Paste => self.update(Message::Paste, context),
@@ -3878,7 +3893,7 @@ impl Explorer {
                 .count();
             let hidden = if needle.is_empty() && !self.show_hidden { self.entries.iter().filter(|entry| entry.hidden).count() } else { 0 };
             self.status = if hidden > 0 && shown + hidden == self.entries.len() {
-                format!("{shown} {} · {hidden} {} · {} {}", count_word(shown, "item", "items"), tr("hidden"), self.selected.len(), count_word(self.selected.len(), "selected|one", "selected"))
+                format!("{shown} {} · {hidden} {} · {} {}", count_word(shown, "item", "items"), count_word(hidden, "hidden|one", "hidden"), self.selected.len(), count_word(self.selected.len(), "selected|one", "selected"))
             } else if shown == self.entries.len() {
                 format!("{shown} {} · {} {}", count_word(shown, "item", "items"), self.selected.len(), count_word(self.selected.len(), "selected|one", "selected"))
             } else {
@@ -4657,7 +4672,7 @@ const ALL_COMMANDS: &str = "All commands…";
 // toolbar tools that move into the overflow menu in a narrow window
 const NARROW_HIDDEN: [&str; 2] = ["Copy path", "Share"];
 // empty labels are dividers
-const MORE_LABELS: [&str; 12] = ["Copy to…", "Move to…", "Compress to zip", "Extract here", "Paste as shortcut", "", "Terminal here", "Pin to sidebar", "Unpin from sidebar", "", VIEW, ALL_COMMANDS];
+const MORE_LABELS: [&str; 16] = ["Copy to…", "Move to…", "Compress to zip", "Compress…", "Extract here", "Extract into folder", "Extract to…", "Test archive", "Paste as shortcut", "", "Terminal here", "Pin to sidebar", "Unpin from sidebar", "", VIEW, ALL_COMMANDS];
 const NEW_LABELS: [&str; 4] = ["Create folder", "Create file", "Create shortcut", "Git clone"];
 const TOOL_LABELS: [&str; 7] = ["Cut", "Copy", "Copy path", "Paste here", "Rename selected", "Share", "Delete to Recycle Bin"];
 
@@ -4805,6 +4820,10 @@ fn append_log(path: &std::path::Path, text: &str) {
 }
 
 fn main() {
+    // RAR is read by this same program, started again in a sandbox that reaches nothing
+    if std::env::args().nth(1).as_deref() == Some(winarchy_archive::rar::WORKER_ARGUMENT) {
+        return winarchy_archive::rar::worker();
+    }
     // solo el lugar: el mensaje de un panic puede citar una ruta del usuario
     std::panic::set_hook(Box::new(|info| log(&format!("panic at {}", info.location().map_or_else(String::new, ToString::to_string)))));
     if let Some(code) = handler_command() {
@@ -4824,6 +4843,10 @@ fn main() {
     #[cfg(windows)]
     if let Some(records) = copy::records() {
         std::thread::spawn(move || copy::clean_up(&records));
+    }
+    // puts right what an extraction cut short by a crash or a shutdown left halfway
+    if let Some(records) = archive_view::records() {
+        std::thread::spawn(move || winarchy_archive::publish::recover(&records));
     }
     let outcome = App::run_component::<Explorer>(path);
     match outcome {

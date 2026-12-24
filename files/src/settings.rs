@@ -36,6 +36,12 @@ pub struct Settings {
     #[serde(default)]
     pub modified_width: f64,
     #[serde(default)]
+    pub compress_format: String,
+    #[serde(default)]
+    pub compress_level: String,
+    #[serde(default)]
+    pub extract_to: Vec<PathBuf>,
+    #[serde(default)]
     pub pinned: Vec<PathBuf>,
     #[serde(default)]
     pub favorites: Vec<PathBuf>,
@@ -105,7 +111,7 @@ mod tests {
     #[test]
     fn tolerates_partial_and_invalid_json() {
         let partial: Settings = serde_json::from_str(r#"{"show_hidden": true}"#).unwrap();
-        assert_eq!(partial, Settings { show_hidden: true, sort: String::new(), descending: false, language: String::new(), hide_extensions: false, layout: String::new(), group: String::new(), hide_pane: false, places_list: false, fast_copy: false, terminal: String::new(), sidebar_width: 0.0, size_width: 0.0, modified_width: 0.0, pinned: Vec::new(), favorites: Vec::new(), tags: Default::default() });
+        assert_eq!(partial, Settings { show_hidden: true, sort: String::new(), descending: false, language: String::new(), hide_extensions: false, layout: String::new(), group: String::new(), hide_pane: false, places_list: false, fast_copy: false, terminal: String::new(), sidebar_width: 0.0, size_width: 0.0, modified_width: 0.0, pinned: Vec::new(), favorites: Vec::new(), tags: Default::default(), compress_format: String::new(), compress_level: String::new(), extract_to: Vec::new() });
         assert!(serde_json::from_str::<Settings>("not json").is_err());
     }
 

@@ -30,6 +30,8 @@ pub enum Layout<'a> {
     Folder { name: &'a str },
     /// Straight into the destination, deciding what happens to names that are taken.
     Into(Conflict),
+    /// Like `Into`, one choice per taken path; a path not listed keeps both.
+    Chosen(&'a std::collections::HashMap<PathBuf, Conflict>),
 }
 
 #[derive(Debug, Default)]
@@ -154,11 +156,8 @@ impl Staging {
                 set_attributes(&self.folder, FILE_ATTRIBUTE_NORMAL);
                 published.created.push(move_beside(&self.folder, &self.destination, &names::component(name), true)?);
             }
-            Layout::Into(conflict) => {
-                let apart = self.apart();
-                let (from, to) = (self.folder.clone(), self.destination.clone());
-                self.merge(&from, &to, conflict, &apart, &mut published)?;
-            }
+            Layout::Into(conflict) => self.merge_all(&|_| conflict, &mut published)?,
+            Layout::Chosen(choices) => self.merge_all(&|target| choices.get(target).copied().unwrap_or(Conflict::KeepBoth), &mut published)?,
         }
         self.commit();
         Ok(published)
@@ -170,7 +169,13 @@ impl Staging {
         name.into()
     }
 
-    fn merge(&mut self, from: &Path, to: &Path, conflict: Conflict, apart: &Path, published: &mut Published) -> Result<()> {
+    fn merge_all(&mut self, conflict: &dyn Fn(&Path) -> Conflict, published: &mut Published) -> Result<()> {
+        let apart = self.apart();
+        let (from, to) = (self.folder.clone(), self.destination.clone());
+        self.merge(&from, &to, conflict, &apart, published)
+    }
+
+    fn merge(&mut self, from: &Path, to: &Path, conflict: &dyn Fn(&Path) -> Conflict, apart: &Path, published: &mut Published) -> Result<()> {
         for item in fs::read_dir(from)?.collect::<std::io::Result<Vec<_>>>()? {
             let (source, target) = (item.path(), to.join(item.file_name()));
             let name = item.file_name().to_string_lossy().into_owned();
@@ -183,7 +188,7 @@ impl Staging {
                 self.merge(&source, &target, conflict, apart, published)?;
             } else {
                 let same_kind = !dir && target.symlink_metadata().is_ok_and(|m| m.is_file());
-                match conflict {
+                match conflict(&target) {
                     Conflict::Skip => published.skipped += 1,
                     Conflict::Replace if same_kind => {
                         fs::create_dir_all(apart)?;

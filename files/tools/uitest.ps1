@@ -1,12 +1,12 @@
 # End-to-end checks of the release build through UI Automation and real input.
-# Usage: pwsh -File tools/uitest.ps1 [-Only views,instance,bin,commands,copy,thumbs,handler,keys]
-param([string[]]$Only = @('views', 'instance', 'bin', 'commands', 'copy', 'thumbs', 'handler', 'keys'))
+# Usage: pwsh -File tools/uitest.ps1 [-Only views,instance,bin,commands,copy,thumbs,handler,keys,archives]
+param([string[]]$Only = @('views', 'instance', 'bin', 'commands', 'copy', 'thumbs', 'handler', 'keys', 'archives'))
 $ErrorActionPreference = 'Stop'
 $Only = $Only -split ','
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
 Add-Type @"
 using System; using System.Runtime.InteropServices;
-public static class Win { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r); [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern void mouse_event(int f, int x, int y, int d, int e); public struct R { public int L, T, Rt, B; } }
+public static class Win { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r); [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern void mouse_event(int f, int x, int y, int d, int e); public struct R { public int L, T, Rt, B; } }
 "@
 [void][Win]::SetProcessDPIAware()
 $AE = [Windows.Automation.AutomationElement]
@@ -60,6 +60,22 @@ function Palette($label) {
     [Windows.Forms.SendKeys]::SendWait('^+p'); Start-Sleep 1
     [Windows.Forms.SendKeys]::SendWait("$label{ENTER}"); Start-Sleep 1
 }
+function Field($name, $type = 'Edit') {
+    $end = (Get-Date).AddSeconds(5)
+    do {
+        $found = @($script:Root.FindAll('Descendants', (New-Object Windows.Automation.PropertyCondition($AE::NameProperty, $name)))) |
+            Where-Object { $_.Current.ControlType -eq [Windows.Automation.ControlType]::$type } | Select-Object -First 1
+        if ($found) { return $found }
+        Start-Sleep -Milliseconds 200
+    } while ((Get-Date) -lt $end)
+    throw "no field '$name'"
+}
+# Keys go to whatever has the focus: never type into a window that is not the one under test.
+function Keys($keys) {
+    $owner = 0; [void][Win]::GetWindowThreadProcessId([Win]::GetForegroundWindow(), [ref]$owner)
+    if ($owner -ne $script:App.Id) { throw "another window has the focus ($((Get-Process -Id $owner).Name)); nothing was typed" }
+    [Windows.Forms.SendKeys]::SendWait($keys); Start-Sleep -Milliseconds 500
+}
 function Menu($label) { if (-not (Find $label 1)) { Press (Need 'Más') }; Press (Need $label) }
 function Open-Window($folder) {
     $process = Start-Process (Resolve-Path $Exe) -ArgumentList $folder -PassThru
@@ -105,6 +121,65 @@ $komorebi = Get-Command komorebic -ErrorAction SilentlyContinue
 try {
     if ($komorebi) { & komorebic border disable 2>$null }
     Stop-App
+
+    Section 'archives' {
+        $root = Join-Path $Work 'archives'; $source = Join-Path $root 'origen'
+        New-Item -ItemType Directory -Force (Join-Path $source 'sub') | Out-Null
+        Set-Content (Join-Path $source 'a.txt') 'alpha'; Set-Content (Join-Path $source 'sub\c.txt') 'gamma'
+        Start-App $root (New-Settings)
+        Click (Need 'origen'); Keys '^k'
+        Check 'Ctrl+K opens the compress dialog' ($null -ne (Find 'Más opciones')) ''
+        Shot 'uitest-archive-compress.png'
+        for ($i = 0; $i -lt 12; $i++) { Keys '{TAB}' }
+        $focus = $AE::FocusedElement.Current
+        Check 'Tab stays inside the dialog' ($focus.AutomationId -eq 'dialog') "$($focus.Name) / $($focus.AutomationId)"
+        Keys '{ESC}'
+        Check 'Escape closes the dialog' ($null -eq (Find 'Más opciones' 1)) ''
+        Keys '^k'
+        Click (Field 'Clave (opcional)'); Keys 'clave1'
+        Click (Field 'Repetí la clave'); Keys 'clave1'
+        Shot 'uitest-archive-password.png'
+        Keys '{ENTER}{ENTER}'
+        Start-Sleep 2
+        $zip = Join-Path $root 'origen.zip'
+        Check 'compressing with a password makes one zip, even with Enter twice' ((Test-Path $zip) -and @(Get-ChildItem $root -Filter '*.zip').Count -eq 1) ''
+        Shot 'uitest-archive-done.png'
+        Click (Need 'origen.zip'); Keys '^e'
+        Check 'extracting asks for the password' ($null -ne (Find 'Recordar en esta PC')) ''
+        Shot 'uitest-archive-ask.png'
+        Keys 'mal{ENTER}'; Start-Sleep 1
+        Check 'a wrong password is said and asked again' ($null -ne (Find 'Clave incorrecta')) ''
+        Keys 'clave1{ENTER}'; Start-Sleep 2
+        $out = Join-Path $root 'origen (2)'
+        Check 'the right password extracts beside what was there' (Test-Path (Join-Path $out 'sub\c.txt')) "$(Get-ChildItem $root | ForEach-Object Name)"
+        Shot 'uitest-archive-extracted.png'
+        Press (Need 'Deshacer'); Start-Sleep 2
+        Check 'Undo takes back what was extracted' (-not (Test-Path $out) -and (Test-Path $source)) ''
+        Click (Need 'origen.zip'); Keys '^+e'
+        Check 'Ctrl+Shift+E opens Extract to' ($null -ne (Find 'En una carpeta propia')) ''
+        Shot 'uitest-archive-extract-to.png'
+        Click (Need 'En una carpeta propia'); Press (Need 'Extraer'); Start-Sleep 2
+        Check 'loose extraction over the originals asks about the names' ($null -ne (Find 'Nombres repetidos')) ''
+        Click (Need 'Elegir uno por uno'); Shot 'uitest-archive-conflicts.png'
+        Press (Need 'Cancelar')
+        Check 'cancelling changes nothing' ((Get-Content (Join-Path $source 'a.txt')) -eq 'alpha') ''
+        Click (Need 'origen.zip'); Keys '+{F10}'
+        Shot 'uitest-archive-menu.png'
+        Keys '{ESC}'
+        $big = Join-Path $root 'grande.bin'
+        $bytes = New-Object byte[] (64MB); (New-Object Random 7).NextBytes($bytes)
+        $stream = [IO.File]::Create($big); foreach ($i in 1..4) { $stream.Write($bytes, 0, $bytes.Length) }; $stream.Dispose()
+        Keys '{F5}'; Start-Sleep 1
+        Click (Need 'grande.bin'); Keys '^k'
+        Click (Field 'Formato' 'ComboBox'); Keys '{DOWN}{ENTER}'; Click (Field 'Nombre'); Keys '{ENTER}'; Start-Sleep -Milliseconds 700
+        Shot 'uitest-archive-progress.png'
+        [void]$script:App.CloseMainWindow(); Start-Sleep 1
+        Check 'closing with work running asks first' ($null -ne (Find '¿Cerrar Files?')) ''
+        Shot 'uitest-archive-close.png'
+        Press (Need 'Terminar en segundo plano')
+        $ended = $script:App.WaitForExit(120000)
+        Check 'the window goes away and the process ends once the archive is whole' ($ended -and (Test-Path (Join-Path $root 'grande.7z'))) ''
+    }
 
     Section 'views' {
         Start-App 'C:\Windows' (New-Settings)
