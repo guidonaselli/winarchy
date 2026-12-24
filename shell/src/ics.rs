@@ -35,6 +35,10 @@ struct Rule {
     until: Option<i64>,
     // (ordinal, día de la semana con lunes = 0); ordinal 0 = sin ordinal.
     byday: Vec<(i32, u32)>,
+    bymonth: Vec<u32>,
+    // Negativo: desde el final (del mes, o del conjunto del período en `bysetpos`).
+    bymonthday: Vec<i32>,
+    bysetpos: Vec<i32>,
 }
 
 #[derive(Clone, Debug)]
@@ -119,7 +123,7 @@ fn property(line: &str) -> Option<(&str, Option<&str>, &str)> {
 }
 
 fn parse_rule(value: &str, series: Option<&str>, local: &str) -> Option<Rule> {
-    let mut rule = Rule { freq: Freq::Daily, interval: 1, count: None, until: None, byday: Vec::new() };
+    let mut rule = Rule { freq: Freq::Daily, interval: 1, count: None, until: None, byday: Vec::new(), bymonth: Vec::new(), bymonthday: Vec::new(), bysetpos: Vec::new() };
     let mut has_freq = false;
     for part in value.split(';') {
         let (k, v) = part.split_once('=')?;
@@ -134,7 +138,7 @@ fn parse_rule(value: &str, series: Option<&str>, local: &str) -> Option<Rule> {
                 };
                 has_freq = true;
             }
-            "INTERVAL" => rule.interval = v.parse::<i64>().ok()?.max(1),
+            "INTERVAL" => rule.interval = v.parse::<i64>().ok()?.clamp(1, 1000),
             "COUNT" => rule.count = v.parse().ok(),
             // UNTIL se guarda en el reloj de la serie, donde se expande.
             "UNTIL" => {
@@ -154,11 +158,45 @@ fn parse_rule(value: &str, series: Option<&str>, local: &str) -> Option<Rule> {
                     })
                     .collect();
             }
-            "BYMONTH" | "BYSETPOS" | "BYMONTHDAY" | "BYYEARDAY" | "BYWEEKNO" => return None,
+            "BYMONTH" => rule.bymonth = numbers(v)?,
+            "BYMONTHDAY" => rule.bymonthday = numbers(v)?,
+            "BYSETPOS" => rule.bysetpos = numbers(v)?,
+            "BYYEARDAY" | "BYWEEKNO" => return None,
             _ => {}
         }
     }
-    has_freq.then_some(rule)
+    // Combinaciones sin soporte: queda solo la primera fecha, no una inventada.
+    let filtered = !rule.bymonth.is_empty() || !rule.bymonthday.is_empty() || !rule.bysetpos.is_empty();
+    let unsupported = match rule.freq {
+        Freq::Daily | Freq::Weekly => filtered,
+        Freq::Yearly => !rule.byday.is_empty() && rule.bymonth.is_empty(),
+        Freq::Monthly => false,
+    };
+    (has_freq && !unsupported).then_some(rule)
+}
+
+fn numbers<T: std::str::FromStr + Ord>(list: &str) -> Option<Vec<T>> {
+    let mut out = list.split(',').map(|n| n.parse().ok()).collect::<Option<Vec<T>>>()?;
+    out.sort_unstable();
+    Some(out)
+}
+
+// Días del mes que elige la regla; `d0` es el día de DTSTART.
+fn month_days(rule: &Rule, y: i64, m: u32, d0: u32) -> Vec<i64> {
+    let dim = days_in_month(y, m);
+    let in_byday = |d: u32| {
+        let wd = weekday(days_from_civil(y, m, d));
+        rule.byday.iter().any(|&(ord, w)| w == wd && (ord == 0 || nth_weekday(y, m, ord, w) == Some(d)))
+    };
+    let days: Vec<u32> = if !rule.bymonthday.is_empty() {
+        let day = |n: i32| if n < 0 { dim as i32 + 1 + n } else { n };
+        rule.bymonthday.iter().map(|&n| day(n)).filter(|d| (1..=dim as i32).contains(d)).map(|d| d as u32).filter(|d| rule.byday.is_empty() || in_byday(*d)).collect()
+    } else if !rule.byday.is_empty() {
+        (1..=dim).filter(|d| in_byday(*d)).collect()
+    } else {
+        (d0 <= dim).then_some(d0).into_iter().collect()
+    };
+    days.into_iter().map(|d| days_from_civil(y, m, d)).collect()
 }
 
 impl Feed {
@@ -268,28 +306,28 @@ fn rule_starts(start: i64, rule: &Rule, from: i64, to: i64) -> Vec<i64> {
             Freq::Daily => vec![base + step],
             Freq::Weekly if rule.byday.is_empty() => vec![base + 7 * step],
             Freq::Weekly => rule.byday.iter().map(|&(_, wd)| base - weekday(base) as i64 + 7 * step + wd as i64).filter(|d| *d >= base).collect(),
-            Freq::Monthly | Freq::Yearly => {
-                let t = y0 * 12 + (m0 as i64 - 1) + step * if rule.freq == Freq::Yearly { 12 } else { 1 };
+            Freq::Monthly => {
+                let t = y0 * 12 + (m0 as i64 - 1) + step;
                 let (y, m) = (t.div_euclid(12), (t.rem_euclid(12) + 1) as u32);
-                if rule.freq == Freq::Monthly && !rule.byday.is_empty() {
-                    rule.byday
-                        .iter()
-                        .flat_map(|&(ord, wd)| match ord {
-                            0 => (1..=days_in_month(y, m)).filter(|d| weekday(days_from_civil(y, m, *d)) == wd).collect(),
-                            _ => nth_weekday(y, m, ord, wd).into_iter().collect::<Vec<_>>(),
-                        })
-                        .map(|d| days_from_civil(y, m, d))
-                        .collect()
-                } else if d0 <= days_in_month(y, m) {
-                    vec![days_from_civil(y, m, d0)]
-                } else {
-                    vec![]
-                }
+                if rule.bymonth.is_empty() || rule.bymonth.contains(&m) { month_days(rule, y, m, d0) } else { vec![] }
+            }
+            Freq::Yearly => {
+                let months: Vec<u32> = match (rule.bymonth.is_empty(), rule.bymonthday.is_empty()) {
+                    (false, _) => rule.bymonth.iter().copied().filter(|m| (1..=12).contains(m)).collect(),
+                    (true, false) => (1..=12).collect(),
+                    (true, true) => vec![m0],
+                };
+                months.into_iter().flat_map(|m| month_days(rule, y0 + step, m, d0)).collect()
             }
         };
-        days.retain(|d| *d >= base);
         days.sort_unstable();
         days.dedup();
+        if !rule.bysetpos.is_empty() {
+            let len = days.len() as i32;
+            days = rule.bysetpos.iter().filter_map(|&p| days.get(usize::try_from(if p < 0 { len + p } else { p - 1 }).ok()?).copied()).collect();
+            days.sort_unstable();
+        }
+        days.retain(|d| *d >= base);
         for d in days {
             let s = d * MIN_DAY + tod;
             if s >= to || rule.until.is_some_and(|u| s > u) {
@@ -448,7 +486,27 @@ mod tests {
         let f = feed(&vevent("UID:k\r\nDTSTART:20261102T120000\r\nSUMMARY:x\r\nRRULE:FREQ=WEEKLY;BYDAY=éa"));
         assert!(f.occurrences(day(2026, 11, 1), day(2027, 1, 1)).len() > 1, "sin BYDAY válido sigue siendo semanal desde DTSTART");
         let y = feed(&vevent("UID:l\r\nDTSTART:20200510T090000\r\nSUMMARY:Dia de la madre\r\nRRULE:FREQ=YEARLY;BYMONTH=5;BYDAY=2SU"));
-        assert_eq!(y.occurrences(day(2020, 1, 1), day(2027, 1, 1)).len(), 1, "regla no soportada: solo la primera ocurrencia, no una fecha inventada");
+        assert_eq!(y.occurrences(day(2020, 1, 1), day(2027, 1, 1)).len(), 7);
+        let w = feed(&vevent("UID:r\r\nDTSTART:20260101T090000\r\nSUMMARY:x\r\nRRULE:FREQ=YEARLY;BYWEEKNO=20"));
+        assert_eq!(w.occurrences(day(2020, 1, 1), day(2030, 1, 1)).len(), 1, "regla no soportada: solo la primera ocurrencia, no una fecha inventada");
+    }
+
+    #[test]
+    fn monthly_and_yearly_by_month_day_and_set_position() {
+        let dates = |rrule: &str, from: i64, to: i64| {
+            starts(&feed(&vevent(&format!("UID:s\r\nDTSTART:20261101T090000\r\nSUMMARY:x\r\nRRULE:{rrule}"))), from, to)
+                .into_iter()
+                .map(|s| civil_from_days(s.div_euclid(MIN_DAY)))
+                .collect::<Vec<_>>()
+        };
+        let q = (day(2026, 11, 1), day(2027, 2, 1));
+        assert_eq!(dates("FREQ=MONTHLY;BYMONTHDAY=1,-1", q.0, q.1), [(2026, 11, 1), (2026, 11, 30), (2026, 12, 1), (2026, 12, 31), (2027, 1, 1), (2027, 1, 31)]);
+        // Último día hábil del mes.
+        assert_eq!(dates("FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1", q.0, q.1), [(2026, 11, 30), (2026, 12, 31), (2027, 1, 29)]);
+        assert_eq!(dates("FREQ=MONTHLY;BYDAY=FR;BYMONTHDAY=13", day(2026, 11, 1), day(2027, 12, 1)), [(2026, 11, 13), (2027, 8, 13)]);
+        assert_eq!(dates("FREQ=YEARLY;BYMONTH=3,11;BYDAY=-1SU", q.0, day(2027, 12, 1)), [(2026, 11, 29), (2027, 3, 28), (2027, 11, 28)]);
+        assert_eq!(dates("FREQ=MONTHLY;BYMONTH=12;BYMONTHDAY=24;COUNT=2", q.0, day(2030, 1, 1)), [(2026, 12, 24), (2027, 12, 24)]);
+        assert!(dates("FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30", q.0, day(2030, 1, 1)).is_empty());
     }
 
     #[test]
