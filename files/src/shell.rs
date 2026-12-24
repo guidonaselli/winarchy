@@ -286,7 +286,9 @@ fn perform_transfer(
     // pasting into the folder the items came from makes "name - Copy" instead of a conflict
     if !move_items && paths.iter().any(|path| path.parent() == Some(destination)) {
         use windows::Win32::UI::Shell::{FOF_ALLOWUNDO, FOF_RENAMEONCOLLISION};
-        unsafe { operation.SetOperationFlags(FOF_ALLOWUNDO | FOF_RENAMEONCOLLISION)? };
+        // tests compare against Windows' copy without putting its window on the person's screen
+        let quiet = if cfg!(test) { windows::Win32::UI::Shell::FOF_SILENT } else { Default::default() };
+        unsafe { operation.SetOperationFlags(FOF_ALLOWUNDO | FOF_RENAMEONCOLLISION | quiet)? };
     }
     for path in paths {
         let source = shell_item(path)?;
@@ -528,78 +530,6 @@ pub fn empty_recycle_bin() -> Result<(), String> {
     if result == 0 || result == 0x8000_0001u32 as i32 { Ok(()) } else { Err(format!("0x{:08X}", result as u32)) }
 }
 
-// tar.exe works in the system code page, where Windows swaps a character it lacks for a look-alike: another file's name, or a quote that adds options.
-fn for_tar(text: &std::ffi::OsStr, page: u32) -> Result<Vec<u8>, String> {
-    use windows::Win32::Globalization::{WC_NO_BEST_FIT_CHARS, WideCharToMultiByte};
-    let name = text.to_str().ok_or("item has no usable name")?;
-    if page == 65001 || name.is_ascii() {
-        return Ok(name.as_bytes().to_vec());
-    }
-    let wide: Vec<u16> = name.encode_utf16().collect();
-    let mut bytes = vec![0; wide.len() * 4];
-    let mut swapped = windows::core::BOOL(0);
-    // SAFETY: every pointer outlives the call and the lengths come from the slices.
-    let length = unsafe { WideCharToMultiByte(page, WC_NO_BEST_FIT_CHARS, &wide, Some(&mut bytes), None, Some(&mut swapped)) };
-    if length <= 0 || swapped.as_bool() {
-        return Err(format!("tar.exe cannot use this name: {name}"));
-    }
-    bytes.truncate(length as usize);
-    Ok(bytes)
-}
-
-fn code_page() -> u32 {
-    unsafe { windows::Win32::Globalization::GetACP() }
-}
-
-// Uses the tar.exe that ships with Windows 10 and later, so no archive library is needed.
-pub fn compress(items: &[PathBuf], parent: &Path, archive: &Path) -> Result<(), String> {
-    let page = code_page();
-    for_tar(archive.as_os_str(), page)?;
-    for_tar(parent.as_os_str(), page)?;
-    let mut command = std::process::Command::new("tar.exe");
-    // without it, two files in a folder can end up in the zip under the same look-alike name
-    command.args(["-a", "--options", "zip:hdrcharset=UTF-8", "-c", "-f"]).arg(archive).arg("-C").arg(parent).args(["--null", "-T", "-"]);
-    let mut odd_names = Vec::new();
-    for item in items {
-        let name = item.file_name().ok_or("item has no usable name")?;
-        let bytes = for_tar(name, page)?;
-        // as arguments, tar takes a leading "-" as an option and "@" as an archive to merge
-        if bytes.starts_with(b"-") || bytes.starts_with(b"@") {
-            odd_names.extend(bytes);
-            odd_names.push(0);
-        } else {
-            command.arg(name);
-        }
-    }
-    // half an archive would look complete and block the next try
-    run_tar(&mut command, odd_names).inspect_err(|_| drop(std::fs::remove_file(archive)))
-}
-
-// Always into a folder of its own: tar replaces what it finds without asking.
-pub fn extract(archive: &Path) -> Result<PathBuf, String> {
-    for_tar(archive.as_os_str(), code_page())?;
-    let wanted = archive.with_extension("");
-    // "..zip" would give ".", the folder the archive is in
-    if wanted.parent() != archive.parent() {
-        return Err("archive has no usable name".to_owned());
-    }
-    let mut folder = wanted.clone();
-    let mut counter = 2;
-    while let Err(error) = std::fs::create_dir(&folder) {
-        if error.kind() != std::io::ErrorKind::AlreadyExists {
-            return Err(error.to_string());
-        }
-        let mut name = wanted.file_name().ok_or("archive has no name")?.to_owned();
-        name.push(format!(" ({counter})"));
-        folder = wanted.with_file_name(name);
-        counter += 1;
-    }
-    run_tar(std::process::Command::new("tar.exe").arg("-x").arg("-f").arg(archive).arg("-C").arg(&folder), Vec::new())
-        // only goes away when empty, so whatever did come out is kept
-        .inspect_err(|_| drop(std::fs::remove_dir(&folder)))?;
-    Ok(folder)
-}
-
 pub fn git(args: &[&str], dir: &Path) -> Result<String, String> {
     use std::os::windows::process::CommandExt;
     let output = std::process::Command::new("git")
@@ -615,29 +545,6 @@ pub fn git(args: &[&str], dir: &Path) -> Result<String, String> {
         Ok(text(&output.stdout))
     } else {
         Err(text(&output.stderr))
-    }
-}
-
-fn run_tar(command: &mut std::process::Command, input: Vec<u8>) -> Result<(), String> {
-    use std::{io::Write, os::windows::process::CommandExt, process::Stdio};
-    let mut child = command
-        .creation_flags(0x0800_0000)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| error.to_string())?;
-    let mut stdin = child.stdin.take().ok_or("tar has no input")?;
-    // on its own thread: tar can fill its error pipe before it has read every name
-    let writer = std::thread::spawn(move || stdin.write_all(&input));
-    let output = child.wait_with_output().map_err(|error| error.to_string())?;
-    let written = writer.join();
-    if output.status.success() {
-        written.map_err(|_| "tar input failed".to_owned())?.map_err(|error| error.to_string())
-    } else {
-        let said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        // it says nothing about a name the system code page cannot hold
-        Err(if said.is_empty() { format!("tar.exe {}", output.status) } else { said })
     }
 }
 
@@ -811,21 +718,15 @@ pub fn apply_window_icon(colors: Option<[[u8; 3]; 3]>, wait_for_window: bool) {
 #[cfg(not(windows))]
 pub fn apply_window_icon(_colors: Option<[[u8; 3]; 3]>, _wait_for_window: bool) {}
 
-// komorebi draws each window's border as a click-catching window stacked just below it, but a window it tiles right after
-// it appears can end up under that border, and then every click lands on the border until something reorders the stack.
-// So while the window is visible, if what sits over its centre is a komorebi border, raise the window above it (without activating).
+/// This process's visible top-level window.
 #[cfg(windows)]
-pub fn stay_above_tiling_border() {
+fn own_window() -> Option<windows::Win32::Foundation::HWND> {
     use windows::Win32::{
-        Foundation::{HWND, LPARAM, POINT, RECT},
+        Foundation::{HWND, LPARAM, RECT},
         System::Threading::GetCurrentProcessId,
-        UI::WindowsAndMessaging::{
-            EnumWindows, GA_ROOT, GetAncestor, GetClassNameW, GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindowVisible, SWP_NOACTIVATE,
-            SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WindowFromPoint,
-        },
+        UI::WindowsAndMessaging::{EnumWindows, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible},
     };
     use windows::core::BOOL;
-    const POLL: std::time::Duration = std::time::Duration::from_millis(400);
 
     unsafe extern "system" fn find(window: HWND, data: LPARAM) -> BOOL {
         let mut process = 0;
@@ -840,12 +741,31 @@ pub fn stay_above_tiling_border() {
         true.into()
     }
 
+    let mut window = HWND::default();
+    // SAFETY: `find` writes through the pointer only while this call runs.
+    let _ = unsafe { EnumWindows(Some(find), LPARAM(&mut window as *mut HWND as isize)) };
+    (!window.0.is_null()).then_some(window)
+}
+
+// komorebi draws each window's border as a click-catching window stacked just below it, but a window it tiles right after
+// it appears can end up under that border, and then every click lands on the border until something reorders the stack.
+// So while the window is visible, if what sits over its centre is a komorebi border, raise the window above it (without activating).
+#[cfg(windows)]
+pub fn stay_above_tiling_border() {
+    use windows::Win32::{
+        Foundation::{POINT, RECT},
+        UI::WindowsAndMessaging::{
+            GA_ROOT, GetAncestor, GetClassNameW, GetWindowRect, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, SWP_NOACTIVATE,
+            SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WindowFromPoint,
+        },
+    };
+    const POLL: std::time::Duration = std::time::Duration::from_millis(400);
+
     std::thread::spawn(|| loop {
         std::thread::sleep(POLL);
         unsafe {
-            let mut window = HWND::default();
-            let _ = EnumWindows(Some(find), LPARAM(&mut window as *mut HWND as isize));
-            if window.0.is_null() || IsIconic(window).as_bool() {
+            let Some(window) = own_window() else { continue };
+            if IsIconic(window).as_bool() {
                 continue;
             }
             let mut rect = RECT::default();
@@ -1462,62 +1382,130 @@ mod folder_link_tests {
     }
 }
 
-#[cfg(all(test, windows))]
-mod archive_tests {
-    use super::{compress, extract, for_tar};
+/// Whether what is deleted from this folder can come back.
+pub fn has_recycle_bin(folder: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+    const DRIVE_FIXED: u32 = 3;
+    let Some(std::path::Component::Prefix(prefix)) = folder.components().next() else { return false };
+    let root: Vec<u16> = prefix.as_os_str().encode_wide().chain([u16::from(b'\\'), 0]).collect();
+    // SAFETY: a terminated string that outlives the call.
+    unsafe { GetDriveTypeW(windows::core::PCWSTR(root.as_ptr())) == DRIVE_FIXED }
+}
 
-    #[test]
-    fn a_name_tar_would_mistake_for_another_is_refused() {
-        assert_eq!(for_tar("-ñ.txt".as_ref(), 1252).unwrap(), b"-\xF1.txt");
-        assert_eq!(for_tar("日本.txt".as_ref(), 65001).unwrap(), "日本.txt".as_bytes());
-        for name in ["Ā.zip", "－T.txt", "＠a", "a＂ --help.zip", "日本.txt"] {
-            assert!(for_tar(name.as_ref(), 1252).is_err(), "{name}");
+// DPAPI: readable only by this Windows user on this PC.
+fn crypt(data: &[u8], protect: bool) -> windows::core::Result<Vec<u8>> {
+    use windows::Win32::{
+        Foundation::{HLOCAL, LocalFree},
+        Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData},
+    };
+    let input = CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_ptr().cast_mut() };
+    let mut output = CRYPT_INTEGER_BLOB::default();
+    // SAFETY: the input outlives the call; the output is copied before Windows' buffer is freed.
+    unsafe {
+        if protect {
+            CryptProtectData(&input, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut output)?;
+        } else {
+            CryptUnprotectData(&input, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut output)?;
         }
+        let bytes = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
+        LocalFree(Some(HLOCAL(output.pbData.cast())));
+        Ok(bytes)
+    }
+}
+
+pub fn protect_lines(file: &Path, lines: &[String]) -> Result<(), String> {
+    let sealed = crypt(lines.join("\n").as_bytes(), true).map_err(|error| error.to_string())?;
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    std::fs::write(file, sealed).map_err(|error| error.to_string())
+}
+
+/// Nothing when there is no file or it was sealed by someone else.
+pub fn unprotect_lines(file: &Path) -> Vec<String> {
+    let text = std::fs::read(file).ok().and_then(|sealed| crypt(&sealed, false).ok()).and_then(|bytes| String::from_utf8(bytes).ok());
+    text.map_or_else(Vec::new, |text| text.lines().map(str::to_owned).collect())
+}
+
+static MAIN_WINDOW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static GUARDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static CLOSE_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn main_window() -> Option<windows::Win32::Foundation::HWND> {
+    let window = MAIN_WINDOW.load(std::sync::atomic::Ordering::Relaxed);
+    (window != 0).then_some(windows::Win32::Foundation::HWND(window as *mut _))
+}
+
+/// While on, closing the window only records that it was asked for. Call from the UI thread.
+pub fn guard_close(on: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    use windows::Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+        UI::{
+            Shell::{DefSubclassProc, SetWindowSubclass},
+            WindowsAndMessaging::{WM_CLOSE, WM_ENDSESSION},
+        },
+    };
+
+    unsafe extern "system" fn watch(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, _data: usize) -> LRESULT {
+        if message == WM_CLOSE && GUARDED.load(Relaxed) {
+            CLOSE_ASKED.store(true, Relaxed);
+            return LRESULT(0);
+        }
+        if message == WM_ENDSESSION && wparam.0 != 0 {
+            // Windows waits about five seconds before it kills the process
+            crate::jobs::cancel_all(std::time::Duration::from_secs(4));
+        }
+        unsafe { DefSubclassProc(window, message, wparam, lparam) }
     }
 
-    #[test]
-    fn extracting_never_touches_an_existing_folder_and_odd_names_survive() {
-        let root = std::env::temp_dir().join(format!("winarchy-archive-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
-        let names = ["nota.txt", "-v.txt", "-ñ.txt", "@lista.txt", "ñandú.txt"];
-        for name in names {
-            std::fs::write(root.join(name), "del zip").unwrap();
-        }
-        let inside = root.join("carpeta");
-        std::fs::create_dir(&inside).unwrap();
-        for name in ["A.txt", "Ā.txt"] {
-            std::fs::write(inside.join(name), name).unwrap();
-        }
-        let mut items: Vec<_> = names.iter().map(|name| root.join(name)).collect();
-        items.push(inside);
-        let archive = root.join("v1.2.zip");
-        compress(&items, &root, &archive).unwrap();
-        // Explorer does not show entries stored as "./name"
-        let listed = std::process::Command::new("tar.exe").arg("-tf").arg(&archive).output().unwrap().stdout;
-        assert!(String::from_utf8_lossy(&listed).lines().any(|line| line == "-v.txt"));
-        std::fs::create_dir(root.join("v1.2")).unwrap();
-        std::fs::write(root.join("v1.2").join("nota.txt"), "mío").unwrap();
+    GUARDED.store(on, Relaxed);
+    if !on {
+        CLOSE_ASKED.store(false, Relaxed);
+        return;
+    }
+    if main_window().is_none()
+        && let Some(window) = own_window()
+        // SAFETY: the window is this thread's own.
+        && unsafe { SetWindowSubclass(window, Some(watch), 2, 0) }.as_bool()
+    {
+        MAIN_WINDOW.store(window.0 as isize, Relaxed);
+    }
+}
 
-        assert_eq!(extract(&archive).unwrap(), root.join("v1.2 (2)"));
-        assert_eq!(extract(&archive).unwrap(), root.join("v1.2 (3)"));
+pub fn close_requested() -> bool {
+    CLOSE_ASKED.load(std::sync::atomic::Ordering::Relaxed)
+}
 
-        assert_eq!(std::fs::read_to_string(root.join("v1.2").join("nota.txt")).unwrap(), "mío");
-        for name in names {
-            assert_eq!(std::fs::read_to_string(root.join("v1.2 (2)").join(name)).unwrap(), "del zip");
+pub fn stay_open() {
+    CLOSE_ASKED.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn show_window(show: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOW, ShowWindow};
+    if let Some(window) = main_window() {
+        // SAFETY: our own window.
+        let _ = unsafe { ShowWindow(window, if show { SW_SHOW } else { SW_HIDE }) };
+    }
+}
+
+pub fn close_window() {
+    use windows::Win32::{Foundation::{LPARAM, WPARAM}, UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE}};
+    if let Some(window) = main_window() {
+        // SAFETY: our own window.
+        let _ = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+pub fn flash_if_behind() {
+    use windows::Win32::UI::WindowsAndMessaging::{FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx, GetForegroundWindow};
+    let Some(window) = main_window() else { return };
+    // SAFETY: our own window and a structure that outlives the call.
+    unsafe {
+        if GetForegroundWindow() != window {
+            let flash = FLASHWINFO { cbSize: size_of::<FLASHWINFO>() as u32, hwnd: window, dwFlags: FLASHW_TRAY | FLASHW_TIMERNOFG, uCount: 3, dwTimeout: 0 };
+            let _ = FlashWindowEx(&flash);
         }
-        for name in ["A.txt", "Ā.txt"] {
-            assert_eq!(std::fs::read_to_string(root.join("v1.2 (2)").join("carpeta").join(name)).unwrap(), name);
-        }
-
-        let partial = root.join("parcial.zip");
-        assert!(compress(&[root.join("nota.txt"), root.join("no existe.txt")], &root, &partial).is_err());
-        assert!(!partial.exists());
-
-        std::fs::write(root.join("roto.zip"), "no es un zip").unwrap();
-        assert!(extract(&root.join("roto.zip")).is_err());
-        assert!(!root.join("roto").exists());
-        std::fs::copy(&archive, root.join("..zip")).unwrap();
-        assert!(extract(&root.join("..zip")).is_err());
-        std::fs::remove_dir_all(&root).unwrap();
     }
 }

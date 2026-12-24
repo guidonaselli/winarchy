@@ -50,7 +50,7 @@ pub struct Item {
     pub name: String,
     pub dir: bool,
     pub size: u64,
-    modified: Option<SystemTime>,
+    pub modified: Option<SystemTime>,
 }
 
 /// What is going to be packed, listed before starting so its size can be shown.

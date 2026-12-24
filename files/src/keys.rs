@@ -11,12 +11,14 @@ use windows::Win32::{
             CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern, TextPatternRangeEndpoint_End, TextUnit_Character,
             UIA_TextPatternId, UIA_ComboBoxControlTypeId, UIA_CustomControlTypeId, UIA_EditControlTypeId,
             UIA_GroupControlTypeId, UIA_ListControlTypeId, UIA_ListItemControlTypeId, UIA_MenuControlTypeId,
-            UIA_MenuItemControlTypeId, UIA_PaneControlTypeId, UIA_WindowControlTypeId, UIA_CONTROLTYPE_ID,
+            UIA_MenuItemControlTypeId, UIA_PaneControlTypeId, UIA_WindowControlTypeId, UIA_CONTROLTYPE_ID, UIA_AutomationIdPropertyId, UIA_NamePropertyId,
+            TreeScope_Descendants,
         },
         Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT, VK_XBUTTON1, VK_XBUTTON2},
         WindowsAndMessaging::{CallNextHookEx, GetForegroundWindow, GetWindowThreadProcessId, HC_ACTION, SetWindowsHookExW, WH_KEYBOARD},
     },
 };
+use windows::Win32::System::Variant::VARIANT;
 use windows_reactor::CancellationToken;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -65,6 +67,10 @@ pub enum Key {
     Home,
     End,
     Char(char),
+    ExtractHere,
+    ExtractTo,
+    CompressTo,
+    Tab { back: bool },
 }
 
 impl Key {
@@ -82,6 +88,50 @@ pub const ROW_ID: &str = "row";
 static ENTER_AT: AtomicU64 = AtomicU64::new(0);
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 static TABBED: AtomicBool = AtomicBool::new(false);
+static DIALOG_OPEN: AtomicBool = AtomicBool::new(false);
+static MODAL: AtomicBool = AtomicBool::new(false);
+static SWALLOW_UNTIL: AtomicU64 = AtomicU64::new(0);
+
+// XAML moves focus to the first button when a dialog goes away: a second Enter would press "Back" or "Up".
+pub fn set_modal(open: bool, selected: Option<String>) {
+    if MODAL.swap(open, Ordering::Relaxed) && !open {
+        SWALLOW_UNTIL.store(now() + 400, Ordering::Relaxed);
+        clear_tabbed();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            if !MODAL.load(Ordering::Relaxed) {
+                let _ = focus_row(selected.as_deref());
+            }
+        });
+    }
+}
+
+// Enter on a row acts on the selection, so a row is where focus does no harm.
+fn focus_row(selected: Option<&str>) -> windows::core::Result<()> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let automation: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+        let window = GetForegroundWindow();
+        let mut process = 0;
+        GetWindowThreadProcessId(window, Some(&mut process));
+        if process != GetCurrentProcessId() {
+            return Ok(());
+        }
+        let row = automation.CreatePropertyCondition(UIA_AutomationIdPropertyId, &VARIANT::from(ROW_ID))?;
+        let window = automation.ElementFromHandle(window)?;
+        if let Some(name) = selected {
+            let named = automation.CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(name))?;
+            if let Ok(found) = window.FindFirst(TreeScope_Descendants, &automation.CreateAndCondition(&row, &named)?) {
+                return found.SetFocus();
+            }
+        }
+        window.FindFirst(TreeScope_Descendants, &row)?.SetFocus()
+    }
+}
+
+pub fn set_dialog_open(open: bool) {
+    DIALOG_OPEN.store(open, Ordering::Relaxed);
+}
 
 // While the overlay menu is open its keys must pass whatever control holds focus.
 pub fn set_menu_open(open: bool) {
@@ -128,6 +178,9 @@ pub fn install() -> Result<Receiver, String> {
 }
 
 unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 && wparam.0 == 0x0D && now() < SWALLOW_UNTIL.load(Ordering::Relaxed) {
+        return LRESULT(1);
+    }
     let key_down = lparam.0 & (1 << 31) == 0;
     if code == HC_ACTION as i32 && key_down {
         let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
@@ -189,6 +242,7 @@ fn map_key(virtual_key: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Key> 
             0x22 => Some(Key::MoveTabRight),
             0x50 => Some(Key::Palette),
             0x46 => Some(Key::Search),
+            0x45 => Some(Key::ExtractTo),
             _ => None,
         };
     }
@@ -199,6 +253,9 @@ fn map_key(virtual_key: u32, ctrl: bool, shift: bool, alt: bool) -> Option<Key> 
         return Some(Key::DeletePermanently);
     }
     match (virtual_key, ctrl) {
+        (0x45, true) => Some(Key::ExtractHere),
+        (0x4B, true) => Some(Key::CompressTo),
+        (0x09, false) => Some(Key::Tab { back: shift }),
         (0x46, true) => Some(Key::FocusFilter),
         (0x20, true) => Some(Key::QuickLook),
         (0x71, false) => Some(Key::Rename),
@@ -259,6 +316,19 @@ fn resolve(key: Key) -> Option<Key> {
     // Enter and Escape drive the prompt and address fields, so they matter exactly when a text field has focus.
     if matches!(key, Key::Open | Key::Cancel) && focused_kind() == Some(UIA_EditControlTypeId) {
         return Some(if key == Key::Open { Key::Confirm } else { Key::Cancel });
+    }
+    if DIALOG_OPEN.load(Ordering::Relaxed) {
+        // only a Tab that carried focus out of the dialog is anyone's business
+        if matches!(key, Key::Tab { .. }) {
+            std::thread::sleep(Duration::from_millis(30));
+            return focused(|element| unsafe { element.CurrentAutomationId() }).is_some_and(|id| id != crate::archive_view::DIALOG_ID).then_some(key);
+        }
+        // Escape in an open list closes the list, not the dialog
+        if key == Key::Cancel && focused_kind() == Some(UIA_ListItemControlTypeId) {
+            return None;
+        }
+    } else if matches!(key, Key::Tab { .. }) {
+        return None;
     }
     key_allowed(key).then_some(key)
 }
