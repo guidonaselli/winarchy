@@ -41,17 +41,17 @@ format = "[⏱ $duration]($style) "
 disabled = false
 style = "bold {{colors.color1}}"
 
+# sin $version (ni $style en nodejs, que también la pide): cada prompt lanzaría node, python o rustc (~200 ms)
 [python]
 style = "{{colors.color6}}"
-format = "[$symbol$version]($style) "
+format = "[$symbol]($style)"
 
 [nodejs]
-style = "{{colors.color2}}"
-format = "[$symbol$version]($style) "
+format = "[$symbol]({{colors.color2}})"
 
 [rust]
 style = "{{colors.color1}}"
-format = "[$symbol$version]($style) "
+format = "[$symbol]($style)"
 
 [package]
 disabled = true

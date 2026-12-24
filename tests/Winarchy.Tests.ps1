@@ -387,6 +387,12 @@ Describe 'Shell prompt' {
         $template = Get-Content (Join-Path $script:Root 'templates\starship.toml.tpl') -Raw
         $template | Should -Match '(?m)^scan_timeout = 100\s*$'
     }
+
+    It 'does not start node, python or rustc on every prompt' {
+        $template = Get-Content (Join-Path $script:Root 'templates\starship.toml.tpl') -Raw
+        $template | Should -Not -Match '(?m)^format = .*\$version'
+        [regex]::Match($template, '(?ms)^\[nodejs\]\r?\n(.*?)^\[').Groups[1].Value | Should -Match '^format = (?!.*\$style)' -Because 'its $style also asks node for the version'
+    }
 }
 
 Describe 'CI workflow' {
