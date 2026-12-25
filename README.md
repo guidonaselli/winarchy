@@ -74,8 +74,8 @@ delete, or edit a file and send it back. The original is replaced only when the 
   </picture>
 </p>
 
-The shell is a 1.5 MB binary that used 53 MB and 0.38 % of one core where Explorer used 294 MB and 2.58 %. Without Explorer,
-the whole stack holds about 160 MB against 360 MB. The method, the commands and the caveats are in
+The shell is a 2.9 MB binary. Without Explorer, shell, tiling and hotkeys hold about 194 MB, against 360 MB in an earlier
+session with Explorer. The menu opens in 24 ms and a theme applies in 1.4 s. The method, the commands and the caveats are in
 [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ## Also in the box
