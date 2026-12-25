@@ -3,6 +3,17 @@
 - a notch glued to the screen edge (flat on the edge, rounded below) with workspace dots and a clock;
   it opens on hover (120 ms) or `SUPER+I` into a panel with what is left of today's agenda, media controls, the
   weather and only the notes that matter (battery, game mode)
+- two modes, switched live from the Winarchy menu, with a right-click on the clock or an empty part of the island,
+  or with `winarchy bar island dynamic|fixed`:
+  - **dynamic** (default): the full notch while no window is under it; a thin line when one is. It grows back for a
+    meeting, a volume change, a workspace change or the mouse
+  - **fixed**: always visible, on a strip komorebi leaves free (on every monitor). Over a natively maximized window,
+    which ignores that strip, it becomes a line
+- while something is full screen on the island's monitor it hides. 5 min before a meeting it comes back for a few
+  seconds with "Meeting soon" (no title, no sound, no focus), unless game mode or Do Not Disturb is on; turn it off
+  with `{"meeting_notice": false}` in `config/shell/user.json`
+- the dock's icon size is `dock_icon` (16 to 32) in the same file; the far end of the dock's right pill shows the
+  desktop and brings the windows back
 - there is one island, on the monitor Windows marks as main, and its workspaces are the ones of that monitor;
   focusing another screen does not move it. The dock is on every monitor
 - the focused workspace's mark shows its mode (square: tiling, circle: scrolling, triangle: floating); click it to

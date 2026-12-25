@@ -214,6 +214,7 @@ messages! {
     Join => ("Join", "Unirse"),
     NothingElse => ("Nothing else today", "Nada más por hoy"),
     MinutesAgo => ("min ago", "min atrás"),
+    MeetingSoon => ("Meeting soon", "Reunión en breve"),
     OtherProvider => ("Other", "Otro"),
     HelpGoogle => ("On the web: Settings → your calendar → Integrate calendar → Secret address in iCal format.", "En la web: Configuración → tu calendario → Integrar el calendario → Dirección secreta en formato iCal."),
     HelpOutlook => ("On the web: Settings → Calendar → Shared calendars → Publish a calendar → copy the ICS link.", "En la web: Configuración → Calendario → Calendarios compartidos → Publicar un calendario → enlace ICS."),

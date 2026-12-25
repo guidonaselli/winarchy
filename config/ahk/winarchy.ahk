@@ -1776,6 +1776,7 @@ OnMessage(0x7E, (*) => (PalClosed('layout'), SetTimer(HealMonitors, -20000)))   
 OnMessage(DllCall('RegisterWindowMessage', 'str', 'TaskbarCreated', 'uint'), (*) => SetTimer(RefreshWorkArea, -3000))
 OnMessage(0x8000 + 21, (wParam, *) => CycleWorkspaceMode(1, wParam ? wParam - 1 : ''))   ; clic en el modo o en el workspace enfocado de la Isla
 OnMessage(0x8000 + 22, (wParam, *) => SetTimer(ShowLayoutMenu.Bind(wParam ? wParam - 1 : ''), -1))   ; clic derecho en la Isla
+OnMessage(0x8000 + 26, (*) => SetTimer(ShowIslandMenu, -1))
 
 RefreshWorkArea() {
     if hidden := DllCall('FindWindow', 'str', 'komorebi-hidden', 'ptr', 0, 'ptr')
@@ -1855,7 +1856,7 @@ WinarchyText(text) {
         'Horizontal stack', 'Pila horizontal', 'main on top', 'principal arriba',
         'Ultrawide stack', 'Pila ultrapanorámica', 'main in centre', 'principal al centro',
         'Scrolling', 'Desplazamiento', 'scrolling strip', 'tira desplazable', 'Next mode', 'Modo siguiente', 'Floating', 'Flotante', 'windows stay where you put them', 'Las ventanas quedan donde las pongas',
-        'Move to top', 'Mover arriba', 'Move to bottom', 'Mover abajo', 'Toggle transparency', 'Alternar transparencia',
+        'Move to top', 'Mover arriba', 'Move to bottom', 'Mover abajo', 'Toggle transparency', 'Alternar transparencia', 'Dynamic island', 'Isla dinámica', 'Fixed island', 'Isla fija',
         'Lock', 'Bloquear', 'Screensaver', 'Protector de pantalla', 'Sleep', 'Suspender', 'Hibernate', 'Hibernar',
         'Switch user', 'Cambiar de usuario', 'Project', 'Proyectar', 'Sign out', 'Cerrar sesión', 'Restart', 'Reiniciar', 'Shut down', 'Apagar', 'Settings', 'Configuración',
         'Region', 'Región', 'Window', 'Ventana', 'Full screen', 'Pantalla completa',
@@ -2110,7 +2111,21 @@ WinarchyBarItems() {
     return [
         {text:'Move to top',          action:(*)=>Winarchy('bar position top')},
         {text:'Move to bottom',       action:(*)=>Winarchy('bar position bottom')},
-        {text:'Toggle transparency',  action:(*)=>Winarchy('bar transparent')} ]
+        {text:'Toggle transparency',  action:(*)=>Winarchy('bar transparent')},
+        {text:'Dynamic island',       action:(*)=>Winarchy('bar island dynamic')},
+        {text:'Fixed island',         action:(*)=>Winarchy('bar island fixed')} ]
+}
+
+; clic derecho en el reloj o la superficie de la isla
+ShowIslandMenu() {
+    fixed := false
+    try fixed := Trim(FileRead(StateDir "\island"), " `t`r`n") = 'fixed'
+    dynamicText := WinarchyText('Dynamic island'), fixedText := WinarchyText('Fixed island')
+    m := Menu()
+    m.Add(dynamicText, (*) => Winarchy('bar island dynamic'))
+    m.Add(fixedText, (*) => Winarchy('bar island fixed'))
+    m.Check(fixed ? fixedText : dynamicText)
+    m.Show()
 }
 
 WinarchyToolItems() {

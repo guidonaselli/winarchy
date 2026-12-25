@@ -2051,7 +2051,7 @@ fn premultiply(px: &mut [u32]) {
     }
 }
 
-unsafe fn dock_foreground(mon: MonRect) -> Option<Foreground> {
+pub(crate) unsafe fn dock_foreground(mon: MonRect) -> Option<Foreground> {
     let fg = GetForegroundWindow();
     if fg.0.is_null() {
         return None;

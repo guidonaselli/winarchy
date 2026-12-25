@@ -50,6 +50,8 @@ pub struct Theme {
     pub news: serde_json::Value,
     #[serde(default, deserialize_with = "clocks")]
     pub clocks: Vec<ClockCfg>,
+    #[serde(default = "on")]
+    pub meeting_notice: bool,
 }
 
 #[derive(Deserialize, Clone)]
@@ -152,6 +154,7 @@ impl Theme {
             location: None,
             news: serde_json::Value::Null,
             clocks: Vec::new(),
+            meeting_notice: true,
         }
     }
 }

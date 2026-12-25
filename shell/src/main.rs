@@ -33,6 +33,7 @@ mod extras;
 mod rescue;
 mod i18n;
 mod ics;
+mod island;
 mod layout;
 mod menu;
 mod metrics;
@@ -108,6 +109,7 @@ const WM_CMD_DOCK_PIN: u32 = WM_APP + 43;
 const WM_CMD_FOCUS_WINDOW: u32 = WM_APP + 102;
 const WM_EXPAND: u32 = WM_APP + 5;
 const WM_COLLAPSE: u32 = WM_APP + 6;
+const WM_ISLAND_CHECK: u32 = WM_APP + 7;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const EXPAND_SECS: u64 = 6;
 const TIMER_TICK: usize = 1;
@@ -168,11 +170,17 @@ struct State {
     cal_sel: i64,
     countdown: Option<String>,
     countdown_minute: u16,
+    island_mode: island::Mode,
+    under: island::Under,
+    // Lugar de la píldora completa: contra él se busca la ventana de abajo, nunca contra la línea.
+    full: apps::Rect,
+    noticed: i64,
+    notice_until: Option<std::time::Instant>,
 }
 
 impl State {
     unsafe fn new(session_shell: bool, state_dir: PathBuf, theme: Theme, theme_path: PathBuf, scale: f32, (pill, strip): (HWND, HWND), pill_mon: RECT) -> State {
-        State { session_shell, state_dir, theme_mtime: Theme::stamp(&theme_path), theme, theme_path, scale, pill, strip, cur_w: 0.0, vel: 0.0, target_w: 0.0, cur_h: 0.0, vel_h: 0.0, target_h: 0.0, anim_last: None, last_minute: 99, hidden: false, expand_until: None, last_vol: None, osd_until: None, last_ws: Vec::new(), asked: None, flash_title: None, last_label: String::new(), tracking: false, pressed: None, pinned: false, panel: None, panel_shown: None, layout: Layout::default(), pill_mon, layout_sig: layout_sig(), fade: 1.0, was_open: false, osd_p: None, target_p: None, clock_open: false, setup: false, help: 0, cal_ym: (1970, 1), cal_sel: 0, countdown: None, countdown_minute: 99 }
+        State { session_shell, state_dir, theme_mtime: Theme::stamp(&theme_path), theme, theme_path, scale, pill, strip, cur_w: 0.0, vel: 0.0, target_w: 0.0, cur_h: 0.0, vel_h: 0.0, target_h: 0.0, anim_last: None, last_minute: 99, hidden: false, expand_until: None, last_vol: None, osd_until: None, last_ws: Vec::new(), asked: None, flash_title: None, last_label: String::new(), tracking: false, pressed: None, pinned: false, panel: None, panel_shown: None, layout: Layout::default(), pill_mon, layout_sig: layout_sig(), fade: 1.0, was_open: false, osd_p: None, target_p: None, clock_open: false, setup: false, help: 0, cal_ym: (1970, 1), cal_sel: 0, countdown: None, countdown_minute: 99, island_mode: Default::default(), under: Default::default(), full: Default::default(), noticed: 0, notice_until: None }
     }
 }
 
@@ -672,7 +680,13 @@ unsafe fn render_pill(pill: HWND) {
     let need = widest.min(px(PILL_MAX_W, scale)).min((mon.right - mon.left) * 3 / 4);
     let base = layout::bar_width(scale, temp_w, &dots, 0, clock_w);
     let animate = dock::motion_enabled(&theme);
-    let (width, height, animating, strip, label, panel, osd_p) = with(|s| {
+    let weather_open = weather_flyout::is_open();
+    let (width, height, animating, strip, label, panel, osd_p, line) = with(|s| {
+        let top = if flip { mon.bottom - bar_h } else { mon.top };
+        let left = mon.left + (mon.right - mon.left - base) / 2;
+        s.full = (left, top, left + base, top + bar_h);
+        let in_use = live_panel.is_some() || !label.is_empty() || s.tracking || weather_open;
+        let line = island::is_line(s.island_mode, s.under, in_use);
         if live_panel.is_some() != s.was_open {
             s.was_open = live_panel.is_some();
             if s.was_open {
@@ -687,8 +701,9 @@ unsafe fn render_pill(pill: HWND) {
             (None, Some(_)) => layout::progress_band(scale),
             _ => 0,
         };
-        s.target_w = need as f32;
-        s.target_h = (bar_h + extra) as f32;
+        let (min_w, min_h) = if line { (px(island::LINE_W_DIP, scale), px(island::LINE_H_DIP, scale)) } else { (base, bar_h) };
+        s.target_w = if line { min_w } else { need } as f32;
+        s.target_h = if line { min_h } else { bar_h + extra } as f32;
         if let Some(p) = progress {
             let p = p as f32;
             s.target_p = Some(p);
@@ -699,15 +714,15 @@ unsafe fn render_pill(pill: HWND) {
             s.target_p = None;
             s.osd_p = None;
         }
-        if s.cur_w == 0.0 || !animate {
+        if s.cur_w == 0.0 || !animate || line || s.cur_h < bar_h as f32 {
             s.cur_w = s.target_w;
             s.cur_h = s.target_h;
             s.vel = 0.0;
             s.vel_h = 0.0;
             s.fade = 1.0;
         }
-        let width = (s.cur_w.round() as i32).max(base);
-        let height = (s.cur_h.round() as i32).max(bar_h);
+        let width = (s.cur_w.round() as i32).max(min_w);
+        let height = (s.cur_h.round() as i32).max(min_h);
         // Al colapsar se sigue mostrando la última etiqueta y el último panel, recortados, hasta que la caja llega a su tamaño final.
         if !label.is_empty() {
             s.last_label = label;
@@ -719,7 +734,7 @@ unsafe fn render_pill(pill: HWND) {
         }
         let p_anim = matches!((s.osd_p, s.target_p), (Some(c), Some(t)) if (c - t).abs() > 0.005);
         let anim = animate && ((s.cur_w - s.target_w).abs() > 0.5 || (s.cur_h - s.target_h).abs() > 0.5 || s.fade < 1.0 || p_anim);
-        (width, height, anim, s.strip, s.last_label.clone(), s.panel_shown.clone(), s.osd_p)
+        (width, height, anim, s.strip, s.last_label.clone(), s.panel_shown.clone(), s.osd_p, line)
     });
     if animating {
         SetTimer(strip, TIMER_ANIM, 8, None);
@@ -731,6 +746,17 @@ unsafe fn render_pill(pill: HWND) {
     let Some(mut kept) = surface::growing_frame(pill, (width, height)) else { return };
     let (mem, stride) = (kept.dc, kept.size.0);
     let pixels = &mut kept.pixels()[..(stride * height) as usize];
+    if line {
+        let (r, g, b) = rgb(&theme.muted);
+        pixels.fill(0xFF00_0000 | (r as u32) << 16 | (g as u32) << 8 | b as u32);
+        accessibility::publish(pill, tr(K::BarName), (width, height), Vec::new(), None);
+        with(|s| {
+            s.pill_mon = mon;
+            s.layout = Layout { width, height, flip, ..Default::default() };
+        });
+        present(pill, mon, (width, height), flip, theme.opacity, mem);
+        return;
+    }
 
     let bg = rgb(&theme.background);
     let (fg, accent, muted) = (rgb(&theme.foreground), rgb(&theme.accent), rgb(&theme.muted));
@@ -874,13 +900,27 @@ unsafe fn render_pill(pill: HWND) {
         s.pill_mon = mon;
         s.layout = lay;
     });
+    present(pill, mon, (width, height), flip, theme.opacity, mem);
+}
+
+unsafe fn present(pill: HWND, mon: RECT, (width, height): (i32, i32), flip: bool, opacity: f32, mem: HDC) {
     let y = if flip { mon.bottom - height } else { mon.top };
     let pos = POINT { x: mon.left + (mon.right - mon.left - width) / 2, y };
     let size = SIZE { cx: width, cy: height };
     let src = POINT::default();
-    let bf = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: (theme.opacity.clamp(0.0, 1.0) * 255.0) as u8, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() };
+    let bf = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: (opacity.clamp(0.0, 1.0) * 255.0) as u8, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() };
     let _ = UpdateLayeredWindow(pill, None, Some(&pos), Some(&size), mem, Some(&src), COLORREF(0), Some(&bf), ULW_ALPHA);
+}
 
+// Vuelve a mirar el modo elegido y la ventana de abajo; true si cambió algo.
+fn island_check() -> bool {
+    let (full, state_dir) = with(|s| (s.full, s.state_dir.clone()));
+    let next = (island::mode(&state_dir), island::under(full));
+    with(|s| {
+        let changed = (s.island_mode, s.under) != next;
+        (s.island_mode, s.under) = next;
+        changed
+    })
 }
 
 // Resorte críticamente amortiguado sobre el ancho y el alto de la isla; dt real para no depender de la resolución del timer.
@@ -958,7 +998,32 @@ unsafe fn set_taskman(strip: HWND, claim: bool) -> bool {
 }
 
 unsafe fn fullscreen_busy() -> bool {
-    !desktop::is_host_window(GetForegroundWindow()) && matches!(SHQueryUserNotificationState(), Ok(s) if s == QUNS_BUSY || s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE)
+    if desktop::is_host_window(GetForegroundWindow()) {
+        return false;
+    }
+    let r = home_monitor();
+    let monitor = (r.left, r.top, r.right, r.bottom);
+    let busy = matches!(SHQueryUserNotificationState(), Ok(s) if s == QUNS_BUSY || s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE);
+    apps::should_hide(dock::dock_foreground(monitor).as_ref(), monitor, busy)
+}
+
+// A pantalla completa la isla vuelve unos segundos para avisar de la reunión, sin su título ni foco.
+unsafe fn meeting_notice(strip: HWND) {
+    let (state_dir, enabled, told) = with(|s| (s.state_dir.clone(), s.theme.meeting_notice, s.noticed));
+    let now = now_minutes();
+    let events = ics::FEED.lock().unwrap().occurrences(now, now + 6);
+    let Some(start) = island::notice_due(&events, now, told) else { return };
+    if !island::may_interrupt(&state_dir, enabled) {
+        return;
+    }
+    with(|s| {
+        s.noticed = start;
+        s.notice_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(NOTICE_MS as u64));
+    });
+    let title = format!("{} · {} min", tr(K::MeetingSoon), start - now);
+    *pipe::ISLAND.lock().unwrap() = Some(pipe::Island { title: title.clone(), ..Default::default() });
+    with(|s| s.flash_title = Some(title));
+    SetTimer(strip, TIMER_FLASH, NOTICE_MS, None);
 }
 
 // Parte la etiqueta en palabras; las claves en mayúsculas al inicio de un ítem ("CPU", "VOL") y los separadores van atenuados.
@@ -1093,7 +1158,13 @@ unsafe fn tick_inner() {
         });
     }
     let menu = launcher::showing();
-    let busy = if menu { hidden } else { fullscreen_busy() };
+    let full_screen = !menu && fullscreen_busy();
+    if full_screen && with(|s| s.countdown_minute == minute_now) {
+        meeting_notice(with(|s| s.strip));
+    }
+    let announcing = with(|s| s.notice_until.is_some_and(|t| t > std::time::Instant::now()));
+    let busy = if menu { hidden } else { full_screen && !announcing };
+    let shown = hidden && !busy;
     if busy != hidden {
         let _ = ShowWindow(pill, if busy { SW_HIDE } else { SW_SHOWNOACTIVATE });
         with(|s| s.hidden = busy);
@@ -1157,7 +1228,8 @@ unsafe fn tick_inner() {
         // después del dock: Inicio se apoya donde haya quedado
         start::set_theme(theme);
     }
-    if !busy && (reloaded.is_some() || expanding || moved || minute != last) {
+    let changed = !busy && island_check();
+    if !busy && (reloaded.is_some() || expanding || moved || shown || changed || minute != last) {
         with(|s| s.last_minute = minute);
         render_pill(pill);
     }
@@ -1269,6 +1341,12 @@ unsafe extern "system" fn strip_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
             toggle_clock();
             LRESULT(0)
         }
+        WM_ISLAND_CHECK => {
+            if !with(|s| s.hidden) && island_check() {
+                render_pill(with(|s| s.pill));
+            }
+            LRESULT(0)
+        }
         WM_EXPAND => {
             weather_flyout::close();
             with(|s| s.expand_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(EXPAND_SECS)));
@@ -1301,6 +1379,7 @@ unsafe extern "system" fn strip_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
                     SetTimer(h, TIMER_FLASH, FLASH_MS, None);
                 }
             }
+            island_check();
             render_pill(with(|s| s.pill));
             LRESULT(0)
         }
@@ -1468,6 +1547,8 @@ unsafe extern "system" fn pill_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
                     // Un roce al borde de la pantalla no abre la isla: hay que quedarse HOVER_MS.
                     SetTimer(strip, TIMER_HOVER, HOVER_MS, None);
                 }
+                // la línea crece a píldora apenas entra el mouse
+                render_pill(h);
             }
             return LRESULT(0);
         }
@@ -1567,8 +1648,10 @@ unsafe extern "system" fn pill_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         WM_RBUTTONUP => {
             close_weather();
-            if let Some(h) = hit() {
-                switch_workspace(h, true);
+            match hit() {
+                Some(Hit::Clock | Hit::Surface) => komorebi::tell_ahk(komorebi::WM_ISLAND_MENU, 0),
+                Some(h) => switch_workspace(h, true),
+                None => {}
             }
             return LRESULT(0);
         }
@@ -1857,6 +1940,7 @@ fn main() {
         }
         SetTimer(strip, TIMER_TICK, 1000, None);
         komorebi::spawn_ui_watch(pill, root.clone());
+        island::watch(strip, WM_ISLAND_CHECK);
 
         let target = strip.0 as isize;
         let _ = HOST.set(Host { hwnd: target, session_shell, root: root.clone() });

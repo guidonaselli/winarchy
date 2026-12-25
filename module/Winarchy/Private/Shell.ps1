@@ -555,7 +555,7 @@ function Set-WinarchyBar {
     }
     Set-WinarchyFileAtomic -Path (Join-Path (Get-WinarchyStateDir) 'bar') -Value $Name
     # El offset de komorebi depende de la barra activa: se re-renderiza solo komorebi (un theme set completo reiniciaría la shell dos veces).
-    if (Test-Path (Get-WinarchyBarDockPath)) { Update-WinarchyKomorebiRules }
+    if ((Test-Path (Get-WinarchyBarDockPath)) -or (Get-WinarchyIslandMode) -eq 'fixed') { Update-WinarchyKomorebiRules }
     if (Test-WinarchyTask -TaskName 'ahk') {
         Register-WinarchyAutostart
         $inactive = if ($Name -eq 'native') { 'yasb' } else { 'shell' }
