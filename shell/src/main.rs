@@ -1009,11 +1009,15 @@ unsafe fn fullscreen_busy() -> bool {
 
 // A pantalla completa la isla vuelve unos segundos para avisar de la reunión, sin su título ni foco.
 unsafe fn meeting_notice(strip: HWND) {
-    let (state_dir, enabled, told) = with(|s| (s.state_dir.clone(), s.theme.meeting_notice, s.noticed));
+    let (state_dir, enabled, told, showing) = with(|s| (s.state_dir.clone(), s.theme.meeting_notice, s.noticed, s.notice_until.is_some()));
+    if showing {
+        return;
+    }
     let now = now_minutes();
     let events = ics::FEED.lock().unwrap().occurrences(now, now + 6);
     let Some(start) = island::notice_due(&events, now, told) else { return };
-    if !island::may_interrupt(&state_dir, enabled) {
+    let exclusive = matches!(SHQueryUserNotificationState(), Ok(s) if s == QUNS_RUNNING_D3D_FULL_SCREEN);
+    if exclusive || !island::may_interrupt(&state_dir, enabled) {
         return;
     }
     with(|s| {
@@ -1159,7 +1163,7 @@ unsafe fn tick_inner() {
     }
     let menu = launcher::showing();
     let full_screen = !menu && fullscreen_busy();
-    if full_screen && with(|s| s.countdown_minute == minute_now) {
+    if full_screen {
         meeting_notice(with(|s| s.strip));
     }
     let announcing = with(|s| s.notice_until.is_some_and(|t| t > std::time::Instant::now()));
@@ -1246,7 +1250,14 @@ unsafe extern "system" fn strip_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
                 *island = None;
             }
             drop(island);
-            render_pill(with(|s| s.pill));
+            // tras el aviso a pantalla completa se esconde ya: pintar dejaría ver el título de la reunión
+            if with(|s| s.notice_until.take()).is_some() && fullscreen_busy() {
+                let pill = with(|s| s.pill);
+                let _ = ShowWindow(pill, SW_HIDE);
+                with(|s| s.hidden = true);
+            } else {
+                render_pill(with(|s| s.pill));
+            }
             LRESULT(0)
         }
         WM_TIMER if wp.0 == TIMER_HOVER => {

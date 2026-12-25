@@ -4630,7 +4630,7 @@ Describe 'Bar dock' {
         @{ Position = 'top'; Dock = $false; Bar = 'native'; Mode = 'fixed'; Top = 36; Bottom = 38 }
         @{ Position = 'bottom'; Dock = $false; Bar = 'native'; Mode = 'fixed'; Top = 0; Bottom = 38 }
         @{ Position = 'top'; Dock = $true; Bar = 'native'; Mode = 'fixed'; Top = 36; Bottom = 120 }
-        @{ Position = 'bottom'; Dock = $true; Bar = 'native'; Mode = 'fixed'; Top = 81; Bottom = 38 }
+        @{ Position = 'bottom'; Dock = $true; Bar = 'native'; Mode = 'fixed'; Top = 81; Bottom = 119 }
         @{ Position = 'top'; Dock = $false; Bar = 'yasb'; Mode = 'fixed'; Top = 0; Bottom = 2 }
         @{ Position = 'top'; Dock = $false; Bar = 'native'; Mode = 'dynamic'; Top = 0; Bottom = 2 }
     ) {

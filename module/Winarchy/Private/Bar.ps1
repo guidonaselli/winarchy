@@ -86,9 +86,11 @@ function Get-WinarchyDockWorkAreaOffset {
     if ((Get-WinarchyDockMode) -in 'float', 'hide', 'auto') { return [pscustomobject]@{ Top = 0; Bottom = if (Test-WinarchyTaskbarHidden) { 0 } else { 2 } } }
     $dockEdge = if ((Get-WinarchyBarPosition) -eq 'top') { 'bottom' } else { 'top' }
     # Por dip y luego suma, como shell/src/dock.rs: redondear el total difiere hasta 1 px.
+    $dock = (ConvertTo-WinarchyPx 48) + (ConvertTo-WinarchyPx 6)
     [pscustomobject]@{
-        Top    = if ($dockEdge -eq 'top') { (ConvertTo-WinarchyPx 48) + (ConvertTo-WinarchyPx 6) } else { 0 }
-        Bottom = if ($dockEdge -eq 'bottom') { (ConvertTo-WinarchyPx 48) + (ConvertTo-WinarchyPx 6) + (ConvertTo-WinarchyPx 2) } else { 2 }
+        Top    = if ($dockEdge -eq 'top') { $dock } else { 0 }
+        # komorebi resta `bottom` al alto: reservar arriba también va acá
+        Bottom = if ($dockEdge -eq 'top') { $dock + 2 } else { $dock + (ConvertTo-WinarchyPx 2) }
     }
 }
 

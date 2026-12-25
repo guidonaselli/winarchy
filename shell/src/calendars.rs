@@ -109,7 +109,8 @@ fn save(path: &Path, list: &[Calendar]) -> io::Result<()> {
 }
 
 fn change(store: &mut Store, edit: impl FnOnce(&mut Vec<Calendar>)) -> io::Result<()> {
-    let mut list = store.list.clone();
+    // del disco: si al arrancar no se pudo leer, guardar lo de memoria borraría los demás
+    let mut list = load(&store.path).unwrap_or_else(|_| store.list.clone());
     edit(&mut list);
     save(&store.path, &list)?;
     store.list = list;
@@ -208,6 +209,9 @@ mod tests {
         assert!(!raw.windows(7).any(|w| w == b"secreto"), "la URL no queda en texto plano");
         assert_eq!(load(&store.path).unwrap(), store.list);
         assert_eq!(store.list.len(), 1);
+        store.list.clear();
+        change(&mut store, |l| l.push(Calendar { name: "otro".into(), url: "https://a.com/x".into() })).unwrap();
+        assert_eq!(store.list.len(), 2, "lo guardado no se pierde si la memoria quedó vacía");
         std::fs::write(&store.path, b"roto").unwrap();
         change(&mut store, |l| l.clear()).unwrap();
         assert_eq!(std::fs::read(dir.join("calendars.bad")).unwrap(), b"roto");

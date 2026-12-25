@@ -2,8 +2,9 @@
 use crate::apps::Rect;
 use std::path::Path;
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -33,7 +34,6 @@ pub enum Under {
     Maximized,
 }
 
-// `in_use`: hay algo que mostrar (reunión, volumen, aviso, panel) o el mouse está encima.
 // Fija solo cede ante una maximizada, que ignora la franja que komorebi reserva.
 pub fn is_line(mode: Mode, under: Under, in_use: bool) -> bool {
     !in_use && match mode {
@@ -93,7 +93,16 @@ pub fn under(pill: Rect) -> Under {
     let mut all: Vec<HWND> = Vec::new();
     unsafe {
         let _ = EnumWindows(Some(collect), LPARAM(&mut all as *mut _ as isize));
-        under_of(all.into_iter().map(|h| top(h)), pill)
+        let home = MonitorFromPoint(POINT { x: (pill.0 + pill.2) / 2, y: pill.1 }, MONITOR_DEFAULTTONEAREST);
+        under_of(
+            all.into_iter().map(|h| {
+                let w = top(h);
+                // el marco de una maximizada en el monitor de arriba asoma unos px en este
+                let counts = w.counts && (!w.zoomed || MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) == home);
+                Top { counts, ..w }
+            }),
+            pill,
+        )
     }
 }
 
@@ -113,9 +122,9 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _:
     let _ = PostMessageW(HWND(TARGET.load(Ordering::Relaxed) as *mut _), MESSAGE.load(Ordering::Relaxed), WPARAM(0), LPARAM(0));
 }
 
-// Inicio de la reunión de la que corresponde avisar: faltan 5 min o menos y no se avisó todavía.
+// Inicio de la reunión de la que corresponde avisar: faltan 5 min o menos y es posterior a la ya avisada.
 pub fn notice_due(events: &[crate::ics::Event], now: i64, told: i64) -> Option<i64> {
-    events.iter().filter(|e| !e.all_day && e.start > now && e.start <= now + NOTICE_LEAD_MIN && e.start != told).map(|e| e.start).min()
+    events.iter().filter(|e| !e.all_day && e.start > now && e.start <= now + NOTICE_LEAD_MIN && e.start > told).map(|e| e.start).min()
 }
 
 // Con un juego registrado o No molestar no se interrumpe la pantalla completa.
@@ -172,6 +181,8 @@ mod tests {
         assert_eq!(notice_due(&[ev(105, false)], 100, 0), Some(105));
         assert_eq!(notice_due(&[ev(105, false)], 100, 105), None);
         assert_eq!(notice_due(&[ev(105, false), ev(103, false)], 100, 0), Some(103));
+        assert_eq!(notice_due(&[ev(105, false), ev(103, false)], 100, 103), Some(105));
+        assert_eq!(notice_due(&[ev(105, false), ev(103, false)], 100, 105), None);
         assert_eq!(notice_due(&[ev(100, false), ev(103, true)], 100, 0), None);
     }
 
