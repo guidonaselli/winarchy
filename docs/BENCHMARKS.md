@@ -22,7 +22,9 @@ cluster on:
 | `AutoHotkey64` | 24 MB | 8 MB | 275 | 4 | 0.16 |
 | `explorer` (same machine, same window) | 294 MB | 392 MB | 5837 | 199 | 2.58 |
 
-The release binary is 3.0 MB (`opt-level = 3`, LTO, stripped). With `opt-level = "s"` it was 2.1 MB; level 3 paints in 25-55 % less time.
+The table is from an earlier version, with a smaller binary; the current shell is measured in the next section.
+
+The release binary is 2.9 MB (`opt-level = 3`, LTO, stripped). With `opt-level = "s"` it was 2.1 MB; level 3 paints in 25-55 % less time.
 
 ## Session without Explorer (same machine, 2 monitors)
 
@@ -35,7 +37,18 @@ Explorer was stopped with its own clean-exit message and the shell restarted wit
 | `AutoHotkey64` | 14 MB, 0.22 % | 22 MB, 0.0 % |
 | `explorer` | 252 MB, 0.6 % | not running |
 
-The stack without Explorer holds about 160 MB against about 360 MB with it. The shell grows because it then draws the desktop and owns the tray. With the dock set to `hide`, a mouse at the bottom edge revealed it listing the open apps.
+In that run the stack without Explorer held about 160 MB against about 360 MB with it. The shell grows because it then draws the desktop and owns the tray. With the dock set to `hide`, a mouse at the bottom edge revealed it listing the open apps.
+
+Measured again on 2026-12-24 with the current version, in a session shell in use for hours, 30 s window. Explorer was not measured again:
+
+| Process | Working set | Private bytes | CPU (% of one core) |
+|---|---|---|---|
+| `winarchy-shell` | 147 MB | 98 MB | 0.71 |
+| `AutoHotkey64` | 33 MB | 10 MB | 0.0 |
+| `komorebi` | 14 MB | 18 MB | 0.98 |
+| `winarchy-uwphost` (optional, Store apps) | 65 MB | 14 MB | 0.0 |
+
+The first three hold 194 MB, 259 MB with the UWP host. The shell uses more memory than in the first run.
 
 Finding: komorebi in `Cloak` mode aborts when Explorer is absent (`Class not registered`, HRESULT 0x80040154, `MoveContainerToWorkspace`), because `Cloak` goes through Explorer's ImmersiveShell COM server. With the custom shell installed, `komorebi.json` is therefore generated with `window_hiding_behaviour: "Hide"`.
 
@@ -58,16 +71,36 @@ Measured on an i7-13700K with an NVMe disk, Windows 11, Microsoft Defender on. T
 | Zip one 64 MB file, half of it text | **0.17 s** | WinRAR 0.56 s, `tar.exe` 2.76 s, 7-Zip 3.23 s |
 | 7z the small files | **1.70 s** | 7-Zip 2.16 s |
 | Unzip the small files | **0.24 s** | `tar.exe` 0.44 s, 7-Zip 0.84 s |
-| Search every disk, median (p95) | **22 ms (39 ms)** | Everything 51 ms (75 ms) |
-| Memory of the index, working set | **261 MB** | Everything 550 MB |
+| Search every disk, median (p95) | **5 ms (10 ms)** | Everything 51 ms (75 ms) |
+| Memory of the index, working set | **303 MB** | Everything 550 MB |
 
 The archives come out the same size within 2 %, except `tar.exe` with the small files (6 % larger).
 
 - Winarchy loses to 7-Zip by about 25 ms zipping the small files. The archive rows are the median of five rounds (`-Only archive -Rounds 5`).
 - "Windows" is `SHFileOperation`, the copy of the shell, without its window. Winarchy Files uses its own engine from 200 files up.
-- A search is one question with up to 200 answers, asked through each program's own interface, over about 5.5 million names.
+- A search is one question with up to 200 answers, asked through each program's own interface, over about 5.5 million names. The Everything rows come from an earlier run the same day.
 - Winarchy checks an archive before publishing it, and extracts to a hidden folder that takes its name at the end; both are in its times.
 - The copy is timed in a debug build, because its driver is a test.
+
+## Everyday commands
+
+`scripts/Measure-LoadTimes.ps1` times the terminal, the CLI and the last sign-in. `-Theme` applies the current theme again and `-Keys` presses the menu hotkey.
+
+```powershell
+pwsh -NoProfile -File scripts\Measure-LoadTimes.ps1 -Theme -Keys
+```
+
+Same machine, in normal use:
+
+| | Median |
+|---|---|
+| `winarchy theme set`, end to end | 1.36 s (1.16-1.90) |
+| `winarchy doctor` | 263 ms (242-275) |
+| `winarchy theme list` | 23 ms |
+| Menu, from the hotkey to the window | 24 ms (22-40) |
+| Terminal, from launch to the first prompt | 494 ms |
+
+PowerShell alone, without a profile, takes 260-310 ms of the terminal time. One earlier menu run did not open it within 3 s; it did not happen again and the cause is unknown.
 
 ## Hot-path microbenchmarks
 
@@ -95,7 +128,7 @@ tick, new window), never on an idle frame.
   match. In this session Explorer was still running for the files it hosts.
 - The shell figures come from one live session, not a controlled machine. The CPU number is the
   average over the window, so it moves with what the user is doing.
-- Startup time, frame time through GDI/DWM and behavior under mixed-DPI hotplug were not
+- Sign-in time, frame time through GDI/DWM and behavior under mixed-DPI hotplug were not
   measured. They need a harness that drives a clean session; `tests/sandbox/` is the place for it.
 
 ## Windows Sandbox: before and after installing (coexistence mode)

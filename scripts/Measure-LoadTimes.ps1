@@ -52,7 +52,12 @@ function Measure-Menu {
 $cli = @("$root\bin\winarchy.exe", "$root\bin\winarchy.cmd") | Where-Object { Test-Path $_ } | Select-Object -First 1
 $results = @(
     Measure-Median 'pwsh without profile' { & $pwsh -NoLogo -NoProfile -Command exit }
-    Measure-Median 'pwsh with profile' { & $pwsh -NoLogo -Command 'prompt | Out-Null' }
+    Measure-Median 'pwsh -Command with profile' { & $pwsh -NoLogo -Command exit }
+    # con consola propia y oculta: sin ella PowerShell no carga PSReadLine ni el prompt
+    Measure-Median 'terminal to first prompt' {
+        $terminal = Start-Process $pwsh '-NoLogo -NoExit -Command "$null = prompt; [Environment]::Exit(0)"' -WindowStyle Hidden -PassThru
+        if (-not $terminal.WaitForExit(20000)) { $terminal.Kill(); throw 'the terminal showed no prompt' }
+    }
     Measure-Median 'import the module' { & $pwsh -NoLogo -NoProfile -Command "Import-Module '$root\module\Winarchy'" }
     Measure-Median 'theme list, new PowerShell' { & "$root\bin\winarchy.cmd" theme list }
     Measure-Median 'winarchy theme list' { & $cli theme list }

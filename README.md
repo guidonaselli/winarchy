@@ -70,12 +70,12 @@ delete, or edit a file and send it back. The original is replaced only when the 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/img/speed-dark.svg">
-    <img src="docs/img/speed-light.svg" alt="Copying 2,100 small files: Winarchy 0.31 s, robocopy 0.42 s, Windows 12.5 s. Zipping a 64 MB file: Winarchy 0.17 s, WinRAR 0.56 s, tar.exe 2.76 s, 7-Zip 3.23 s. Searching every disk: Winarchy 22 ms, Everything 51 ms. 7z of 2,100 small files: Winarchy 1.70 s, 7-Zip 2.16 s." width="830">
+    <img src="docs/img/speed-light.svg" alt="Copying 2,100 small files: Winarchy 0.31 s, robocopy 0.42 s, Windows 12.5 s. Zipping a 64 MB file: Winarchy 0.17 s, WinRAR 0.56 s, tar.exe 2.76 s, 7-Zip 3.23 s. Searching every disk: Winarchy 5 ms, Everything 51 ms. 7z of 2,100 small files: Winarchy 1.70 s, 7-Zip 2.16 s." width="830">
   </picture>
 </p>
 
-The shell is a 1.5 MB binary that used 53 MB and 0.38 % of one core where Explorer used 294 MB and 2.58 %. Without Explorer,
-the whole stack holds about 160 MB against 360 MB. The method, the commands and the caveats are in
+The shell is a 2.9 MB binary. Without Explorer, shell, tiling and hotkeys hold about 194 MB, against 360 MB in an earlier
+session with Explorer. The menu opens in 24 ms and a theme applies in 1.4 s. The method, the commands and the caveats are in
 [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ## Also in the box

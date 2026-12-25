@@ -9,7 +9,7 @@
 <text x="430" y="104" fill="#9198a1" font-size="13">tar.exe</text><rect x="546" y="90" width="171" height="18" fill="#3d444d"/><text x="725" y="104" fill="#9198a1" font-size="13">2.76 s</text>
 <text x="430" y="132" fill="#9198a1" font-size="13">7-Zip</text><rect x="546" y="118" width="200" height="18" fill="#3d444d"/><text x="754" y="132" fill="#9198a1" font-size="13">3.23 s</text>
 <text x="0" y="194" fill="#e6edf3" font-size="15" font-weight="600">Search every disk</text>
-<text x="0" y="224" fill="#e6edf3" font-size="13">Winarchy</text><rect x="116" y="210" width="86" height="18" fill="#9be63c"/><text x="210" y="224" fill="#e6edf3" font-size="13">22 ms</text>
+<text x="0" y="224" fill="#e6edf3" font-size="13">Winarchy</text><rect x="116" y="210" width="20" height="18" fill="#9be63c"/><text x="144" y="224" fill="#e6edf3" font-size="13">5 ms</text>
 <text x="0" y="252" fill="#9198a1" font-size="13">Everything</text><rect x="116" y="238" width="200" height="18" fill="#3d444d"/><text x="324" y="252" fill="#9198a1" font-size="13">51 ms</text>
 <text x="430" y="194" fill="#e6edf3" font-size="15" font-weight="600">7z 2,100 small files</text>
 <text x="430" y="224" fill="#e6edf3" font-size="13">Winarchy</text><rect x="546" y="210" width="157" height="18" fill="#9be63c"/><text x="711" y="224" fill="#e6edf3" font-size="13">1.70 s</text>
