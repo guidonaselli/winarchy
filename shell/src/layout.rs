@@ -13,13 +13,8 @@ pub const PANEL_W_DIP: i32 = 300;
 const MEDIA_DIP: i32 = 34;
 const WEATHER_DIP: i32 = 24;
 const BTN_DIP: i32 = 28;
-const METER_DIP: i32 = 14;
-const METER_GAP_DIP: i32 = 8;
-const SECTION_GAP_DIP: i32 = 10;
-const CHIP_W_DIP: i32 = 26;
+pub const SECTION_GAP_DIP: i32 = 10;
 const CHIP_H_DIP: i32 = 22;
-const CHIP_GAP_DIP: i32 = 6;
-const MODE_W_DIP: i32 = 64;
 const PANEL_TOP_DIP: i32 = 4;
 const PANEL_BOTTOM_DIP: i32 = 14;
 const PROGRESS_BAND_DIP: i32 = 6;
@@ -27,6 +22,15 @@ const CAL_HEAD_DIP: i32 = 22;
 const CAL_WEEK_DIP: i32 = 14;
 const CAL_CELL_DIP: i32 = 24;
 const AGENDA_LINE_DIP: i32 = 17;
+const JOIN_W_DIP: i32 = 56;
+const AGENDA_ROW_DIP: i32 = 22;
+const AGENDA_JOIN_DIP: i32 = 18;
+pub const TIME_DIP: i32 = 46;
+pub const HERO_BIG_DIP: i32 = 26;
+const HERO_DIP: i32 = 56;
+const HERO_JOIN_DIP: i32 = 22;
+const MANAGE_W_DIP: i32 = 90;
+pub const PROVIDERS: usize = 5;
 
 pub fn px(dip: i32, scale: f32) -> i32 {
     (dip as f32 * scale).round() as i32
@@ -60,16 +64,21 @@ pub enum Hit {
     Next,
     Pin,
     Weather,
-    // Fila de medidor: índice y, si el clic cayó sobre la barra, su fracción 0..1.
-    Meter(usize, Option<f32>),
     Clock,
     Temp,
-    // Botón del modo del workspace (tiling, scrolling, floating): cicla al siguiente.
-    Mode,
     CalPrev,
     CalNext,
     // Celda de la grilla del mes, por índice.
     CalCell(usize),
+    // "Unirse" de la línea de agenda n.
+    Join(usize),
+    HeroJoin,
+    // Abre la vista de calendarios.
+    Manage,
+    Back,
+    Remove(usize),
+    Paste,
+    Provider(usize),
     Surface,
 }
 
@@ -78,13 +87,6 @@ pub struct Item {
     pub r: R,
     pub ws: usize,
     pub focused: bool,
-}
-
-#[derive(Clone, Default, Debug)]
-pub struct Meter {
-    pub label: R,
-    pub track: R,
-    pub value: R,
 }
 
 #[derive(Clone, Default, Debug)]
@@ -97,29 +99,63 @@ pub struct PanelRects {
     pub prev: R,
     pub toggle: R,
     pub next: R,
-    pub meters: Vec<Meter>,
-    pub chips: Vec<Item>,
-    pub mode: R,
     pub notes: R,
+    // La reunión que está por empezar, arriba de todo.
+    pub hero: R,
+    pub hero_join: R,
+    // Borde izquierdo y ancho útil, para los divisores.
+    pub pad: (i32, i32),
     pub cal_title: R,
     pub cal_prev: R,
     pub cal_next: R,
     pub cal_heads: Vec<R>,
     pub cal_cells: Vec<R>,
     pub agenda: Vec<R>,
+    // Paralelo a `agenda`; ancho 0 en las líneas sin enlace.
+    pub join: Vec<R>,
     pub world: R,
+    pub manage: R,
+    pub back: R,
+    pub rows: Vec<R>,
+    pub remove: Vec<R>,
+    pub paste: R,
+    pub status: R,
+    pub providers: Vec<R>,
+    pub help: R,
+}
+
+// Invierte el orden vertical de unas filas sin moverlas de su bloque.
+trait ReverseY {
+    fn reverse_y(&mut self);
+}
+
+impl ReverseY for Vec<R> {
+    fn reverse_y(&mut self) {
+        let ys: Vec<i32> = self.iter().rev().map(|r| r.y).collect();
+        self.iter_mut().zip(ys).for_each(|(r, y)| r.y = y);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct PanelShape {
     pub media: bool,
     pub weather: bool,
-    pub meters: usize,
-    // Panel del reloj: filas de la grilla del mes (0 = no es ese panel) y líneas de agenda.
+    // Panel del reloj: filas de la grilla del mes (0 = no es ese panel).
     pub cal_rows: usize,
     pub agenda: usize,
+    // Bit n: la línea n de la agenda lleva "Unirse".
+    pub joins: u8,
+    // Con reunión cerca: su bloque y si trae enlace.
+    pub hero: Option<bool>,
     // Fila de relojes de otras ciudades bajo la agenda.
     pub world: bool,
+    pub notes: bool,
+    // Vista de calendarios: cuántos hay dados de alta.
+    pub setup: Option<usize>,
+    // Alto mínimo de esa vista: si encoge, el cursor queda afuera y la isla se pliega.
+    pub floor: i32,
+    // Relojes largos: no comparten fila con el enlace.
+    pub wide: bool,
 }
 
 pub struct Inputs<'a> {
@@ -177,17 +213,35 @@ pub fn bar_width(scale: f32, temp_w: i32, dots: &[(usize, bool)], label_w: i32, 
     px(PAD_DIP, scale) * 2 + lead_w(scale, temp_w, dots) + label + clock_w
 }
 
+// Líneas de la ayuda de un proveedor.
+const HELP_LINES: i32 = 3;
+
 pub fn panel_height(scale: f32, shape: PanelShape) -> i32 {
-    if shape.cal_rows > 0 {
-        let fixed = CAL_HEAD_DIP + 2 + CAL_WEEK_DIP + 2 + crate::tune::space(SECTION_GAP_DIP) + PANEL_TOP_DIP + PANEL_BOTTOM_DIP;
-        let world = if shape.world { px(AGENDA_LINE_DIP + crate::tune::space(SECTION_GAP_DIP), scale) } else { 0 };
-        return px(fixed, scale) + shape.cal_rows as i32 * px(CAL_CELL_DIP, scale) + shape.agenda as i32 * px(AGENDA_LINE_DIP, scale) + world;
-    }
     let gap = px(crate::tune::space(SECTION_GAP_DIP), scale);
-    let media = if shape.media { px(MEDIA_DIP, scale) + gap } else { 0 };
-    let weather = if shape.weather { px(WEATHER_DIP, scale) + gap } else { 0 };
-    let meters = if shape.meters > 0 { shape.meters as i32 * px(METER_DIP, scale) + (shape.meters as i32 - 1) * px(crate::tune::space(METER_GAP_DIP), scale) + gap } else { 0 };
-    px(PANEL_TOP_DIP, scale) + media + weather + meters + px(CHIP_H_DIP, scale) + px(PANEL_BOTTOM_DIP, scale)
+    let (line, chip) = (px(AGENDA_LINE_DIP, scale), px(CHIP_H_DIP, scale));
+    let ends = px(PANEL_TOP_DIP, scale) + px(PANEL_BOTTOM_DIP, scale);
+    if let Some(n) = shape.setup {
+        let rows = n as i32 * chip + if n > 0 { gap } else { 0 };
+        return (ends + px(CAL_HEAD_DIP, scale) + 2 + rows + chip + line + chip + gap + HELP_LINES * line).max(shape.floor);
+    }
+    let hero = if shape.hero.is_some() { px(HERO_DIP, scale) } else { 0 };
+    if shape.cal_rows > 0 {
+        let head = px(CAL_HEAD_DIP + 2 + CAL_WEEK_DIP + 2, scale);
+        let agenda = if shape.agenda > 0 { shape.agenda as i32 * px(AGENDA_ROW_DIP, scale) + gap } else { 0 };
+        // sin calendarios, los relojes y el enlace van en filas separadas
+        let foot = line + if shape.world && (shape.agenda == 0 || shape.wide) { line + gap } else { 0 };
+        let next = if hero > 0 { hero + gap } else { 0 };
+        return (ends + next + head + shape.cal_rows as i32 * px(CAL_CELL_DIP, scale) + gap + agenda + foot).max(shape.floor);
+    }
+    let sections = [
+        hero,
+        if shape.agenda > 0 { shape.agenda as i32 * px(AGENDA_ROW_DIP, scale) } else { 0 },
+        if shape.media { px(MEDIA_DIP, scale) } else { 0 },
+        if shape.weather { px(WEATHER_DIP, scale) } else { 0 },
+        if shape.notes { line } else { 0 },
+    ];
+    let shown = sections.iter().filter(|h| **h > 0);
+    (ends + shown.clone().sum::<i32>() + gap * (shown.count() as i32 - 1).max(0)).max(shape.floor)
 }
 
 // Radio de las esquinas de abajo; nunca mayor que la mitad de la altura.
@@ -249,6 +303,25 @@ impl Layout {
         Layout { width: i.width, height: i.height, flip: i.flip, bar_h: bar, temp, dots, label, clock, progress, pin, panel }
     }
 
+    // La línea de agenda y, si tiene enlace, su botón a la derecha.
+    fn agenda_rects(s: f32, p: &mut PanelRects, shape: PanelShape, x: i32, y: i32, w: i32) {
+        let (line, join, jh) = (px(AGENDA_ROW_DIP, s), px(JOIN_W_DIP, s), px(AGENDA_JOIN_DIP, s));
+        for n in 0..shape.agenda {
+            let (row, on) = (y + n as i32 * line, shape.joins & (1 << n) != 0);
+            p.agenda.push(R::new(x, row, w - if on { join + px(SEP_DIP, s) } else { 0 }, line));
+            p.join.push(R::new(x + w - join, row + (line - jh) / 2, if on { join } else { 0 }, jh));
+        }
+    }
+
+    // El orden visual (título arriba) no cambia al pegar la isla abajo: se espeja dentro del panel.
+    fn unflip(p: &mut PanelRects, total: i32, bar: i32) {
+        let one = [&mut p.hero, &mut p.hero_join, &mut p.cal_title, &mut p.cal_prev, &mut p.cal_next, &mut p.world, &mut p.manage, &mut p.back, &mut p.paste, &mut p.status, &mut p.help];
+        let many = p.cal_heads.iter_mut().chain(&mut p.cal_cells).chain(&mut p.agenda).chain(&mut p.join).chain(&mut p.rows).chain(&mut p.remove).chain(&mut p.providers);
+        for r in one.into_iter().chain(many) {
+            r.y = 2 * bar + total - r.y - r.h;
+        }
+    }
+
     fn calendar_rects(s: f32, i: &Inputs, shape: PanelShape, bar: i32) -> PanelRects {
         let (pad, gap) = (px(PAD_DIP, s), px(crate::tune::space(SECTION_GAP_DIP), s));
         let right = i.width - pad;
@@ -256,34 +329,90 @@ impl Layout {
         let col = ((right - pad) / 7).max(0);
         let x0 = pad + (right - pad - 7 * col) / 2;
         let mut y = bar + px(PANEL_TOP_DIP, s);
-        let mut p = PanelRects { cal_title: R::new(pad, y, right - pad - 2 * btn, head), cal_prev: R::new(right - 2 * btn, y, btn, head), cal_next: R::new(right - btn, y, btn, head), ..Default::default() };
-        y += head + 2;
+        let mut p = PanelRects { pad: (pad, right - pad), ..Default::default() };
+        y = Self::hero_rects(s, &mut p, shape, pad, y, right - pad);
+        (p.cal_title, p.cal_prev, p.cal_next) = (R::new(pad, y, right - pad - 2 * btn, head), R::new(right - 2 * btn, y, btn, head), R::new(right - btn, y, btn, head));
+        y += px(CAL_HEAD_DIP + 2, s);
         p.cal_heads = (0..7).map(|c| R::new(x0 + c * col, y, col, week)).collect();
-        y += week + 2;
+        y += px(CAL_WEEK_DIP + 2, s);
         p.cal_cells = (0..shape.cal_rows * 7).map(|n| R::new(x0 + (n % 7) as i32 * col, y + (n / 7) as i32 * cell, col, cell)).collect();
         y += shape.cal_rows as i32 * cell + gap;
-        p.agenda = (0..shape.agenda).map(|n| R::new(pad, y + n as i32 * line, right - pad, line)).collect();
-        if shape.world {
-            p.world = R::new(pad, y + shape.agenda as i32 * line + gap, right - pad, line);
+        Self::agenda_rects(s, &mut p, shape, pad, y, right - pad);
+        if shape.agenda > 0 {
+            y += shape.agenda as i32 * px(AGENDA_ROW_DIP, s) + gap;
         }
-        if i.flip {
-            // El orden visual (título arriba, agenda abajo) no cambia al pegar la isla abajo: se espeja dentro del panel.
-            let total = panel_height(s, shape);
-            for r in [&mut p.cal_title, &mut p.cal_prev, &mut p.cal_next, &mut p.world].into_iter().chain(&mut p.cal_heads).chain(&mut p.cal_cells).chain(&mut p.agenda) {
-                r.y = 2 * bar + total - r.y - r.h;
+        if shape.agenda > 0 && !shape.wide {
+            let manage = px(MANAGE_W_DIP, s);
+            p.world = R::new(pad, y, if shape.world { right - pad - manage } else { 0 }, line);
+            p.manage = R::new(right - manage, y, manage, line);
+        } else {
+            if shape.world {
+                p.world = R::new(pad, y, right - pad, line);
+                y += line + gap;
             }
+            p.manage = R::new(pad, y, right - pad, line);
         }
+        p.pad = (pad, right - pad);
+        p
+    }
+
+    fn hero_rects(s: f32, p: &mut PanelRects, shape: PanelShape, x: i32, y: i32, w: i32) -> i32 {
+        let Some(join) = shape.hero else { return y };
+        let (h, jw, jh) = (px(HERO_DIP, s), px(JOIN_W_DIP, s), px(HERO_JOIN_DIP, s));
+        p.hero = R::new(x, y, w - if join { jw + px(SEP_DIP, s) } else { 0 }, h);
+        // centrado: así el espejado de la isla abajo no lo mueve dentro del bloque
+        p.hero_join = R::new(x + w - jw, y + (h - jh) / 2, if join { jw } else { 0 }, jh);
+        y + h + px(crate::tune::space(SECTION_GAP_DIP), s)
+    }
+
+    fn setup_rects(s: f32, i: &Inputs, count: usize, bar: i32) -> PanelRects {
+        let (pad, gap) = (px(PAD_DIP, s), px(crate::tune::space(SECTION_GAP_DIP), s));
+        let right = i.width - pad;
+        let (head, line, chip, btn) = (px(CAL_HEAD_DIP, s), px(AGENDA_LINE_DIP, s), px(CHIP_H_DIP, s), px(BTN_DIP, s));
+        let mut y = bar + px(PANEL_TOP_DIP, s);
+        let mut p = PanelRects { back: R::new(pad, y, btn, head), cal_title: R::new(pad + btn, y, right - pad - btn, head), ..Default::default() };
+        y += head + 2;
+        for n in 0..count {
+            let row = y + n as i32 * chip;
+            p.rows.push(R::new(pad, row, right - pad - btn, chip));
+            p.remove.push(R::new(right - btn, row, btn, chip));
+        }
+        y += count as i32 * chip + if count > 0 { gap } else { 0 };
+        p.paste = R::new(pad, y, right - pad, chip);
+        y += chip;
+        p.status = R::new(pad, y, right - pad, line);
+        y += line;
+        let each = (right - pad) / PROVIDERS as i32;
+        p.providers = (0..PROVIDERS as i32).map(|n| R::new(pad + n * each, y, each, chip)).collect();
+        y += chip + gap;
+        p.help = R::new(pad, y, right - pad, HELP_LINES * line);
         p
     }
 
     fn panel_rects(s: f32, i: &Inputs, shape: PanelShape, bar: i32) -> PanelRects {
-        if shape.cal_rows > 0 {
-            return Self::calendar_rects(s, i, shape, bar);
+        if shape.setup.is_some() || shape.cal_rows > 0 {
+            let mut p = match shape.setup {
+                Some(n) => Self::setup_rects(s, i, n, bar),
+                None => Self::calendar_rects(s, i, shape, bar),
+            };
+            if i.flip {
+                Self::unflip(&mut p, panel_height(s, shape), bar);
+            }
+            return p;
         }
         let (pad, gap) = (px(PAD_DIP, s), px(crate::tune::space(SECTION_GAP_DIP), s));
         let right = i.width - pad;
         let mut y = bar + px(PANEL_TOP_DIP, s);
-        let mut p = PanelRects::default();
+        let mut p = PanelRects { pad: (pad, right - pad), ..Default::default() };
+        y = Self::hero_rects(s, &mut p, shape, pad, y, right - pad);
+        if shape.agenda > 0 {
+            Self::agenda_rects(s, &mut p, shape, pad, y, right - pad);
+            if i.flip {
+                p.agenda.reverse_y();
+                p.join.reverse_y();
+            }
+            y += shape.agenda as i32 * px(AGENDA_ROW_DIP, s) + gap;
+        }
         if shape.media {
             let (mh, bw) = (px(MEDIA_DIP, s), px(BTN_DIP, s));
             p.next = R::new(right - bw, y, bw, mh);
@@ -304,28 +433,9 @@ impl Layout {
             p.weather_range = R::new(right - px(90, s), y, px(90, s), wh);
             y += wh + gap;
         }
-        let (mh, label_w, g) = (px(METER_DIP, s), px(34, s), px(crate::tune::space(METER_GAP_DIP), s));
-        for _ in 0..shape.meters {
-            let track_h = px(6, s);
-            p.meters.push(Meter {
-                label: R::new(pad, y, label_w, mh),
-                track: R::new(pad + label_w + g, y + (mh - track_h) / 2, right - label_w - (pad + label_w + g) - g, track_h),
-                value: R::new(right - label_w, y, label_w, mh),
-            });
-            y += mh + g;
+        if shape.notes {
+            p.notes = R::new(pad, y, right - pad, px(AGENDA_LINE_DIP, s));
         }
-        if shape.meters > 0 {
-            y += gap - g;
-        }
-        let (cw, ch, cg) = (px(CHIP_W_DIP, s), px(CHIP_H_DIP, s), px(CHIP_GAP_DIP, s));
-        let mut x = pad;
-        for &(ws, focused) in i.dots {
-            p.chips.push(Item { r: R::new(x, y, cw, ch), ws, focused });
-            x += cw + cg;
-        }
-        p.mode = R::new(x, y, px(MODE_W_DIP, s), ch);
-        x += p.mode.w + cg;
-        p.notes = R::new(x + gap - cg, y, right - (x + gap - cg), ch);
         p
     }
 
@@ -350,6 +460,9 @@ impl Layout {
             return Some(Hit::Clock);
         }
         if let Some(p) = &self.panel {
+            if p.hero_join.w > 0 && p.hero_join.contains(x, y) {
+                return Some(Hit::HeroJoin);
+            }
             for (r, h) in [(p.cal_prev, Hit::CalPrev), (p.cal_next, Hit::CalNext)] {
                 if r.w > 0 && r.contains(x, y) {
                     return Some(h);
@@ -363,19 +476,17 @@ impl Layout {
                     return Some(h);
                 }
             }
-            if let Some(c) = p.chips.iter().find(|c| c.r.contains(x, y)) {
-                return Some(Hit::Workspace(c.ws));
-            }
-            if p.mode.w > 0 && p.mode.contains(x, y) {
-                return Some(Hit::Mode);
-            }
             if p.weather.w > 0 && p.weather.contains(x, y) {
                 return Some(Hit::Weather);
             }
-            for (n, m) in p.meters.iter().enumerate() {
-                if R::new(m.label.x, m.label.y, m.value.x + m.value.w - m.label.x, m.label.h).contains(x, y) {
-                    let on_track = x >= m.track.x && x < m.track.x + m.track.w;
-                    return Some(Hit::Meter(n, on_track.then(|| (x - m.track.x) as f32 / m.track.w.max(1) as f32)));
+            for (rects, hit) in [(&p.join, Hit::Join as fn(usize) -> Hit), (&p.remove, Hit::Remove), (&p.providers, Hit::Provider)] {
+                if let Some(n) = rects.iter().position(|r| r.w > 0 && r.contains(x, y)) {
+                    return Some(hit(n));
+                }
+            }
+            for (r, h) in [(p.back, Hit::Back), (p.manage, Hit::Manage), (p.paste, Hit::Paste)] {
+                if r.w > 0 && r.contains(x, y) {
+                    return Some(h);
                 }
             }
         }
@@ -403,8 +514,6 @@ pub fn switch(hit: Hit, reported: usize, right: bool, asked: Option<usize>) -> O
         (Hit::Workspace(i), false) => Some(Switch::Focus(i)),
         // repetir el foco sobre lo ya confirmado le quitaría el menú abierto
         (Hit::Workspace(i), true) => Some(Switch::LayoutMenu((i != reported || i != focused).then_some(i))),
-        (Hit::Mode, false) => Some(Switch::CycleMode),
-        (Hit::Mode, true) => Some(Switch::LayoutMenu(None)),
         _ => None,
     }
 }
@@ -483,8 +592,6 @@ mod tests {
         assert_eq!(switch(Hit::Workspace(2), 1, false, None), Some(Focus(2)));
         assert_eq!(switch(Hit::Workspace(1), 1, true, None), Some(LayoutMenu(None)));
         assert_eq!(switch(Hit::Workspace(2), 1, true, None), Some(LayoutMenu(Some(2))));
-        assert_eq!(switch(Hit::Mode, 1, false, None), Some(CycleMode));
-        assert_eq!(switch(Hit::Mode, 1, true, None), Some(LayoutMenu(None)));
         assert_eq!(switch(Hit::Clock, 1, true, None), None);
         // segundo clic de un doble clic, con komorebi atrasado o ya al día
         assert_eq!(switch(Hit::Workspace(2), 1, false, Some(2)), None);
@@ -507,33 +614,64 @@ mod tests {
     }
 
     #[test]
-    fn panel_controls_and_chips_are_hit() {
-        let shape = PanelShape { media: true, weather: true, meters: 3, ..Default::default() };
+    fn panel_controls_are_hit() {
+        let shape = PanelShape { media: true, weather: true, agenda: 2, joins: 0b10, notes: true, ..Default::default() };
         let l = inputs(false, Some(shape), &[(0, true), (1, false)]);
         let p = l.panel.as_ref().unwrap();
         assert_eq!(l.hit(p.toggle.x + 2, p.toggle.y + 2), Some(Hit::Toggle));
         assert_eq!(l.hit(p.prev.x + 2, p.prev.y + 2), Some(Hit::Prev));
         assert_eq!(l.hit(p.next.x + 2, p.next.y + 2), Some(Hit::Next));
-        let c = &p.chips[1];
-        assert_eq!(l.hit(c.r.x + 2, c.r.y + 2), Some(Hit::Workspace(1)));
-        assert_eq!(l.hit(p.mode.x + 2, p.mode.y + 2), Some(Hit::Mode));
-        assert!(c.r.x + c.r.w <= p.mode.x && p.mode.x + p.mode.w <= p.notes.x);
         assert_eq!(l.hit(p.title.x + 2, p.title.y + 2), Some(Hit::Surface));
         assert_eq!(l.hit(l.pin.x + 2, l.pin.y + 2), Some(Hit::Pin));
         assert_eq!(l.hit(p.weather.x + 2, p.weather.y + 2), Some(Hit::Weather));
-        let m = &p.meters[1];
-        assert_eq!(l.hit(m.label.x + 1, m.label.y + 1), Some(Hit::Meter(1, None)));
-        assert_eq!(l.hit(m.track.x, m.track.y), Some(Hit::Meter(1, Some(0.0))));
-        match l.hit(m.track.x + m.track.w / 2, m.track.y) {
-            Some(Hit::Meter(1, Some(f))) => assert!((f - 0.5).abs() < 0.02),
-            other => panic!("{other:?}"),
-        }
+        assert_eq!((p.join[0].w, l.hit(p.join[1].x + 2, p.join[1].y + 2)), (0, Some(Hit::Join(1))));
+        assert!(p.agenda[1].x + p.agenda[1].w <= p.join[1].x);
         assert!(l.pin.x + l.pin.w <= l.clock.x && l.label.x + l.label.w <= l.pin.x);
     }
 
     #[test]
+    fn todays_first_event_stays_on_top_when_the_island_is_at_the_bottom() {
+        let shape = PanelShape { agenda: 3, joins: 0b001, ..Default::default() };
+        let l = inputs(true, Some(shape), &[]);
+        let p = l.panel.as_ref().unwrap();
+        let (first, last) = (l.place(p.agenda[0]), l.place(p.agenda[2]));
+        assert!(first.y < last.y);
+        let join = l.place(p.join[0]);
+        assert_eq!((join.y - first.y, l.hit(join.x + 2, join.y + 2)), ((first.h - join.h) / 2, Some(Hit::Join(0))));
+    }
+
+    #[test]
+    fn the_calendar_setup_hits_every_control_and_stays_inside() {
+        for (scale, flip) in [(1.0, false), (1.5, true)] {
+            let shape = PanelShape { setup: Some(2), ..Default::default() };
+            let (width, height) = (px(PANEL_W_DIP, scale), bar_h(scale) + panel_height(scale, shape));
+            let l = Layout::new(&Inputs { scale, width, height, flip, clock_w: px(40, scale), temp_w: 0, dots: &[], panel: Some(shape) });
+            let p = l.panel.as_ref().unwrap();
+            let at = |r: R| {
+                let r = l.place(r);
+                assert!(r.x >= 0 && r.x + r.w <= width && r.y >= 0 && r.y + r.h <= height, "{r:?} fuera de {width}x{height}");
+                l.hit(r.x + 2, r.y + 2)
+            };
+            assert_eq!(at(p.back), Some(Hit::Back));
+            assert_eq!(at(p.remove[1]), Some(Hit::Remove(1)));
+            assert_eq!(at(p.paste), Some(Hit::Paste));
+            assert_eq!(at(p.providers[4]), Some(Hit::Provider(4)));
+            assert_eq!(at(p.help), Some(Hit::Surface));
+            assert!(l.place(p.cal_title).y < l.place(p.help).y);
+        }
+    }
+
+    #[test]
+    fn the_calendar_setup_is_never_shorter_than_the_view_it_replaces() {
+        let month = panel_height(1.0, PanelShape { cal_rows: 5, agenda: 3, world: true, ..Default::default() });
+        let setup = PanelShape { setup: Some(0), floor: month, ..Default::default() };
+        assert!(panel_height(1.0, PanelShape { floor: 0, ..setup }) < month);
+        assert_eq!(panel_height(1.0, setup), month);
+    }
+
+    #[test]
     fn flip_mirrors_hit_testing_and_placement() {
-        let shape = PanelShape { media: true, weather: true, meters: 2, ..Default::default() };
+        let shape = PanelShape { media: true, weather: true, ..Default::default() };
         let l = inputs(true, Some(shape), &[(0, true)]);
         let p = l.panel.as_ref().unwrap();
         let placed = l.place(p.toggle);
@@ -545,12 +683,12 @@ mod tests {
     fn everything_stays_inside_the_box_at_any_scale() {
         for scale in [1.0, 1.5, 2.0] {
             let dots = [(0, false), (1, true), (2, false)];
-            let shape = Some(PanelShape { media: true, weather: true, meters: 3, ..Default::default() });
+            let shape = Some(PanelShape { media: true, weather: true, agenda: 3, joins: 0b111, notes: true, hero: Some(true), ..Default::default() });
             let width = px(PANEL_W_DIP, scale);
             let height = bar_h(scale) + panel_height(scale, shape.unwrap());
             let l = Layout::new(&Inputs { scale, width, height, flip: false, clock_w: px(40, scale), temp_w: 0, dots: &dots, panel: shape });
             let p = l.panel.as_ref().unwrap();
-            let rects = [p.title, p.artist, p.weather, p.weather_title, p.weather_range, p.prev, p.toggle, p.next, p.mode, p.notes, l.clock].into_iter().chain(p.chips.iter().map(|c| c.r)).chain(p.meters.iter().flat_map(|m| [m.label, m.track, m.value]));
+            let rects = [p.title, p.artist, p.weather, p.weather_title, p.weather_range, p.prev, p.toggle, p.next, p.notes, p.hero, p.hero_join, l.clock].into_iter().chain(p.agenda.iter().chain(&p.join).copied());
             for r in rects {
                 assert!(r.x >= 0 && r.w >= 0 && r.x + r.w <= width && r.y >= 0 && r.y + r.h <= height, "{r:?} fuera de {width}x{height} a {scale}");
             }
@@ -560,13 +698,13 @@ mod tests {
 
     #[test]
     fn calendar_panel_hits_cells_and_stays_inside_in_both_orientations() {
-        for (scale, flip) in [(1.0, false), (1.0, true), (1.5, true)] {
-            let shape = PanelShape { cal_rows: 5, agenda: 3, world: true, ..Default::default() };
+        for (scale, flip, hero, agenda) in [(1.0, false, None, 3), (1.0, true, Some(true), 3), (1.5, true, None, 0), (1.5, false, Some(false), 3)] {
+            let shape = PanelShape { cal_rows: 5, agenda, world: true, hero, ..Default::default() };
             let width = px(PANEL_W_DIP, scale);
             let height = bar_h(scale) + panel_height(scale, shape);
             let l = Layout::new(&Inputs { scale, width, height, flip, clock_w: px(40, scale), temp_w: 0, dots: &[(0, true)], panel: Some(shape) });
             let p = l.panel.as_ref().unwrap();
-            assert_eq!((p.cal_cells.len(), p.cal_heads.len(), p.agenda.len()), (35, 7, 3));
+            assert_eq!((p.cal_cells.len(), p.cal_heads.len(), p.agenda.len()), (35, 7, agenda));
             for (n, c) in p.cal_cells.iter().enumerate() {
                 let r = l.place(*c);
                 assert_eq!(l.hit(r.x + 2, r.y + 2), Some(Hit::CalCell(n)), "celda {n} flip={flip}");
@@ -575,20 +713,25 @@ mod tests {
             assert_eq!(l.hit(n.x + 2, n.y + 2), Some(Hit::CalNext));
             let pv = l.place(p.cal_prev);
             assert_eq!(l.hit(pv.x + 2, pv.y + 2), Some(Hit::CalPrev));
-            for r in [p.cal_title, p.cal_prev, p.cal_next, p.world].into_iter().chain(p.cal_heads.iter().copied()).chain(p.cal_cells.iter().copied()).chain(p.agenda.iter().copied()) {
+            if hero == Some(true) {
+                let j = l.place(p.hero_join);
+                assert_eq!(l.hit(j.x + 2, j.y + 2), Some(Hit::HeroJoin));
+                assert!(l.place(p.hero).y < l.place(p.cal_title).y, "la reunión queda arriba del mes");
+            }
+            for r in [p.hero, p.hero_join, p.cal_title, p.cal_prev, p.cal_next, p.world, p.manage].into_iter().chain(p.cal_heads.iter().copied()).chain(p.cal_cells.iter().copied()).chain(p.agenda.iter().copied()).filter(|r| r.w > 0) {
                 let r = l.place(r);
                 assert!(r.x >= 0 && r.x + r.w <= width && r.y >= 0 && r.y + r.h <= height, "{r:?} fuera de {width}x{height}");
             }
-            let (first, last) = (l.place(p.cal_title), l.place(*p.agenda.last().unwrap()));
-            assert!(first.y < last.y, "el título queda arriba de la agenda en flip={flip}");
+            let last = l.place(p.agenda.last().copied().unwrap_or(p.manage));
+            assert!(l.place(p.cal_title).y < last.y, "el título queda arriba de la agenda en flip={flip}");
         }
     }
 
     #[test]
     fn panel_grows_with_its_sections() {
-        let base = panel_height(1.0, PanelShape { media: false, weather: false, meters: 0, ..Default::default() });
-        assert!(panel_height(1.0, PanelShape { media: true, weather: false, meters: 0, ..Default::default() }) > base);
-        assert!(panel_height(1.0, PanelShape { media: false, weather: false, meters: 2, ..Default::default() }) > base);
-        assert!(panel_height(1.0, PanelShape { media: false, weather: true, meters: 0, ..Default::default() }) > base);
+        let base = panel_height(1.0, PanelShape::default());
+        for shape in [PanelShape { media: true, ..Default::default() }, PanelShape { agenda: 1, ..Default::default() }, PanelShape { weather: true, ..Default::default() }, PanelShape { notes: true, ..Default::default() }] {
+            assert!(panel_height(1.0, shape) > base, "{shape:?}");
+        }
     }
 }

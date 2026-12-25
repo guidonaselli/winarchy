@@ -11,8 +11,8 @@ mod dock_drop;
 mod dock_menu;
 mod dock_recent;
 mod dock_thumb;
-mod brightness;
 mod calendar;
+mod calendars;
 mod clipboard;
 mod cluster;
 mod power;
@@ -33,6 +33,7 @@ mod extras;
 mod rescue;
 mod i18n;
 mod ics;
+mod island;
 mod layout;
 mod menu;
 mod metrics;
@@ -108,7 +109,7 @@ const WM_CMD_DOCK_PIN: u32 = WM_APP + 43;
 const WM_CMD_FOCUS_WINDOW: u32 = WM_APP + 102;
 const WM_EXPAND: u32 = WM_APP + 5;
 const WM_COLLAPSE: u32 = WM_APP + 6;
-const WM_BRIGHTNESS: u32 = WM_APP + 7;
+const WM_ISLAND_CHECK: u32 = WM_APP + 7;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const EXPAND_SECS: u64 = 6;
 const TIMER_TICK: usize = 1;
@@ -162,15 +163,25 @@ struct State {
     osd_p: Option<f32>,
     target_p: Option<f32>,
     clock_open: bool,
+    // Vista de calendarios dentro del panel del reloj, y el proveedor cuya ayuda muestra.
+    setup: bool,
+    panel_floor: i32,
+    help: usize,
     cal_ym: (i64, u32),
     cal_sel: i64,
     countdown: Option<String>,
     countdown_minute: u16,
+    island_mode: island::Mode,
+    under: island::Under,
+    // Lugar de la píldora completa: contra él se busca la ventana de abajo, nunca contra la línea.
+    full: apps::Rect,
+    noticed: Vec<i64>,
+    notice_until: Option<std::time::Instant>,
 }
 
 impl State {
     unsafe fn new(session_shell: bool, state_dir: PathBuf, theme: Theme, theme_path: PathBuf, scale: f32, (pill, strip): (HWND, HWND), pill_mon: RECT) -> State {
-        State { session_shell, state_dir, theme_mtime: Theme::stamp(&theme_path), theme, theme_path, scale, pill, strip, cur_w: 0.0, vel: 0.0, target_w: 0.0, cur_h: 0.0, vel_h: 0.0, target_h: 0.0, anim_last: None, last_minute: 99, hidden: false, expand_until: None, last_vol: None, osd_until: None, last_ws: Vec::new(), asked: None, flash_title: None, last_label: String::new(), tracking: false, pressed: None, pinned: false, panel: None, panel_shown: None, layout: Layout::default(), pill_mon, layout_sig: layout_sig(), fade: 1.0, was_open: false, osd_p: None, target_p: None, clock_open: false, cal_ym: (1970, 1), cal_sel: 0, countdown: None, countdown_minute: 99 }
+        State { session_shell, state_dir, theme_mtime: Theme::stamp(&theme_path), theme, theme_path, scale, pill, strip, cur_w: 0.0, vel: 0.0, target_w: 0.0, cur_h: 0.0, vel_h: 0.0, target_h: 0.0, anim_last: None, last_minute: 99, hidden: false, expand_until: None, last_vol: None, osd_until: None, last_ws: Vec::new(), asked: None, flash_title: None, last_label: String::new(), tracking: false, pressed: None, pinned: false, panel: None, panel_shown: None, layout: Layout::default(), pill_mon, layout_sig: layout_sig(), fade: 1.0, was_open: false, osd_p: None, target_p: None, clock_open: false, setup: false, panel_floor: 0, help: 0, cal_ym: (1970, 1), cal_sel: 0, countdown: None, countdown_minute: 99, island_mode: Default::default(), under: Default::default(), full: Default::default(), noticed: Vec::new(), notice_until: None }
     }
 }
 
@@ -179,9 +190,50 @@ impl State {
 struct Panel {
     media: Option<extras::Media>,
     weather: Option<extras::Weather>,
-    meters: Vec<(Meter, u32, String)>,
     notes: String,
     cal: Option<CalView>,
+    today: Vec<AgendaLine>,
+    setup: Option<SetupView>,
+    floor: i32,
+    // alto que tenía con el bloque grande: al vencer no se achica bajo el puntero
+    held: i32,
+    next: Option<Hero>,
+}
+
+#[derive(Clone)]
+struct Hero {
+    when: String,
+    title: String,
+    range: String,
+    join: Option<String>,
+}
+
+#[derive(Clone, Default)]
+struct AgendaLine {
+    time: String,
+    title: String,
+    join: Option<String>,
+    // La que está en curso o sigue; las terminadas van apagadas.
+    next: bool,
+    past: bool,
+}
+
+impl AgendaLine {
+    fn text(&self) -> String {
+        match self.time.as_str() {
+            "" => self.title.clone(),
+            // el guion de la columna no dice nada leído en voz alta
+            ALL_DAY => format!("{}  {}", tr(K::AllDay), self.title),
+            time => format!("{time}  {}", self.title),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct SetupView {
+    names: Vec<String>,
+    status: String,
+    help: usize,
 }
 
 // Panel del reloj: mes con marcas de días con eventos y la agenda del día elegido.
@@ -193,7 +245,7 @@ struct CalView {
     today: Option<u32>,
     sel: Option<u32>,
     marks: Vec<bool>,
-    agenda: Vec<String>,
+    agenda: Vec<AgendaLine>,
     world: String,
 }
 
@@ -215,6 +267,7 @@ fn dock_change(previous: bool, current: bool) -> DockChange {
 }
 
 const AGENDA_LINES: usize = 3;
+const ALL_DAY: &str = "—";
 pub(crate) struct Host {
     hwnd: isize,
     pub(crate) session_shell: bool,
@@ -276,6 +329,7 @@ pub(crate) unsafe fn toggle_clock() {
     close_weather();
     with(|s| {
         s.clock_open = !s.clock_open;
+        (s.setup, s.help, s.panel_floor) = (false, 0, 0);
         s.fade = 0.0;
         if s.clock_open {
             let today = calendar::now_local().0;
@@ -300,7 +354,7 @@ unsafe fn toggle_weather(pill: HWND) {
     let (strip, mon, scale, theme) = with(|s| {
         s.expand_until = None;
         s.panel = None;
-        s.clock_open = false;
+        (s.clock_open, s.setup) = (false, false);
         (s.strip, s.pill_mon, s.scale, s.theme.clone())
     });
     let _ = KillTimer(strip, TIMER_HOVER);
@@ -349,7 +403,7 @@ fn short(s: &str, max: usize) -> String {
     if s.chars().count() <= max { s.to_string() } else { format!("{}…", s.chars().take(max - 1).collect::<String>()) }
 }
 
-fn calendar_view(ym: (i64, u32), sel: i64, configured: bool, world: String) -> CalView {
+fn calendar_view(ym: (i64, u32), sel: i64, configured: bool, world: String, hero: Option<&ics::Event>) -> CalView {
     use calendar::{days_from_civil, days_in_month, MIN_DAY};
     let (rows, cells) = calendar::month_grid(ym.0, ym.1);
     let first = days_from_civil(ym.0, ym.1, 1);
@@ -361,17 +415,14 @@ fn calendar_view(ym: (i64, u32), sel: i64, configured: bool, world: String) -> C
             marks[(d - first + 1) as usize] = true;
         }
     }
-    let day_events = feed.occurrences(sel * MIN_DAY, (sel + 1) * MIN_DAY);
-    let line = |e: &ics::Event| {
-        let when = if e.all_day { tr(K::AllDay).to_string() } else { let m = e.start.rem_euclid(MIN_DAY); format!("{:02}:{:02}", m / 60, m % 60) };
-        format!("{when}  {}", short(&e.title, 34))
-    };
-    let agenda = match (configured, day_events.len()) {
-        (false, _) => vec![tr(K::NoCalendar).to_string()],
-        (true, 0) => vec![tr(K::NoEvents).to_string()],
-        (true, n) if n <= AGENDA_LINES => day_events.iter().map(line).collect(),
-        (true, n) => day_events.iter().take(AGENDA_LINES - 1).map(line).chain(std::iter::once(format!("+{} {}", n - (AGENDA_LINES - 1), tr(K::More)))).collect(),
-    };
+    let mut day_events = feed.occurrences(sel * MIN_DAY, (sel + 1) * MIN_DAY);
+    let count = day_events.len();
+    day_events.retain(|e| hero.is_none_or(|h| h != e));
+    let empty = if day_events.len() < count { K::NothingElse } else { K::NoEvents };
+    let mut agenda = if configured { agenda_lines(&day_events, empty, now_minutes()) } else { Vec::new() };
+    if hero.is_some() {
+        unmark(&mut agenda);
+    }
     CalView {
         title: format!("{} {}", i18n::month_name(ym.1, lang()), ym.0),
         rows,
@@ -384,40 +435,225 @@ fn calendar_view(ym: (i64, u32), sel: i64, configured: bool, world: String) -> C
     }
 }
 
-fn clock_view() -> Option<CalView> {
-    let (open, ym, sel, configured, clocks) = with(|s| (s.clock_open, s.cal_ym, s.cal_sel, !s.theme.calendar.is_empty(), s.theme.clocks.clone()));
-    open.then(|| calendar_view(ym, sel, configured, world::line(&clocks)))
+// con el bloque grande arriba, una segunda marca compite con él
+fn unmark(lines: &mut [AgendaLine]) {
+    lines.iter_mut().for_each(|l| l.next = false);
 }
 
-// Aviso en la barra cuando una reunión empieza en <= 15 min.
-fn countdown() -> Option<String> {
+// Hasta AGENDA_LINES; lo que sobra se cuenta en la última.
+fn agenda_lines(events: &[ics::Event], empty: K, now: i64) -> Vec<AgendaLine> {
     use calendar::MIN_DAY;
-    let (day, min) = calendar::now_local();
-    let now = day * MIN_DAY + min as i64;
-    let feed = ics::FEED.lock().unwrap();
-    let e = feed.occurrences(now, now + 16).into_iter().find(|e| !e.all_day && e.start >= now && e.start <= now + 15)?;
-    let left = e.start - now;
-    Some(if left == 0 { format!("{} · {}", short(&e.title, 28), tr(K::Now)) } else { format!("{} · {left} min", short(&e.title, 28)) })
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Meter {
-    Vol,
-    Bri,
-}
-
-impl Meter {
-    fn name(self) -> &'static str {
-        tr(match self {
-            Meter::Vol => K::Vol,
-            Meter::Bri => K::Bri,
+    let ended = |e: &ics::Event| e.end.max(e.start + 1) <= now;
+    // solo el día de hoy tiene una "siguiente"
+    let is_next = |e: &ics::Event| !e.all_day && e.end > now && e.start.div_euclid(MIN_DAY) <= now.div_euclid(MIN_DAY);
+    // si no entran y falta algo, lo ya pasado cede el lugar
+    let mut spare = if events.iter().any(is_next) { events.len().saturating_sub(AGENDA_LINES) } else { 0 };
+    let mut events: Vec<&ics::Event> = events
+        .iter()
+        .filter(|e| {
+            let hide = spare > 0 && !e.all_day && ended(e);
+            spare -= usize::from(hide);
+            !hide
         })
+        .collect();
+    if events.len() > AGENDA_LINES && events.iter().any(|e| !ended(e)) {
+        events.sort_by_key(|e| e.all_day);
     }
+    let next = events.iter().position(|e| is_next(e));
+    let line = |(n, e): (usize, &&ics::Event)| {
+        let time = if e.all_day { ALL_DAY.to_string() } else { clock_of(e.start) };
+        AgendaLine { time, title: e.title.clone(), join: e.join.clone().filter(|_| !ended(e)), next: next == Some(n), past: ended(e) }
+    };
+    let plain = |title| AgendaLine { title, ..Default::default() };
+    let all = events.iter().enumerate().map(line);
+    match events.len() {
+        0 => vec![plain(tr(empty).to_string())],
+        n if n <= AGENDA_LINES => all.collect(),
+        n => all.take(AGENDA_LINES - 1).chain([plain(format!("+{} {}", n - (AGENDA_LINES - 1), tr(K::More)))]).collect(),
+    }
+}
+
+fn clock_of(minutes: i64) -> String {
+    let m = minutes.rem_euclid(calendar::MIN_DAY);
+    format!("{:02}:{:02}", m / 60, m % 60)
+}
+
+// De hoy, lo que no terminó.
+fn today_events(mut events: Vec<ics::Event>, now: i64) -> Vec<ics::Event> {
+    events.retain(|e| e.end.max(e.start + 1) > now);
+    events
+}
+
+fn now_minutes() -> i64 {
+    let (day, min) = calendar::now_local();
+    day * calendar::MIN_DAY + min as i64
+}
+
+fn today_view(hero: Option<&ics::Event>) -> Vec<AgendaLine> {
+    use calendar::MIN_DAY;
+    if calendars::list().is_empty() {
+        return Vec::new();
+    }
+    let now = now_minutes();
+    let start = now - now.rem_euclid(MIN_DAY);
+    let mut events = ics::FEED.lock().unwrap().occurrences(start, start + MIN_DAY);
+    events.retain(|e| hero.is_none_or(|h| h != e));
+    let mut lines = agenda_lines(&today_events(events, now), K::NothingElse, now);
+    if hero.is_some() {
+        unmark(&mut lines);
+    }
+    lines
+}
+
+fn status_text(status: calendars::Status) -> String {
+    use calendars::{Problem, Status};
+    match status {
+        Status::Checking => tr(K::Checking).into(),
+        Status::Added(n) => format!("{} {n}", tr(K::Added)),
+        Status::Failed(Problem::NotALink) => tr(K::NotALink).into(),
+        Status::Failed(Problem::Unreachable) => tr(K::Unreachable).into(),
+        Status::Failed(Problem::NotACalendar) => tr(K::NotACalendar).into(),
+        Status::NotSaved => tr(K::NotSaved).into(),
+    }
+}
+
+// La descarga va en su hilo; el resultado se avisa también en la isla, que el panel pudo cerrarse.
+fn add_calendar(text: String) {
+    use calendars::Status;
+    if *calendars::STATUS.lock().unwrap() == Some(Status::Checking) {
+        return;
+    }
+    let set = |status| *calendars::STATUS.lock().unwrap() = Some(status);
+    set(Status::Checking);
+    std::thread::spawn(move || {
+        let status = match calendars::check(&text, ics::download) {
+            Ok((calendar, count)) => match calendars::add(calendar) {
+                Ok(()) => {
+                    ics::refresh_now();
+                    Status::Added(count)
+                }
+                Err(_) => Status::NotSaved,
+            },
+            Err(problem) => Status::Failed(problem),
+        };
+        set(status);
+        notify(&status_text(status));
+    });
+}
+
+fn setup_view(help: usize) -> SetupView {
+    SetupView {
+        names: calendars::list().into_iter().map(|c| c.name).collect(),
+        status: calendars::STATUS.lock().unwrap().map(status_text).unwrap_or_default(),
+        help,
+    }
+}
+
+const PROVIDER_NAMES: [(&str, K); layout::PROVIDERS] = [("Google", K::HelpGoogle), ("Outlook", K::HelpOutlook), ("iCloud", K::HelpIcloud), ("Todoist", K::HelpTodoist), ("", K::HelpOther)];
+
+fn provider_name(n: usize) -> &'static str {
+    match PROVIDER_NAMES[n].0 {
+        "" => tr(K::OtherProvider),
+        name => name,
+    }
+}
+
+fn clock_view() -> Option<Panel> {
+    let (open, setup, help, ym, sel, clocks) = with(|s| (s.clock_open, s.setup, s.help, s.cal_ym, s.cal_sel, s.theme.clocks.clone()));
+    if !open {
+        return None;
+    }
+    let mut panel = Panel { media: None, weather: None, notes: String::new(), cal: None, today: Vec::new(), setup: None, floor: 0, held: 0, next: None };
+    // con la isla abajo, achicarse al volver también dejaría el puntero afuera
+    if with(|s| setup || s.theme.position == "bottom") {
+        panel.floor = with(|s| s.panel_floor);
+    }
+    if setup {
+        panel.setup = Some(setup_view(help));
+    } else {
+        let next = upcoming();
+        panel.cal = Some(calendar_view(ym, sel, !calendars::list().is_empty(), world::line(&clocks), next.as_ref()));
+        panel.next = next.map(|e| hero_of(&e, now_minutes()));
+    }
+    Some(panel)
+}
+
+// Caracteres de relojes que entran al lado del enlace de calendarios.
+const WORLD_FIT: usize = 27;
+
+fn keep_height(prev: Option<&Panel>, new: &mut Panel, scale: f32) {
+    if let (None, Some(p)) = (&new.next, prev) {
+        new.held = if p.next.is_some() { layout::panel_height(scale, p.shape()) } else { p.held };
+    }
+}
+
+// Aviso en la barra desde 15 min antes hasta 10 después del inicio; manda la que está por empezar.
+fn near_event(events: &[ics::Event], now: i64) -> Option<&ics::Event> {
+    let near: Vec<&ics::Event> = events.iter().filter(|e| !e.all_day && e.start >= now - 10 && e.start <= now + 15 && (e.start >= now || e.end > now)).collect();
+    near.iter().filter(|e| e.start >= now).min_by_key(|e| e.start).or_else(|| near.iter().max_by_key(|e| e.start)).copied()
+}
+
+fn countdown_label(events: &[ics::Event], now: i64) -> Option<String> {
+    let e = near_event(events, now)?;
+    let (title, left) = (short(&e.title, 28), e.start - now);
+    Some(match left {
+        0 => format!("{title} · {}", tr(K::Now)),
+        1.. => format!("{title} · {left} min"),
+        _ => format!("{title} · {} {}", -left, tr(K::MinutesAgo)),
+    })
+}
+
+fn hero_of(e: &ics::Event, now: i64) -> Hero {
+    let left = e.start - now;
+    let when = match left {
+        0 => tr(K::Now).to_string(),
+        1.. => format!("{} {left} min", tr(K::In)),
+        _ => format!("{} {}", -left, tr(K::MinutesAgo)),
+    };
+    Hero { when, title: e.title.clone(), range: format!("{} – {}", clock_of(e.start), clock_of(e.end)), join: e.join.clone() }
+}
+
+// La reunión del bloque grande: la misma ventana que el aviso de la barra.
+fn upcoming() -> Option<ics::Event> {
+    if calendars::list().is_empty() {
+        return None;
+    }
+    let now = now_minutes();
+    let events = ics::FEED.lock().unwrap().occurrences(now - 10, now + 16);
+    near_event(&events, now).cloned()
+}
+
+fn countdown() -> Option<String> {
+    let now = now_minutes();
+    let events = ics::FEED.lock().unwrap().occurrences(now - 10, now + 16);
+    countdown_label(&events, now)
+}
+
+// Solo llega un `https` que sacó el parser del feed; en otro hilo porque ShellExecute puede tardar.
+fn open_link(url: String) {
+    std::thread::spawn(move || unsafe {
+        let url = widestr(&url);
+        windows::Win32::UI::Shell::ShellExecuteW(None, windows::core::w!("open"), PCWSTR(url.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+    });
 }
 
 impl Panel {
     fn shape(&self) -> PanelShape {
-        PanelShape { media: self.media.is_some(), weather: self.weather.is_some(), meters: self.meters.len(), cal_rows: self.cal.as_ref().map_or(0, |c| c.rows), agenda: if self.cal.is_some() { AGENDA_LINES } else { 0 }, world: self.cal.as_ref().is_some_and(|c| !c.world.is_empty()) }
+        let agenda = self.cal.as_ref().map_or(&self.today, |c| &c.agenda);
+        PanelShape {
+            media: self.media.is_some(),
+            weather: self.weather.is_some(),
+            cal_rows: self.cal.as_ref().map_or(0, |c| c.rows),
+            // El mes reserva siempre las mismas líneas para que no salte al cambiar de día.
+            agenda: if self.cal.is_some() && !agenda.is_empty() { AGENDA_LINES } else { agenda.len() },
+            hero: self.next.as_ref().map(|h| h.join.is_some()),
+            joins: agenda.iter().enumerate().fold(0, |bits, (n, l)| bits | (u8::from(l.join.is_some()) << n)),
+            world: self.cal.as_ref().is_some_and(|c| !c.world.is_empty()),
+            notes: !self.notes.is_empty(),
+            setup: self.setup.as_ref().map(|s| s.names.len()),
+            floor: self.floor.max(self.held),
+            wide: self.cal.as_ref().is_some_and(|c| c.world.chars().count() > WORLD_FIT),
+        }
     }
 }
 
@@ -537,14 +773,16 @@ unsafe fn render_pill(pill: HWND) {
     let glyphs = Font { family: "Segoe MDL2 Assets", px: px(14, scale), weight: text::REGULAR };
     let width_of = |s: &str| text::measure(s, font.family, font.px, font.weight, 0, DT_SINGLELINE).0;
     let clock_w = width_of(&clock_text);
+    // con el aviso a pantalla completa no se dibuja nada que lleve el título de una reunión
+    let notice = with(|s| s.notice_until.is_some());
     let island = pipe::ISLAND.lock().unwrap().clone()
-        .or_else(|| with(|s| s.countdown.clone()).map(|title| pipe::Island { title, ..Default::default() }));
+        .or_else(|| with(|s| s.countdown.clone()).filter(|_| !notice).map(|title| pipe::Island { title, ..Default::default() }));
     let label = island.as_ref().map(|i| if i.detail.is_empty() { i.title.clone() } else { format!("{}  {}", i.title, i.detail) }).unwrap_or_default();
     let label_w = width_of(&label);
     let focused_ws = komorebi::on((mon.left, mon.top)).map(|(_, w)| w).unwrap_or_default();
     let dots: Vec<(usize, bool)> = focused_ws.occupied.iter().enumerate().filter(|(i, o)| **o || *i == focused_ws.focused).map(|(i, _)| (i, i == focused_ws.focused)).collect();
     let progress = island.as_ref().and_then(|i| i.progress);
-    let live_panel = with(|s| s.panel.clone());
+    let live_panel = with(|s| s.panel.clone()).filter(|_| !notice);
     let temp = extras::WEATHER.lock().unwrap().as_ref().map(|w| format!("{}°", w.temp)).unwrap_or_default();
     let temp_w = width_of(&temp);
     let need_raw = layout::bar_width(scale, temp_w, &dots, label_w, clock_w) + if live_panel.is_some() { layout::pin_w(scale) } else { 0 };
@@ -552,7 +790,13 @@ unsafe fn render_pill(pill: HWND) {
     let need = widest.min(px(PILL_MAX_W, scale)).min((mon.right - mon.left) * 3 / 4);
     let base = layout::bar_width(scale, temp_w, &dots, 0, clock_w);
     let animate = dock::motion_enabled(&theme);
-    let (width, height, animating, strip, label, panel, osd_p) = with(|s| {
+    let weather_open = weather_flyout::is_open();
+    let (width, height, animating, strip, label, panel, osd_p, line) = with(|s| {
+        let top = if flip { mon.bottom - bar_h } else { mon.top };
+        let left = mon.left + (mon.right - mon.left - base) / 2;
+        s.full = (left, top, left + base, top + bar_h);
+        let in_use = live_panel.is_some() || !label.is_empty() || s.tracking || weather_open;
+        let line = island::is_line(s.island_mode, s.under, in_use);
         if live_panel.is_some() != s.was_open {
             s.was_open = live_panel.is_some();
             if s.was_open {
@@ -567,8 +811,9 @@ unsafe fn render_pill(pill: HWND) {
             (None, Some(_)) => layout::progress_band(scale),
             _ => 0,
         };
-        s.target_w = need as f32;
-        s.target_h = (bar_h + extra) as f32;
+        let (min_w, min_h) = if line { (px(island::LINE_W_DIP, scale), px(island::LINE_H_DIP, scale)) } else { (base, bar_h) };
+        s.target_w = if line { min_w } else { need } as f32;
+        s.target_h = if line { min_h } else { bar_h + extra } as f32;
         if let Some(p) = progress {
             let p = p as f32;
             s.target_p = Some(p);
@@ -579,27 +824,27 @@ unsafe fn render_pill(pill: HWND) {
             s.target_p = None;
             s.osd_p = None;
         }
-        if s.cur_w == 0.0 || !animate {
+        if s.cur_w == 0.0 || notice || !animate || line || s.cur_h < bar_h as f32 {
             s.cur_w = s.target_w;
             s.cur_h = s.target_h;
             s.vel = 0.0;
             s.vel_h = 0.0;
             s.fade = 1.0;
         }
-        let width = (s.cur_w.round() as i32).max(base);
-        let height = (s.cur_h.round() as i32).max(bar_h);
+        let width = (s.cur_w.round() as i32).max(min_w);
+        let height = (s.cur_h.round() as i32).max(min_h);
         // Al colapsar se sigue mostrando la última etiqueta y el último panel, recortados, hasta que la caja llega a su tamaño final.
         if !label.is_empty() {
             s.last_label = label;
         } else if width <= base {
             s.last_label.clear();
         }
-        if live_panel.is_none() && height as f32 <= s.target_h + 1.0 {
+        if live_panel.is_none() && (notice || height as f32 <= s.target_h + 1.0) {
             s.panel_shown = None;
         }
         let p_anim = matches!((s.osd_p, s.target_p), (Some(c), Some(t)) if (c - t).abs() > 0.005);
         let anim = animate && ((s.cur_w - s.target_w).abs() > 0.5 || (s.cur_h - s.target_h).abs() > 0.5 || s.fade < 1.0 || p_anim);
-        (width, height, anim, s.strip, s.last_label.clone(), s.panel_shown.clone(), s.osd_p)
+        (width, height, anim, s.strip, s.last_label.clone(), s.panel_shown.clone(), s.osd_p, line)
     });
     if animating {
         SetTimer(strip, TIMER_ANIM, 8, None);
@@ -611,6 +856,17 @@ unsafe fn render_pill(pill: HWND) {
     let Some(mut kept) = surface::growing_frame(pill, (width, height)) else { return };
     let (mem, stride) = (kept.dc, kept.size.0);
     let pixels = &mut kept.pixels()[..(stride * height) as usize];
+    if line {
+        let (r, g, b) = rgb(&theme.muted);
+        pixels.fill(0xFF00_0000 | (r as u32) << 16 | (g as u32) << 8 | b as u32);
+        accessibility::publish(pill, tr(K::BarName), (width, height), Vec::new(), None);
+        with(|s| {
+            s.pill_mon = mon;
+            s.layout = Layout { width, height, flip, ..Default::default() };
+        });
+        present(pill, mon, (width, height), flip, theme.opacity, mem);
+        return;
+    }
 
     let bg = rgb(&theme.background);
     let (fg, accent, muted) = (rgb(&theme.foreground), rgb(&theme.accent), rgb(&theme.muted));
@@ -640,7 +896,9 @@ unsafe fn render_pill(pill: HWND) {
     if temp_w > 0 {
         draw_text(pixels, canvas, font, &temp, lay.place(lay.temp), muted, DT_CENTER | DT_VCENTER);
     }
-    if !label.is_empty() && lay.label.w > 0 {
+    // el aviso de la barra repetiría el bloque grande; su ancho se conserva
+    let repeated = panel.as_ref().is_some_and(|p| p.next.is_some()) && pipe::ISLAND.lock().unwrap().is_none();
+    if !label.is_empty() && lay.label.w > 0 && !repeated {
         let clip = lay.place(lay.label);
         if need_raw > need && width >= need {
             draw_text(pixels, canvas, font, &label, clip, fg, DT_VCENTER);
@@ -668,14 +926,6 @@ unsafe fn render_pill(pill: HWND) {
             draw_text(pixels, canvas, font, &w.title(lang()), lay.place(pr.weather_title), fg, DT_VCENTER);
             draw_text(pixels, canvas, small, &w.range(), lay.place(pr.weather_range), muted, DT_VCENTER | DT_RIGHT);
         }
-        let track = tint(bg, fg, 0.12);
-        for (m, (name, pct, value)) in pr.meters.iter().zip(&p.meters) {
-            draw_text(pixels, canvas, small, name.name(), lay.place(m.label), muted, DT_VCENTER);
-            draw_text(pixels, canvas, small, value, lay.place(m.value), fg, DT_VCENTER | DT_RIGHT);
-            let t = lay.place(m.track);
-            fill_round(pixels, stride, height, t, t.h / 2, track, bg);
-            fill_round(pixels, stride, height, R { w: t.w * (*pct).min(100) as i32 / 100, ..t }, t.h / 2, accent, track);
-        }
         if let Some(cv) = &p.cal {
             draw_text(pixels, canvas, font, &cv.title, lay.place(pr.cal_title), fg, DT_VCENTER);
             draw_text(pixels, canvas, glyphs, "\u{E76B}", lay.place(pr.cal_prev), muted, DT_CENTER | DT_VCENTER);
@@ -701,22 +951,91 @@ unsafe fn render_pill(pill: HWND) {
                     fill_round(pixels, stride, height, dot_r, dot / 2, if is_today { bg } else { accent }, if is_today { accent } else if cv.sel == Some(day) { sel_bg } else { bg });
                 }
             }
-            for (line, r) in cv.agenda.iter().zip(&pr.agenda) {
-                draw_text(pixels, canvas, small, line, lay.place(*r), fg, DT_VCENTER);
-            }
             draw_text(pixels, canvas, small, &cv.world, lay.place(pr.world), muted, DT_VCENTER);
+            let none = cv.agenda.is_empty();
+            let manage = if none { K::AddCalendar } else { K::Calendars };
+            draw_text(pixels, canvas, small, tr(manage), lay.place(pr.manage), accent, DT_VCENTER | if none { DT_LEFT } else { DT_RIGHT });
+        }
+        // divisores a mitad del espacio entre bloques
+        let rule = tint(bg, fg, 0.10);
+        let above = |pixels: &mut [u32], r: R| {
+            let r = lay.place(r);
+            if r.h > 0 {
+                let y = r.y - px(tune::space(layout::SECTION_GAP_DIP), scale) / 2;
+                fill_round(pixels, stride, height, R { x: pr.pad.0, y, w: pr.pad.1, h: px(1, scale) }, 0, rule, bg);
+            }
+        };
+        if p.cal.is_some() {
+            if p.next.is_some() {
+                above(pixels, pr.cal_title);
+            }
+            above(pixels, pr.agenda.iter().copied().min_by_key(|r| lay.place(*r).y).unwrap_or_default());
+            above(pixels, if pr.world.h > 0 { pr.world } else { pr.manage });
+        } else {
+            let top = |rs: &[R]| rs.iter().copied().filter(|r| r.h > 0).min_by_key(|r| lay.place(*r).y);
+            let sections = [top(&[pr.hero]), top(&pr.agenda), top(&[pr.prev]).or(top(&[pr.weather_title]))];
+            let first = sections.iter().flatten().map(|r| lay.place(*r).y).min();
+            for r in sections.into_iter().flatten().filter(|r| Some(lay.place(*r).y) != first) {
+                above(pixels, r);
+            }
+        }
+        if let Some(h) = &p.next {
+            let r = lay.place(pr.hero);
+            let big = themed(theme.font_size + 9, text::BOLD);
+            let top = px(layout::HERO_BIG_DIP, scale);
+            let half = (r.h - top) / 2;
+            draw_text(pixels, canvas, big, &h.when, R { h: top, ..r }, accent, DT_VCENTER);
+            draw_text(pixels, canvas, font, &h.title, R { y: r.y + top, h: half, ..r }, fg, DT_VCENTER);
+            draw_text(pixels, canvas, small, &h.range, R { y: r.y + top + half, h: half, ..r }, muted, DT_VCENTER);
+            if pr.hero_join.w > 0 {
+                let j = lay.place(pr.hero_join);
+                fill_round(pixels, stride, height, j, j.h / 2, accent, bg);
+                draw_text(pixels, canvas, small, tr(K::Join), j, bg, DT_CENTER | DT_VCENTER);
+            }
         }
         let chip_bg = tint(bg, fg, 0.07);
-        for c in &pr.chips {
-            let r = lay.place(c.r);
-            fill_round(pixels, stride, height, r, px(7, scale), if c.focused { accent } else { chip_bg }, bg);
-            draw_text(pixels, canvas, small, &(c.ws + 1).to_string(), r, if c.focused { bg } else { muted }, DT_CENTER | DT_VCENTER);
+        let agenda = p.cal.as_ref().map_or(&p.today, |c| &c.agenda);
+        let strong = themed((theme.font_size - 2).max(9), text::BOLD);
+        for ((line, r), join) in agenda.iter().zip(&pr.agenda).zip(&pr.join) {
+            let mut r = lay.place(*r);
+            if line.next {
+                let bar = R { x: r.x - px(7, scale), y: r.y + px(3, scale), w: px(2, scale), h: r.h - px(6, scale) };
+                fill_round(pixels, stride, height, bar, 0, accent, bg);
+            }
+            if !line.time.is_empty() {
+                let w = px(layout::TIME_DIP, scale).min(r.w);
+                draw_text(pixels, canvas, small, &line.time, R { w, ..r }, if line.next { accent } else { muted }, DT_VCENTER);
+                r = R { x: r.x + w, w: r.w - w, ..r };
+            }
+            let dim = line.past || (line.time.is_empty() && line.join.is_none());
+            draw_text(pixels, canvas, if line.next { strong } else { small }, &line.title, r, if dim { muted } else { fg }, DT_VCENTER);
+            if join.w > 0 {
+                let r = lay.place(*join);
+                fill_round(pixels, stride, height, r, r.h / 2, accent, bg);
+                draw_text(pixels, canvas, small, tr(K::Join), r, bg, DT_CENTER | DT_VCENTER);
+            }
         }
-        let mode_r = lay.place(pr.mode);
-        fill_round(pixels, stride, height, mode_r, px(7, scale), chip_bg, bg);
-        let mode = focused_ws.mode;
-        draw_text(pixels, canvas, small, mode_label(mode), mode_r, fg, DT_CENTER | DT_VCENTER);
-        draw_text(pixels, canvas, small, &p.notes, lay.place(pr.notes), muted, DT_VCENTER | DT_RIGHT);
+        if let Some(sv) = &p.setup {
+            draw_text(pixels, canvas, glyphs, "\u{E76B}", lay.place(pr.back), muted, DT_CENTER | DT_VCENTER);
+            draw_text(pixels, canvas, font, tr(K::Calendars), lay.place(pr.cal_title), fg, DT_VCENTER);
+            for ((name, row), remove) in sv.names.iter().zip(&pr.rows).zip(&pr.remove) {
+                draw_text(pixels, canvas, small, name, lay.place(*row), fg, DT_VCENTER);
+                draw_text(pixels, canvas, glyphs, "\u{E711}", lay.place(*remove), muted, DT_CENTER | DT_VCENTER);
+            }
+            let paste = lay.place(pr.paste);
+            fill_round(pixels, stride, height, paste, px(7, scale), chip_bg, bg);
+            draw_text(pixels, canvas, small, tr(K::PasteLink), paste, accent, DT_CENTER | DT_VCENTER);
+            draw_text(pixels, canvas, small, &sv.status, lay.place(pr.status), muted, DT_VCENTER);
+            for (n, r) in pr.providers.iter().enumerate() {
+                let r = lay.place(*r);
+                if n == sv.help {
+                    fill_round(pixels, stride, height, r, px(7, scale), chip_bg, bg);
+                }
+                draw_text(pixels, canvas, small, provider_name(n), r, if n == sv.help { fg } else { muted }, DT_CENTER | DT_VCENTER);
+            }
+            text::draw(pixels, canvas, lay.place(pr.help), tr(PROVIDER_NAMES[sv.help].1), small.family, small.px, small.weight, muted, DT_WORDBREAK);
+        }
+        draw_text(pixels, canvas, small, &p.notes, lay.place(pr.notes), muted, DT_VCENTER);
     }
     let fade = with(|s| s.fade);
     if fade < 1.0 && panel.is_some() {
@@ -743,13 +1062,27 @@ unsafe fn render_pill(pill: HWND) {
         s.pill_mon = mon;
         s.layout = lay;
     });
+    present(pill, mon, (width, height), flip, theme.opacity, mem);
+}
+
+unsafe fn present(pill: HWND, mon: RECT, (width, height): (i32, i32), flip: bool, opacity: f32, mem: HDC) {
     let y = if flip { mon.bottom - height } else { mon.top };
     let pos = POINT { x: mon.left + (mon.right - mon.left - width) / 2, y };
     let size = SIZE { cx: width, cy: height };
     let src = POINT::default();
-    let bf = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: (theme.opacity.clamp(0.0, 1.0) * 255.0) as u8, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() };
+    let bf = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: (opacity.clamp(0.0, 1.0) * 255.0) as u8, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() };
     let _ = UpdateLayeredWindow(pill, None, Some(&pos), Some(&size), mem, Some(&src), COLORREF(0), Some(&bf), ULW_ALPHA);
+}
 
+// Vuelve a mirar el modo elegido y la ventana de abajo; true si cambió algo.
+fn island_check() -> bool {
+    let (full, state_dir) = with(|s| (s.full, s.state_dir.clone()));
+    let next = (island::mode(&state_dir), island::under(full));
+    with(|s| {
+        let changed = (s.island_mode, s.under) != next;
+        (s.island_mode, s.under) = next;
+        changed
+    })
 }
 
 // Resorte críticamente amortiguado sobre el ancho y el alto de la isla; dt real para no depender de la resolución del timer.
@@ -827,7 +1160,39 @@ unsafe fn set_taskman(strip: HWND, claim: bool) -> bool {
 }
 
 unsafe fn fullscreen_busy() -> bool {
-    !desktop::is_host_window(GetForegroundWindow()) && matches!(SHQueryUserNotificationState(), Ok(s) if s == QUNS_BUSY || s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE)
+    if desktop::is_host_window(GetForegroundWindow()) {
+        return false;
+    }
+    let r = home_monitor();
+    let monitor = (r.left, r.top, r.right, r.bottom);
+    let busy = matches!(SHQueryUserNotificationState(), Ok(s) if s == QUNS_BUSY || s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE);
+    apps::should_hide(dock::dock_foreground(monitor).as_ref(), monitor, busy)
+}
+
+// A pantalla completa la isla vuelve unos segundos para avisar de la reunión, sin su título ni foco.
+unsafe fn meeting_notice(strip: HWND) {
+    let (state_dir, enabled, told, showing) = with(|s| (s.state_dir.clone(), s.theme.meeting_notice, s.noticed.clone(), s.notice_until.is_some()));
+    if showing {
+        return;
+    }
+    let now = now_minutes();
+    let events = ics::FEED.lock().unwrap().occurrences(now, now + 6);
+    let Some(start) = island::notice_due(&events, now, &told) else { return };
+    let exclusive = matches!(SHQueryUserNotificationState(), Ok(s) if s == QUNS_RUNNING_D3D_FULL_SCREEN);
+    if exclusive || !island::may_interrupt(&state_dir, enabled) {
+        return;
+    }
+    with(|s| {
+        s.noticed.retain(|t| *t > now);
+        s.noticed.push(start);
+        s.notice_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(NOTICE_MS as u64));
+    });
+    let title = format!("{} · {} min", tr(K::MeetingSoon), start - now);
+    *pipe::ISLAND.lock().unwrap() = Some(pipe::Island { title: title.clone(), ..Default::default() });
+    with(|s| s.flash_title = Some(title));
+    SetTimer(strip, TIMER_FLASH, NOTICE_MS, None);
+    // antes de mostrarla: el dibujo anterior puede llevar el título
+    render_pill(with(|s| s.pill));
 }
 
 // Parte la etiqueta en palabras; las claves en mayúsculas al inicio de un ítem ("CPU", "VOL") y los separadores van atenuados.
@@ -882,32 +1247,6 @@ fn volume_osd(now: std::time::Instant) -> Option<bool> {
     })
 }
 
-fn volume_meter((level, muted): (u32, bool)) -> (Meter, u32, String) {
-    (Meter::Vol, if muted { 0 } else { level }, if muted { tr(K::MuteValue).into() } else { format!("{level}%") })
-}
-
-fn replace_volume_meter(meters: &mut [(Meter, u32, String)], volume: Option<(u32, bool)>) -> bool {
-    let (Some(volume), Some(meter)) = (volume, meters.iter_mut().find(|m| matches!(m.0, Meter::Vol))) else { return false };
-    *meter = volume_meter(volume);
-    true
-}
-
-// sin las lecturas lentas de expand_step: el reloj de 1 s sigue siendo su único dueño
-fn volume_changed() -> bool {
-    let vol = system::snapshot().volume;
-    let now = std::time::Instant::now();
-    if with(|s| s.last_vol == vol) {
-        return false;
-    }
-    if !with(|s| s.expand_until.is_some_and(|t| t > now)) {
-        return volume_osd(now) == Some(true);
-    }
-    with(|s| {
-        s.last_vol = vol;
-        s.panel.as_mut().is_some_and(|p| replace_volume_meter(&mut p.meters, vol))
-    })
-}
-
 // Mientras la isla está expandida refresca las métricas cada tick; al vencer, la limpia. Devuelve si hay que redibujar.
 // Las llamadas lentas (COM, WinRT) corren fuera del borrow del estado: pueden bombear mensajes y reentrar al wndproc.
 fn expand_step() -> bool {
@@ -919,26 +1258,25 @@ fn expand_step() -> bool {
         }
         s.expand_until
     });
+    // Con el panel abierto el aviso de volumen se muestra igual, arriba.
+    let osd = volume_osd(now);
     if !until.is_some_and(|t| t > now) {
-        if let Some(redraw) = volume_osd(now) {
+        if let Some(redraw) = osd {
             return redraw;
         }
     }
     match until {
         Some(t) if t > now => {
-            if let Some(cal) = clock_view() {
-                with(|s| s.panel = Some(Panel { media: None, weather: None, meters: Vec::new(), notes: String::new(), cal: Some(cal) }));
+            if let Some(mut panel) = clock_view() {
+                with(|s| {
+                    keep_height(s.panel.as_ref(), &mut panel, s.scale);
+                    s.panel = Some(panel);
+                });
                 return true;
             }
             let theme_path = with(|s| s.theme_path.clone());
-            let mut meters = Vec::new();
             let snap = system::snapshot();
-            meters.extend(snap.volume.map(volume_meter));
-            brightness::refresh_if_stale();
-            if let Some(b) = brightness::level() {
-                meters.push((Meter::Bri, b, format!("{b}%")));
-            }
-            // solo lo que cambia algo; el clima va al final.
+            // solo lo que cambia algo
             let mut notes = Vec::new();
             if let Some((b, ac)) = snap.battery.filter(|(b, ac)| !ac || *b < 20) {
                 notes.push(format!("{} {b}%{}", tr(K::Battery), if ac { "+" } else { "" }));
@@ -950,10 +1288,13 @@ fn expand_step() -> bool {
             notes.extend(metrics::flags(&state_dir).into_iter().map(|k| tr(k).to_string()));
             let media = extras::media();
             let weather = extras::WEATHER.lock().unwrap().clone();
-            // el nivel pudo cambiar durante las lecturas lentas
-            replace_volume_meter(&mut meters, system::snapshot().volume);
+            let next = upcoming();
+            let today = today_view(next.as_ref());
+            let next = next.map(|e| hero_of(&e, now_minutes()));
             with(|s| {
-                s.panel = Some(Panel { media, weather, meters, notes: notes.join("  ·  "), cal: None });
+                let mut panel = Panel { media, weather, notes: notes.join("  ·  "), cal: None, today, setup: None, floor: 0, held: 0, next };
+                keep_height(s.panel.as_ref(), &mut panel, s.scale);
+                s.panel = Some(panel);
             });
             true
         }
@@ -993,7 +1334,13 @@ unsafe fn tick_inner() {
         });
     }
     let menu = launcher::showing();
-    let busy = if menu { hidden } else { fullscreen_busy() };
+    let full_screen = !menu && fullscreen_busy();
+    if full_screen {
+        meeting_notice(with(|s| s.strip));
+    }
+    let announcing = with(|s| s.notice_until.is_some_and(|t| t > std::time::Instant::now()));
+    let busy = if menu { hidden } else { full_screen && !announcing };
+    let shown = hidden && !busy;
     if busy != hidden {
         let _ = ShowWindow(pill, if busy { SW_HIDE } else { SW_SHOWNOACTIVATE });
         with(|s| s.hidden = busy);
@@ -1057,7 +1404,8 @@ unsafe fn tick_inner() {
         // después del dock: Inicio se apoya donde haya quedado
         start::set_theme(theme);
     }
-    if !busy && (reloaded.is_some() || expanding || moved || minute != last) {
+    let changed = !busy && island_check();
+    if !busy && (reloaded.is_some() || expanding || moved || shown || changed || minute != last) {
         with(|s| s.last_minute = minute);
         render_pill(pill);
     }
@@ -1074,7 +1422,14 @@ unsafe extern "system" fn strip_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
                 *island = None;
             }
             drop(island);
-            render_pill(with(|s| s.pill));
+            // tras el aviso a pantalla completa se esconde ya: pintar dejaría ver el título de la reunión
+            if with(|s| s.notice_until.take()).is_some() && fullscreen_busy() {
+                let pill = with(|s| s.pill);
+                let _ = ShowWindow(pill, SW_HIDE);
+                with(|s| s.hidden = true);
+            } else {
+                render_pill(with(|s| s.pill));
+            }
             LRESULT(0)
         }
         WM_TIMER if wp.0 == TIMER_HOVER => {
@@ -1095,13 +1450,9 @@ unsafe extern "system" fn strip_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
         // el reloj de 1 s atrasaría el aviso de volumen respecto de la tecla
         WM_VOLUME => {
             // con un tick en curso no se toca nada: ese tick ya lee el nivel nuevo
-            if !IN_TICK.with(|t| t.get()) && !with(|s| s.hidden) && volume_changed() {
+            if !IN_TICK.with(|t| t.get()) && !with(|s| s.hidden) && volume_osd(std::time::Instant::now()) == Some(true) {
                 render_pill(with(|s| s.pill));
             }
-            LRESULT(0)
-        }
-        WM_BRIGHTNESS => {
-            tick(h);
             LRESULT(0)
         }
         WM_CMD_RELOAD => {
@@ -1173,6 +1524,12 @@ unsafe extern "system" fn strip_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
             toggle_clock();
             LRESULT(0)
         }
+        WM_ISLAND_CHECK => {
+            if !with(|s| s.hidden) && island_check() {
+                render_pill(with(|s| s.pill));
+            }
+            LRESULT(0)
+        }
         WM_EXPAND => {
             weather_flyout::close();
             with(|s| s.expand_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(EXPAND_SECS)));
@@ -1184,7 +1541,7 @@ unsafe extern "system" fn strip_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
                 if !s.pinned {
                     s.expand_until = None;
                     s.panel = None;
-                    s.clock_open = false;
+                    (s.clock_open, s.setup) = (false, false);
                 }
                 s.pill
             });
@@ -1205,6 +1562,7 @@ unsafe extern "system" fn strip_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
                     SetTimer(h, TIMER_FLASH, FLASH_MS, None);
                 }
             }
+            island_check();
             render_pill(with(|s| s.pill));
             LRESULT(0)
         }
@@ -1333,8 +1691,6 @@ unsafe fn switch_workspace(hit: Hit, right: bool) {
 
 unsafe extern "system" fn pill_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let hit = || with(|s| s.layout.hit((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32));
-    // arrastrar sobre una barra cambia la fracción, no el objetivo
-    let hit_target = || hit().map(|hit| if let Hit::Meter(i, _) = hit { Hit::Meter(i, None) } else { hit });
     if m == WM_GETOBJECT {
         if let Some(r) = accessibility::get_object(h, wp, lp) {
             return r;
@@ -1348,19 +1704,7 @@ unsafe extern "system" fn pill_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
             // solo importan la clave y los bordes: las etiquetas de la barra no cambian dónde se hace clic
             let nodes = pill_access::nodes(&layout, &pill_access::Bar { clock: "-", temp: "-", island: "", pinned: false, mode: Default::default() }, panel.as_ref());
             for (key, action) in actions {
-                let step = match action {
-                    accesskit::Action::Increment => 1,
-                    accesskit::Action::Decrement => -1,
-                    accesskit::Action::Click => 0,
-                    _ => continue,
-                };
-                if step != 0 {
-                    if key == "bri" {
-                        brightness::adjust(step);
-                    } else {
-                        system::audio(system::Audio::Adjust(step));
-                        tick(with(|s| s.strip));
-                    }
+                if action != accesskit::Action::Click {
                     continue;
                 }
                 if let Some((x, y)) = pill_access::click_point(&nodes, &key) {
@@ -1386,6 +1730,8 @@ unsafe extern "system" fn pill_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
                     // Un roce al borde de la pantalla no abre la isla: hay que quedarse HOVER_MS.
                     SetTimer(strip, TIMER_HOVER, HOVER_MS, None);
                 }
+                // la línea crece a píldora apenas entra el mouse
+                render_pill(h);
             }
             return LRESULT(0);
         }
@@ -1399,13 +1745,13 @@ unsafe extern "system" fn pill_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
             return LRESULT(0);
         }
         WM_LBUTTONDOWN => {
-            let target = hit_target();
+            let target = hit();
             with(|s| s.pressed = target);
             return LRESULT(0);
         }
         WM_LBUTTONUP => {
             // la isla pudo cambiar de forma entre apretar y soltar
-            if with(|s| s.pressed.take()) != hit_target() {
+            if with(|s| s.pressed.take()) != hit() {
                 return LRESULT(0);
             }
             let hit = hit();
@@ -1414,7 +1760,7 @@ unsafe extern "system" fn pill_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             match hit {
                 Some(Hit::Temp | Hit::Weather) => toggle_weather(h),
-                Some(h @ (Hit::Workspace(_) | Hit::Mode)) => switch_workspace(h, false),
+                Some(h @ Hit::Workspace(_)) => switch_workspace(h, false),
                 Some(Hit::Prev) => extras::media_control(extras::MediaCmd::Prev),
                 Some(Hit::Toggle) => extras::media_control(extras::MediaCmd::Toggle),
                 Some(Hit::Next) => extras::media_control(extras::MediaCmd::Next),
@@ -1441,16 +1787,39 @@ unsafe extern "system" fn pill_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
                         tick(with(|s| s.strip));
                     }
                 }
-                Some(Hit::Meter(i, fraction)) => {
-                    match (with(|s| s.panel.as_ref().and_then(|p| p.meters.get(i)).map(|m| m.0)), fraction) {
-                        (Some(Meter::Vol), Some(f)) => {
-                            system::audio(system::Audio::Set((f * 100.0).round() as u32));
-                            tick(with(|s| s.strip));
-                        }
-                        (Some(Meter::Vol | Meter::Bri), None) => {}
-                        (Some(Meter::Bri), Some(f)) => brightness::set((f * 100.0).round() as u32),
-                        (None, _) => {}
+                Some(Hit::Join(n)) => {
+                    let url = with(|s| s.panel.as_ref().and_then(|p| p.cal.as_ref().map_or(&p.today, |c| &c.agenda).get(n)).and_then(|l| l.join.clone()));
+                    if let Some(url) = url {
+                        open_link(url);
                     }
+                }
+                Some(Hit::HeroJoin) => {
+                    if let Some(url) = with(|s| s.panel.as_ref().and_then(|p| p.next.as_ref()).and_then(|h| h.join.clone())) {
+                        open_link(url);
+                    }
+                }
+                Some(Hit::Manage | Hit::Back) => {
+                    *calendars::STATUS.lock().unwrap() = None;
+                    with(|s| {
+                        s.panel_floor = s.panel.as_ref().map_or(0, |p| layout::panel_height(s.scale, p.shape()));
+                        s.setup = matches!(hit, Some(Hit::Manage));
+                        s.fade = 0.0;
+                    });
+                    tick(with(|s| s.strip));
+                }
+                Some(Hit::Paste) => {
+                    add_calendar(clipboard::get(h).unwrap_or_default());
+                    tick(with(|s| s.strip));
+                }
+                Some(Hit::Remove(n)) => {
+                    let status = calendars::remove(n).err().map(|_| calendars::Status::NotSaved);
+                    *calendars::STATUS.lock().unwrap() = status;
+                    ics::refresh_now();
+                    tick(with(|s| s.strip));
+                }
+                Some(Hit::Provider(n)) => {
+                    with(|s| s.help = n);
+                    tick(with(|s| s.strip));
                 }
                 Some(Hit::Surface) | None => {
                     // otra isla puede haber reemplazado al aviso: su clic ya no abre la unidad
@@ -1468,8 +1837,10 @@ unsafe extern "system" fn pill_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         WM_RBUTTONUP => {
             close_weather();
-            if let Some(h) = hit() {
-                switch_workspace(h, true);
+            match hit() {
+                Some(Hit::Clock | Hit::Surface) => komorebi::tell_ahk(komorebi::WM_ISLAND_MENU, 0),
+                Some(h) => switch_workspace(h, true),
+                None => {}
             }
             return LRESULT(0);
         }
@@ -1480,22 +1851,8 @@ unsafe extern "system" fn pill_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         WM_MOUSEWHEEL => {
             let delta = (wp.0 >> 16) as i16 as i32;
-            let mut r = RECT::default();
-            // La rueda trae coordenadas de pantalla: sobre el medidor BRI mueve el brillo, en cualquier otro lado el volumen.
-            let over_brightness = GetWindowRect(h, &mut r).is_ok()
-                && with(|s| {
-                    let (x, y) = ((lp.0 & 0xFFFF) as i16 as i32 - r.left, ((lp.0 >> 16) & 0xFFFF) as i16 as i32 - r.top);
-                    match (s.layout.hit(x, y), s.panel.as_ref()) {
-                        (Some(Hit::Meter(i, _)), Some(p)) => p.meters.get(i).is_some_and(|m| m.0 == Meter::Bri),
-                        _ => false,
-                    }
-                });
-            if over_brightness {
-                brightness::adjust(delta.signum() * (delta.abs() / 120).max(1));
-            } else {
-                system::audio(system::Audio::Adjust(delta.signum() * (delta.abs() / 60).max(1)));
-                tick(with(|s| s.strip));
-            }
+            system::audio(system::Audio::Adjust(delta.signum() * (delta.abs() / 60).max(1)));
+            tick(with(|s| s.strip));
             return LRESULT(0);
         }
         WM_SETCURSOR => {
@@ -1757,6 +2114,7 @@ fn main() {
             rescue::spawn(root.clone());
         }
         launcher::init(&theme);
+        calendars::init(&state_dir);
         ics::spawn_feed(theme_path.clone());
         extras::spawn_weather(theme_path);
         accessibility::create(pill, tr(K::BarName), accesskit::Role::Toolbar);
@@ -1771,11 +2129,9 @@ fn main() {
         }
         SetTimer(strip, TIMER_TICK, 1000, None);
         komorebi::spawn_ui_watch(pill, root.clone());
+        island::watch(strip, WM_ISLAND_CHECK);
 
         let target = strip.0 as isize;
-        brightness::init(move || {
-            let _ = PostMessageW(HWND(target as *mut _), WM_BRIGHTNESS, WPARAM(0), LPARAM(0));
-        });
         let _ = HOST.set(Host { hwnd: target, session_shell, root: root.clone() });
         if let Some(exe) = uwphost {
             uwphost::supervise(exe, root.clone(), move || {
@@ -1894,13 +2250,48 @@ mod tests {
         assert!(matches!(super::restart_action(false), super::RestartAction::Exit));
     }
 
+    fn event(start: i64, end: i64, title: &str) -> super::ics::Event {
+        super::ics::Event { start, end, all_day: false, title: title.into(), join: None }
+    }
+
     #[test]
-    fn a_volume_change_replaces_only_its_meter() {
-        use super::{replace_volume_meter, Meter};
-        let mut meters = vec![(Meter::Bri, 5, "5%".into()), (Meter::Vol, 10, "10%".into()), (Meter::Bri, 7, "7%".into())];
-        assert!(replace_volume_meter(&mut meters, Some((30, false))));
-        assert_eq!(meters.iter().map(|m| m.1).collect::<Vec<_>>(), [5, 30, 7]);
-        assert!(!replace_volume_meter(&mut meters, None));
+    fn the_countdown_lasts_until_ten_minutes_after_the_start() {
+        let label = |events: &[super::ics::Event], now| super::countdown_label(events, now);
+        let one = [event(100, 160, "a")];
+        assert!(label(&one, 84).is_none());
+        assert!(label(&one, 85).unwrap().contains("15 min"));
+        assert!(label(&one, 100).is_some());
+        assert!(label(&one, 110).unwrap().contains("10 "));
+        assert!(label(&one, 111).is_none());
+        assert!(label(&[event(100, 105, "corta")], 108).is_none(), "ya terminó");
+        let two = [event(100, 160, "en curso"), event(112, 130, "próxima")];
+        assert!(label(&two, 105).unwrap().starts_with("próxima"));
+    }
+
+    #[test]
+    fn today_keeps_what_has_not_ended_and_counts_the_overflow() {
+        let events = vec![event(0, 10, "pasó"), event(5, 30, "en curso"), event(40, 50, "b"), event(60, 70, "c"), event(80, 90, "d")];
+        let left = super::today_events(events, 20);
+        assert_eq!(left.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), ["en curso", "b", "c", "d"]);
+        let lines = super::agenda_lines(&left, super::K::NothingElse, 20);
+        assert_eq!(lines.len(), super::AGENDA_LINES);
+        assert!(lines[2].title.starts_with("+2 "), "{}", lines[2].title);
+        assert!(lines[0].next && !lines[1].next && !lines[0].past);
+        assert!(super::agenda_lines(&[event(0, 10, "pasó")], super::K::NoEvents, 20)[0].past);
+        assert_eq!(super::agenda_lines(&[], super::K::NothingElse, 20).len(), 1);
+        let day = [event(0, 10, "pasó"), event(30, 40, "a"), event(50, 60, "b"), event(70, 80, "c")];
+        let titles: Vec<String> = super::agenda_lines(&day, super::K::NoEvents, 20).into_iter().map(|l| l.title).collect();
+        assert_eq!(titles, ["a", "b", "c"]);
+        let all_day = |title| super::ics::Event { all_day: true, ..event(1440, 2880, title) };
+        let day = [all_day("feriado"), all_day("cumple"), event(1500, 1530, "x"), event(1600, 1630, "y")];
+        assert_eq!(super::agenda_lines(&day, super::K::NoEvents, 20)[0].title, "x");
+        let panel = |next| super::Panel { media: None, weather: None, notes: "n".into(), cal: None, today: Vec::new(), setup: None, floor: 0, held: 0, next };
+        let big = panel(Some(super::Hero { when: "a".into(), title: "b".into(), range: "c".into(), join: None }));
+        let mut gone = panel(None);
+        super::keep_height(Some(&big), &mut gone, 1.0);
+        let mut later = panel(None);
+        super::keep_height(Some(&gone), &mut later, 1.0);
+        assert_eq!(super::layout::panel_height(1.0, later.shape()), super::layout::panel_height(1.0, big.shape()));
     }
 
     #[test]
@@ -2037,11 +2428,14 @@ mod draw_tests {
             let state = State::new(false, std::env::temp_dir(), theme, PathBuf::new(), 1.0, (pill, strip), RECT { right: 1920, bottom: 1080, ..Default::default() });
             STATE.with(|s| *s.borrow_mut() = Some(state));
             let _turn = pipe::TEST_GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
-            let meters = Panel { media: None, weather: None, meters: vec![(Meter::Bri, 40, "40%".into()), (Meter::Vol, 80, "80%".into())], notes: "notes".into(), cal: None };
-            let calendar = Panel { meters: Vec::new(), cal: Some(calendar_view((2026, 5), calendar::days_from_civil(2026, 5, 12), false, "UTC 10:00".into())), ..meters.clone() };
+            let today = vec![AgendaLine { time: "10:00".into(), title: "a".into(), join: Some("https://meet.google.com/a".into()), next: true, past: false }];
+            let now = Panel { media: None, weather: None, notes: "notes".into(), cal: None, today, setup: None, floor: 0, held: 0, next: None };
+            let soon = Panel { next: Some(super::hero_of(&super::ics::Event { start: 5, end: 35, all_day: false, title: "revisión".into(), join: Some("https://meet.google.com/a".into()) }, 0)), ..now.clone() };
+            let calendar = Panel { cal: Some(calendar_view((2026, 5), calendar::days_from_civil(2026, 5, 12), false, "UTC 10:00".into(), None)), ..now.clone() };
+            let setup = Panel { setup: Some(SetupView { names: vec!["Trabajo".into()], status: "ok".into(), help: 0 }), ..now.clone() };
             let progress = pipe::Island { title: "copy".into(), progress: Some(0.5), ..Default::default() };
             use komorebi::Mode::*;
-            for (panel, island, mode) in [(Some(meters), None, Tiling), (Some(calendar), None, Scrolling), (None, Some(progress), Floating)] {
+            for (panel, island, mode) in [(Some(now), None, Tiling), (Some(soon), None, Tiling), (Some(calendar), None, Scrolling), (Some(setup), None, Tiling), (None, Some(progress), Floating)] {
                 *pipe::ISLAND.lock().unwrap() = island;
                 *komorebi::CURRENT.lock().unwrap() = vec![komorebi::Workspaces { occupied: vec![true; 3], focused: 1, mode, ..Default::default() }];
                 // a medio fundido y con la caja ya abierta: recorre también el velo del panel

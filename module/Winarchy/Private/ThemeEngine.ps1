@@ -147,7 +147,7 @@ function Build-WinarchyThemeContext {
     $ctx['computed.bar_background'] = Get-WinarchyBarBackground -Hex $Theme['colors']['background']
     $ctx['computed.bar_opacity'] = if (Test-WinarchyBarTransparent) { '0.72' } else { '1' }
     $dockOn = Test-WinarchyBarDock
-    $offset = if ($dockOn) { Get-WinarchyDockWorkAreaOffset }
+    $offset = Get-WinarchyWorkAreaOffset
     # Cloak usa el COM de Explorer (ImmersiveShell): sin Explorer komorebi aborta al mover un contenedor (verificado, 0x80040154), así que con la shell de sesión se esconde con Hide
     $ctx['computed.window_hiding'] = if ((Get-WinarchyCustomShellStatus).State -eq 'Installed') { 'Hide' } else { 'Cloak' }
     $ctx['computed.dock'] = if ($dockOn) { 'true' } else { 'false' }
@@ -156,8 +156,8 @@ function Build-WinarchyThemeContext {
     $ctx['computed.cluster_monitor'] = Get-WinarchyClusterMonitor
     $ctx['computed.dock_auto'] = if ((Get-WinarchyDockMode) -eq 'auto') { 'true' } else { 'false' }
     $ctx['computed.hide_native'] = if ($dockOn -and (Test-WinarchyTaskbarHidden)) { 'true' } else { 'false' }
-    $ctx['computed.work_top'] = if ($offset) { $offset.Top } else { 0 }
-    $ctx['computed.work_bottom'] = if ($offset) { $offset.Bottom } else { 2 }
+    $ctx['computed.work_top'] = $offset.Top
+    $ctx['computed.work_bottom'] = $offset.Bottom
     # La traslucidez sobre fondo claro degrada la legibilidad: solo los themes oscuros.
     $ctx['computed.terminal_opacity'] = if ($Theme['mode'] -eq 'light') { '1.0' } else { '0.95' }
     # auto-accent puede traer un accent tan oscuro (o claro) como el background:

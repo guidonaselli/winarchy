@@ -4626,6 +4626,50 @@ Describe 'Bar dock' {
         }
     }
 
+    It 'the fixed island adds its strip to the komorebi offset: <Position>, dock <Dock>, <Bar>' -ForEach @(
+        @{ Position = 'top'; Dock = $false; Bar = 'native'; Mode = 'fixed'; Top = 36; Bottom = 38 }
+        @{ Position = 'bottom'; Dock = $false; Bar = 'native'; Mode = 'fixed'; Top = 0; Bottom = 38 }
+        @{ Position = 'top'; Dock = $true; Bar = 'native'; Mode = 'fixed'; Top = 36; Bottom = 120 }
+        @{ Position = 'bottom'; Dock = $true; Bar = 'native'; Mode = 'fixed'; Top = 81; Bottom = 119 }
+        @{ Position = 'top'; Dock = $false; Bar = 'yasb'; Mode = 'fixed'; Top = 0; Bottom = 2 }
+        @{ Position = 'top'; Dock = $false; Bar = 'native'; Mode = 'dynamic'; Top = 0; Bottom = 2 }
+    ) {
+        InModuleScope Winarchy -Parameters $_ {
+            param($Position, $Dock, $Bar, $Mode, $Top, $Bottom)
+            Mock Get-ItemProperty { [pscustomobject]@{ AppliedDPI = 144 } }
+            Mock Get-WinarchyBarPosition { $Position }
+            Mock Test-WinarchyBarDock { $Dock }
+            Mock Get-WinarchyDockMode { 'reserve' }
+            Mock Get-WinarchyActiveBar { $Bar }
+            Mock Get-WinarchyIslandMode { $Mode }
+            $offset = Get-WinarchyWorkAreaOffset
+            "$($offset.Top)/$($offset.Bottom)" | Should -Be "$Top/$Bottom"
+        }
+    }
+
+    It 'bar island writes the mode, re-renders only komorebi and reads dynamic by default' {
+        InModuleScope Winarchy {
+            $path = Get-WinarchyIslandPath
+            $saved = if (Test-Path $path) { [System.IO.File]::ReadAllBytes($path) }
+            try {
+                Mock Update-WinarchyKomorebiRules {}
+                Mock Set-WinarchyTheme {}
+                Mock Get-WinarchyActiveBar { 'native' }
+                Remove-Item $path -Force -ErrorAction SilentlyContinue
+                Get-WinarchyIslandMode | Should -Be 'dynamic'
+                Set-WinarchyIslandMode -Mode fixed
+                Get-WinarchyIslandMode | Should -Be 'fixed'
+                Set-WinarchyIslandMode -Mode dynamic
+                Get-WinarchyIslandMode | Should -Be 'dynamic'
+                Should -Invoke Update-WinarchyKomorebiRules -Times 2 -Exactly
+                Should -Not -Invoke Set-WinarchyTheme
+            }
+            finally {
+                if ($saved) { [System.IO.File]::WriteAllBytes($path, $saved) } else { Remove-Item $path -Force -ErrorAction SilentlyContinue }
+            }
+        }
+    }
+
     It 'renders the offset and the shell flag from the tokens' {
         InModuleScope Winarchy {
             $root = Get-WinarchyRoot

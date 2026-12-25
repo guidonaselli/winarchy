@@ -17,6 +17,8 @@ pub struct Event {
     pub end: i64,
     pub all_day: bool,
     pub title: String,
+    // Enlace `https` de la reunión, si el evento trae uno.
+    pub join: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -51,6 +53,8 @@ struct Raw {
     end: i64,
     all_day: bool,
     title: String,
+    // El de menor prioridad (número) gana: conferencia, lugar, descripción.
+    join: Option<(u8, String)>,
     rule: Option<Rule>,
     // Instantes UTC (fecha, en los de día entero).
     exdates: Vec<i64>,
@@ -145,6 +149,19 @@ fn parse_dt(value: &str, tzid: Option<&str>, local: &str) -> Option<Stamp> {
     // Un TZID desconocido queda como hora local.
     let zone = if v.ends_with('Z') { "Etc/UTC".into() } else { tzid.and_then(zone::resolve).unwrap_or_else(|| local.into()) };
     Some(Stamp { at, zone: Some(zone) })
+}
+
+const MEETING_HOSTS: [&str; 7] = ["meet.google.com", "zoom.us", "teams.microsoft.com", "teams.live.com", "webex.com", "whereby.com", "meet.jit.si"];
+
+// Primer enlace `https` del texto; con `known`, solo de un servicio de reuniones.
+fn https_link(text: &str, known: bool) -> Option<String> {
+    text.match_indices("https://").find_map(|(at, scheme)| {
+        let url = text[at..].split(|c: char| c.is_whitespace() || c.is_control() || "<>\"'\\".contains(c)).next()?;
+        let url = url.trim_end_matches(['.', ',', ';', ':', ')', ']', '}']).replace("&amp;", "&");
+        let host = url[scheme.len()..].split(['/', '?', '#']).next()?.to_ascii_lowercase();
+        let meeting = MEETING_HOSTS.iter().any(|m| host == *m || host.ends_with(&format!(".{m}")));
+        (!host.is_empty() && !host.contains('@') && (!known || meeting)).then_some(url)
+    })
 }
 
 // Nombre, TZID y valor de una línea; los parámetros entre comillas pueden llevar ':' y ';'.
@@ -245,7 +262,7 @@ impl Feed {
         let mut cur: Option<(Raw, bool, Option<i64>, Option<String>)> = None;
         for line in unfold(text) {
             if line == "BEGIN:VEVENT" {
-                cur = Some((Raw { uid: String::new(), zone: None, start: 0, end: 0, all_day: false, title: String::new(), rule: None, exdates: Vec::new(), is_override: false }, false, None, None));
+                cur = Some((Raw { uid: String::new(), zone: None, start: 0, end: 0, all_day: false, title: String::new(), join: None, rule: None, exdates: Vec::new(), is_override: false }, false, None, None));
                 continue;
             }
             if line == "END:VEVENT" {
@@ -266,6 +283,15 @@ impl Feed {
             }
             let Some((raw, cancelled, rid, rule)) = cur.as_mut() else { continue };
             let Some((name, tzid, value)) = property(&line) else { continue };
+            let link = match name {
+                "X-GOOGLE-CONFERENCE" => https_link(value, false).map(|u| (0, u)),
+                "LOCATION" => https_link(&unescape(value), false).map(|u| (1, u)),
+                "DESCRIPTION" => https_link(&unescape(value), true).map(|u| (2, u)),
+                _ => None,
+            };
+            if let Some(link) = link.filter(|l| raw.join.as_ref().is_none_or(|j| l.0 < j.0)) {
+                raw.join = Some(link);
+            }
             match name {
                 "UID" => raw.uid = value.to_string(),
                 "SUMMARY" => raw.title = unescape(value),
@@ -292,9 +318,9 @@ impl Feed {
         feed
     }
 
-    #[cfg(test)]
-    fn is_empty(&self) -> bool {
-        self.raw.is_empty()
+    // Eventos del feed; una serie cuenta una vez.
+    pub fn len(&self) -> usize {
+        self.raw.len()
     }
 
     // Eventos que tocan [from, to) en hora de la máquina, ordenados por inicio.
@@ -316,7 +342,7 @@ impl Feed {
                     None => (wall, wall, wall + dur),
                 };
                 if s < to && end.max(s + 1) > from && !r.exdates.contains(&key) && (r.is_override || !self.overridden.contains(&(r.uid.clone(), key))) {
-                    out.push(Event { start: s, end, all_day: r.all_day, title: r.title.clone() });
+                    out.push(Event { start: s, end, all_day: r.all_day, title: r.title.clone(), join: r.join.as_ref().map(|j| j.1.clone()) });
                 }
             }
         }
@@ -381,7 +407,7 @@ pub fn curl_quoted(s: &str) -> String {
 }
 
 // La URL secreta va por stdin (`-K -`): en la línea de comandos la vería cualquier proceso local.
-fn download(url: &str) -> Option<String> {
+pub fn download(url: &str) -> Option<String> {
     use std::io::Write;
     use std::process::Stdio;
     if url.contains(['\r', '\n']) {
@@ -400,18 +426,32 @@ fn download(url: &str) -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-// Baja los feeds de `user.json` ("calendar": [urls]) con curl.exe cada 15 min; cada minuto si no bajó ninguno.
+static FEED_THREAD: std::sync::OnceLock<std::thread::Thread> = std::sync::OnceLock::new();
+
+// Vuelve a bajar ya, sin esperar el turno: cambió la lista de calendarios.
+pub fn refresh_now() {
+    if let Some(t) = FEED_THREAD.get() {
+        t.unpark();
+    }
+}
+
+// Baja los calendarios con curl.exe cada 15 min; cada minuto si no bajó ninguno.
 pub fn spawn_feed(theme_path: std::path::PathBuf) {
-    std::thread::spawn(move || {
+    let thread = std::thread::spawn(move || {
+        let user = crate::theme::user_path(&theme_path);
         let mut feeds = BTreeMap::new();
         loop {
-            let urls = crate::theme::Theme::load(&theme_path).map(|t| t.calendar).unwrap_or_default();
+            if let Err(e) = crate::calendars::migrate_user_json(&user) {
+                eprintln!("calendar migration failed: {e}");
+            }
+            let urls: Vec<String> = crate::calendars::list().into_iter().map(|c| c.url).collect();
             let fresh = refresh(&mut feeds, &urls, &zone::host(), download);
             let agenda = Agenda::expand(&feeds, crate::calendar::now_local().0 * MIN_DAY);
             *FEED.lock().unwrap() = agenda;
-            std::thread::sleep(Duration::from_secs(if fresh > 0 { 900 } else { 60 }));
+            std::thread::park_timeout(Duration::from_secs(if fresh > 0 || urls.is_empty() { 900 } else { 60 }));
         }
     });
+    let _ = FEED_THREAD.set(thread.thread().clone());
 }
 
 #[cfg(test)]
@@ -577,8 +617,20 @@ mod tests {
     }
 
     #[test]
+    fn the_join_link_is_https_and_the_conference_field_wins() {
+        let join = |props: &str| feed(&vevent(&format!("UID:u\r\nDTSTART:20261108T100000\r\n{props}"))).occurrences(day(2026, 11, 8), day(2026, 11, 9))[0].join.clone();
+        let meet = "https://meet.google.com/abc-defg-hij";
+        assert_eq!(join(&format!("DESCRIPTION:Entrá a https://zoom.us/j/1\r\nX-GOOGLE-CONFERENCE:{meet}")).as_deref(), Some(meet));
+        assert_eq!(join("LOCATION:Sala 2\\, https://empresa.example/sala.\r\nDESCRIPTION:https://zoom.us/j/1").as_deref(), Some("https://empresa.example/sala"));
+        assert_eq!(join("DESCRIPTION:Doc https://docs.example/x\\n<a href=\"https://us02web.zoom.us/j/2?a=1&amp;b=2\">Zoom</a>").as_deref(), Some("https://us02web.zoom.us/j/2?a=1&b=2"));
+        for bad in ["LOCATION:http://meet.google.com/x", "X-GOOGLE-CONFERENCE:file:///c:/x.exe", "LOCATION:ms-settings:x", "DESCRIPTION:https://meet.google.com@evil.example/x", "DESCRIPTION:https://evilzoom.us/j/1"] {
+            assert_eq!(join(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
     fn garbage_input_yields_an_empty_feed() {
-        assert!(Feed::parse("<html>403</html>", "Etc/UTC").is_empty());
-        assert!(feed(&vevent("UID:i\r\nSUMMARY:sin fecha")).is_empty());
+        assert_eq!(Feed::parse("<html>403</html>", "Etc/UTC").len(), 0);
+        assert_eq!(feed(&vevent("UID:i\r\nSUMMARY:sin fecha")).len(), 0);
     }
 }

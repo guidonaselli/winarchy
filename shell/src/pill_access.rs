@@ -59,12 +59,6 @@ pub fn nodes(layout: &Layout, bar: &Bar, panel: Option<&Panel>) -> Vec<(String, 
         let [d1, d2] = w.detail(crate::lang());
         add("weather".into(), Role::Button, format!("{} {}. {d1}. {d2}", w.title(crate::lang()), w.range()), pr.weather, false);
     }
-    for (i, (m, (name, _, value))) in pr.meters.iter().zip(&p.meters).enumerate() {
-        let row = R { w: m.value.x + m.value.w - m.label.x, ..m.label };
-        if !matches!(name, crate::Meter::Vol | crate::Meter::Bri) {
-            add(format!("meter{i}"), Role::Label, format!("{} {value}", name.name()), row, false);
-        }
-    }
     if let Some(cv) = &p.cal {
         add("title".into(), Role::Label, cv.title.clone(), pr.cal_title, false);
         add("calprev".into(), Role::Button, tr(K::PreviousMonth).into(), pr.cal_prev, false);
@@ -74,29 +68,34 @@ pub fn nodes(layout: &Layout, bar: &Bar, panel: Option<&Panel>) -> Vec<(String, 
             let mark = if cv.marks[day as usize] { " •" } else { "" };
             add(format!("day{i}"), Role::Button, format!("{day} {}{mark}", cv.title), *r, cv.sel == Some(day));
         }
-        for (i, (line, r)) in cv.agenda.iter().zip(&pr.agenda).enumerate() {
-            add(format!("agenda{i}"), Role::Label, line.clone(), *r, false);
-        }
         add("world".into(), Role::Label, cv.world.clone(), pr.world, false);
+        let manage = if crate::calendars::list().is_empty() { K::AddCalendar } else { K::Calendars };
+        add("manage".into(), Role::Button, tr(manage).into(), pr.manage, false);
     }
-    for c in &pr.chips {
-        add(format!("chip{}", c.ws), Role::Button, workspace(c.ws), c.r, c.focused);
+    if let Some(h) = &p.next {
+        add("hero".into(), Role::Label, format!("{} {}, {}", h.when, h.title, h.range), pr.hero, false);
+        add("herojoin".into(), Role::Button, format!("{} {}", tr(K::Join), h.title), pr.hero_join, false);
     }
-    add("mode".into(), Role::Button, crate::mode_label(mode).into(), pr.mode, false);
+    let agenda = p.cal.as_ref().map_or(&p.today, |c| &c.agenda);
+    for (i, ((line, r), join)) in agenda.iter().zip(&pr.agenda).zip(&pr.join).enumerate() {
+        add(format!("agenda{i}"), Role::Label, line.text(), *r, false);
+        add(format!("join{i}"), Role::Button, format!("{} {}", tr(K::Join), line.text()), *join, false);
+    }
+    if let Some(sv) = &p.setup {
+        add("back".into(), Role::Button, tr(K::Back).into(), pr.back, false);
+        add("title".into(), Role::Label, tr(K::Calendars).into(), pr.cal_title, false);
+        for (i, ((name, row), remove)) in sv.names.iter().zip(&pr.rows).zip(&pr.remove).enumerate() {
+            add(format!("calendar{i}"), Role::Label, name.clone(), *row, false);
+            add(format!("remove{i}"), Role::Button, format!("{} {name}", tr(K::RemoveCalendar)), *remove, false);
+        }
+        add("paste".into(), Role::Button, tr(K::PasteLink).into(), pr.paste, false);
+        add("status".into(), Role::Label, sv.status.clone(), pr.status, false);
+        for (i, r) in pr.providers.iter().enumerate() {
+            add(format!("provider{i}"), Role::Button, crate::provider_name(i).into(), *r, i == sv.help);
+        }
+        add("help".into(), Role::Label, tr(crate::PROVIDER_NAMES[sv.help].1).into(), pr.help, false);
+    }
     add("notes".into(), Role::Label, p.notes.clone(), pr.notes, false);
-    for (m, (name, pct, value)) in pr.meters.iter().zip(&p.meters) {
-        let key = match name {
-            crate::Meter::Vol => "vol",
-            crate::Meter::Bri => "bri",
-        };
-        let mut slider = node(layout, Role::Slider, format!("{} {value}", name.name()), R { w: m.value.x + m.value.w - m.label.x, ..m.label });
-        slider.set_numeric_value(f64::from(*pct));
-        slider.set_min_numeric_value(0.0);
-        slider.set_max_numeric_value(100.0);
-        slider.add_action(Action::Increment);
-        slider.add_action(Action::Decrement);
-        out.push((key.into(), slider));
-    }
     out
 }
 
@@ -115,11 +114,11 @@ mod tests {
     #[test]
     fn activating_a_node_clicks_its_own_control() {
         for flip in [false, true] {
-            let shape = PanelShape { cal_rows: 5, agenda: 3, world: true, ..Default::default() };
+            let shape = PanelShape { cal_rows: 5, agenda: 3, joins: 0b111, world: true, ..Default::default() };
             let dots = [(0, true), (1, false)];
             let layout = Layout::new(&Inputs { scale: 1.0, width: 360, height: bar_h(1.0) + panel_height(1.0, shape), flip, clock_w: 40, temp_w: 30, dots: &dots, panel: Some(shape) });
-            let cal = crate::CalView { title: "mayo 2026".into(), rows: 5, cells: (0..35).map(|i| (i < 31).then(|| i + 1)).collect(), today: None, sel: Some(2), marks: vec![false; 32], agenda: vec!["a".into(); 3], world: "w".into() };
-            let panel = Panel { media: None, weather: None, meters: Vec::new(), notes: "n".into(), cal: Some(cal) };
+            let cal = crate::CalView { title: "mayo 2026".into(), rows: 5, cells: (0..35).map(|i| (i < 31).then(|| i + 1)).collect(), today: None, sel: Some(2), marks: vec![false; 32], agenda: vec![crate::AgendaLine { title: "a".into(), join: Some("https://meet.google.com/a".into()), ..Default::default() }; 3], world: "w".into() };
+            let panel = Panel { media: None, weather: None, notes: "n".into(), cal: Some(cal), today: Vec::new(), setup: None, floor: 0, held: 0, next: None };
             let bar = Bar { clock: "10:00", temp: "20°", island: "", pinned: false, mode: Default::default() };
             let nodes = nodes(&layout, &bar, Some(&panel));
             let hit = |key: &str| click_point(&nodes, key).and_then(|(x, y)| layout.hit(x, y));
@@ -127,6 +126,8 @@ mod tests {
             assert_eq!(hit("temp"), Some(Hit::Temp));
             assert_eq!(hit("pin"), Some(Hit::Pin));
             assert_eq!(hit("dot1"), Some(Hit::Workspace(1)));
+            assert_eq!(hit("join1"), Some(Hit::Join(1)));
+            assert_eq!(hit("manage"), Some(Hit::Manage));
             assert_eq!(hit("calprev"), Some(Hit::CalPrev));
             assert_eq!(hit("calnext"), Some(Hit::CalNext));
             assert_eq!(hit("day7"), Some(Hit::CalCell(7)));

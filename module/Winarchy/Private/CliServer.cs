@@ -37,7 +37,7 @@ namespace Winarchy
             ["background"] = new[] { "", "list", "gallery", "set", "next" },
             ["accent"] = null, ["mode"] = null, ["layout"] = null, ["window"] = null, ["taskbar"] = null, ["lang"] = null,
             ["agent"] = null, ["screenshot"] = null, ["menu"] = null, ["wezterm"] = null, ["doctor"] = null, ["logs"] = null,
-            ["bar"] = new[] { "", "position", "transparent", "dock", "cluster" },
+            ["bar"] = new[] { "", "position", "transparent", "dock", "cluster", "island" },
             ["game-mode"] = null,
             ["rules"] = new[] { "", "add", "remove", "explain", "collisions" },
             ["webapp"] = new[] { "", "list" },

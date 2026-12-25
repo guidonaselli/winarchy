@@ -35,6 +35,7 @@ function Show-WinarchyHelp {
     bar cluster <primary|off|N>         Dock that carries the system cluster (clock, notifications, quick settings): primary monitor, off, or the Nth dock
     bar dock <on|float|hide|auto|off>   Dock of open apps on every monitor (float: no reserved area; hide: also auto-hides; auto: shown only in floating workspaces)
     bar transparent [on|off]  See through the bar (no arg: toggle)
+    bar island [dynamic|fixed]  Island: shrinks to a line over windows, or stays on a reserved strip (no arg: show current)
     lang [auto|es|en]         Language of every Winarchy surface (auto: the Windows display language)
     agent list                Known coding agents (* = preferred, marks what is installed)
     agent set <id>            Pick the coding agent SUPER+Shift+Ctrl+A launches
@@ -273,7 +274,13 @@ function Invoke-Winarchy {
                     if ($value -notmatch '^(primary|off|[1-9]\d*)$') { throw 'Usage: winarchy bar cluster <primary|off|N>' }
                     Set-WinarchyClusterMonitor -Value $value
                 }
-                default { throw "Unknown subcommand: bar $sub (position|transparent|use|dock|cluster)" }
+                'island' {
+                    if ($rest.Count -lt 2) { Write-Host "  island: $(Get-WinarchyIslandMode)"; break }
+                    $mode = $rest[1].ToLower()
+                    if ($mode -notin 'dynamic', 'fixed') { throw 'Usage: winarchy bar island <dynamic|fixed>' }
+                    Set-WinarchyIslandMode -Mode $mode
+                }
+                default { throw "Unknown subcommand: bar $sub (position|transparent|use|dock|cluster|island)" }
             }
         }
         'agent' {

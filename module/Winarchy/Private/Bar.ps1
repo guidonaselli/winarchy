@@ -84,14 +84,49 @@ function Test-WinarchyTaskbarHidden { Test-Path (Get-WinarchyTaskbarHiddenPath) 
 function Get-WinarchyDockWorkAreaOffset {
     <# Lo que komorebi reserva para el dock, en px. Espeja BAR_DIP + MARGIN_DIP (+2 de la franja de la taskbar nativa, solo abajo) de shell/src/dock.rs. En float y hide no reserva nada. #>
     if ((Get-WinarchyDockMode) -in 'float', 'hide', 'auto') { return [pscustomobject]@{ Top = 0; Bottom = if (Test-WinarchyTaskbarHidden) { 0 } else { 2 } } }
+    $dockEdge = if ((Get-WinarchyBarPosition) -eq 'top') { 'bottom' } else { 'top' }
+    # Por dip y luego suma, como shell/src/dock.rs: redondear el total difiere hasta 1 px.
+    $dock = (ConvertTo-WinarchyPx 48) + (ConvertTo-WinarchyPx 6)
+    [pscustomobject]@{
+        Top    = if ($dockEdge -eq 'top') { $dock } else { 0 }
+        # komorebi resta `bottom` al alto: reservar arriba también va acá
+        Bottom = if ($dockEdge -eq 'top') { $dock + 2 } else { $dock + (ConvertTo-WinarchyPx 2) }
+    }
+}
+
+function ConvertTo-WinarchyPx {
+    <# DIP a px con el DPI del sistema y el redondeo de `px()` de shell/src/layout.rs (mitad hacia afuera de cero). #>
+    param([Parameter(Mandatory)][int]$Dip)
     $dpi = (Get-ItemProperty 'HKCU:\Control Panel\Desktop\WindowMetrics' -ErrorAction SilentlyContinue).AppliedDPI
     if (-not $dpi) { $dpi = 96 }
-    $dockEdge = if ((Get-WinarchyBarPosition) -eq 'top') { 'bottom' } else { 'top' }
-    # Mismo redondeo que `px()` de shell/src/layout.rs (mitad hacia afuera de cero), por dip y luego suma: redondear el total difiere hasta 1 px.
-    $px = { param($dip) [int][math]::Round($dip * $dpi / 96, [MidpointRounding]::AwayFromZero) }
+    [int][math]::Round($Dip * $dpi / 96, [MidpointRounding]::AwayFromZero)
+}
+
+function Get-WinarchyIslandPath { Join-Path (Get-WinarchyStateDir) 'island' }
+
+function Get-WinarchyIslandMode {
+    <# dynamic (píldora, o línea si hay una ventana debajo; no reserva) | fixed (siempre visible sobre una franja que komorebi deja libre). #>
+    $raw = Get-Content (Get-WinarchyIslandPath) -Raw -ErrorAction SilentlyContinue
+    if ($raw -and $raw.Trim() -eq 'fixed') { 'fixed' } else { 'dynamic' }
+}
+
+function Set-WinarchyIslandMode {
+    param([Parameter(Mandatory)][ValidateSet('dynamic', 'fixed')][string]$Mode)
+    Set-WinarchyFileAtomic -Path (Get-WinarchyIslandPath) -Value $Mode
+    # La shell lee el archivo sola; solo cambia lo que komorebi reserva.
+    Update-WinarchyKomorebiRules
+    if ((Get-WinarchyActiveBar) -ne 'native') { Write-WinarchyWarn 'The island needs the native shell: run `winarchy bar use native`.' }
+    Write-WinarchyOk "Island: $Mode"
+}
+
+function Get-WinarchyWorkAreaOffset {
+    <# `global_work_area_offset` de komorebi: el dock más la franja de la isla fija (BAR_DIP de shell/src/layout.rs). komorebi suma `top` al origen y resta `bottom` al alto, así que reservar arriba va en los dos. #>
+    $offset = if (Test-WinarchyBarDock) { Get-WinarchyDockWorkAreaOffset } else { [pscustomobject]@{ Top = 0; Bottom = 2 } }
+    if ((Get-WinarchyIslandMode) -ne 'fixed' -or (Get-WinarchyActiveBar) -ne 'native') { return $offset }
+    $island = ConvertTo-WinarchyPx 24
     [pscustomobject]@{
-        Top    = if ($dockEdge -eq 'top') { (& $px 48) + (& $px 6) } else { 0 }
-        Bottom = if ($dockEdge -eq 'bottom') { (& $px 48) + (& $px 6) + (& $px 2) } else { 2 }
+        Top    = $offset.Top + $(if ((Get-WinarchyBarPosition) -eq 'top') { $island } else { 0 })
+        Bottom = $offset.Bottom + $island
     }
 }
 

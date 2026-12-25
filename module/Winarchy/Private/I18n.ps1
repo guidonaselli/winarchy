@@ -40,6 +40,7 @@ $script:WinarchyNoticesEs = [ordered]@{
     'Theme ''*'' ships no backgrounds.' = 'El tema «$1» no incluye fondos.'
     'No theme applied yet.' = 'Todavía no hay un tema aplicado.'
     'The dock needs the native shell: run `winarchy bar use native`.' = 'El dock necesita la shell nativa: ejecutá winarchy bar use native.'
+    'The island needs the native shell: run `winarchy bar use native`.' = 'La isla necesita la shell nativa: ejecutá winarchy bar use native.'
     '''*'' is not on PATH; install it to launch it.' = '«$1» no está instalado o no está en el PATH.'
     'No coding agent found on PATH. `winarchy agent list` shows the known ones.' = 'No hay ningún agente de código en el PATH. Los conocidos: winarchy agent list'
     'Game mode NOT enabled: the foreground window (''*'') is not in games.toml. Enable game mode with the game focused, or register it with `winarchy game-mode add *`.' = 'El modo juego no se activó: «$1» no está registrado como juego. Activalo con el juego al frente, o registralo con: winarchy game-mode add $2'

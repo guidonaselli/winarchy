@@ -83,8 +83,9 @@ function Invoke-WinarchyDoctor {
         Add-Check 'UWP host (Store apps in the session shell)' ($uwp.State -in 'ready', 'starting' -or -not (Test-WinarchySessionShellMarker)) `
             "$($uwp.State): $($uwp.Detail)" $(if ($uwp.State -eq 'blocked') { 'winarchy uwphost retry, then sign out and back in' } else { 'sign out and back in; details in state\uwphost.log' })
     }
-    if (Test-WinarchyBarDock) {
-        $want = Get-WinarchyDockWorkAreaOffset
+    $dockOn = Test-WinarchyBarDock
+    if ($dockOn -or (Get-WinarchyIslandMode) -eq 'fixed') {
+        $want = Get-WinarchyWorkAreaOffset
         $json = Join-Path (Get-WinarchyRoot) 'config\komorebi\komorebi.json'
         # un komorebi.json ausente o editado a mano se informa como chequeo fallido, no corta doctor
         $have = try {
@@ -93,10 +94,12 @@ function Invoke-WinarchyDoctor {
             if ($perMonitor) { $perMonitor } else { $cfg.global_work_area_offset }
         }
         catch { $null }
-        Add-Check 'native taskbar in auto-hide (dock on)' (Test-WinarchyTaskbarAutoHide) `
-            'the dock draws over the taskbar strip otherwise' 'winarchy taskbar autohide'
-        Add-Check 'dock reserved area in komorebi' ($have -and $have.top -eq $want.Top -and $have.bottom -eq $want.Bottom) `
-            "dock on: komorebi reserves top=$($want.Top) bottom=$($want.Bottom)" 'winarchy bar dock on  (re-renders komorebi.json)'
+        if ($dockOn) {
+            Add-Check 'native taskbar in auto-hide (dock on)' (Test-WinarchyTaskbarAutoHide) `
+                'the dock draws over the taskbar strip otherwise' 'winarchy taskbar autohide'
+        }
+        Add-Check 'reserved area in komorebi (dock, fixed island)' ($have -and $have.top -eq $want.Top -and $have.bottom -eq $want.Bottom) `
+            "komorebi should reserve top=$($want.Top) bottom=$($want.Bottom)" 'winarchy theme set <current>  (re-renders komorebi.json)'
     }
     if ((Test-WinarchyBarDock) -and (Get-WinarchyActiveBar) -ne 'yasb') {
         $hook = Get-WinarchyTrayHookPath

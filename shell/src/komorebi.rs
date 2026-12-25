@@ -56,6 +56,7 @@ pub const WM_LAYOUT_MENU: u32 = 0x8000 + 22;
 pub const WM_SWITCHER_PICK: u32 = 0x8000 + 23;
 pub const WM_MENU_SHOWN: u32 = 0x8000 + 24;
 pub const WM_MENU_RUN: u32 = 0x8000 + 25;
+pub const WM_ISLAND_MENU: u32 = 0x8000 + 26;
 
 fn ahk_window() -> Option<HWND> {
     use windows::core::w;
