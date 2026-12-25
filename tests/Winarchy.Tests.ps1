@@ -2509,7 +2509,7 @@ Describe 'Menu actions on the window in front' {
             $out = Join-Path $TestDrive 'out.txt'
             Remove-Item $out -ErrorAction SilentlyContinue
             $source = Join-Path $TestDrive 'case.ahk'
-            Set-Content $source ("#Requires AutoHotkey v2.0`n#NoTrayIcon`n#Warn All, StdOut`nout := '$out'`nOnError((e, *) => (FileAppend('error: ' e.Message ' ' e.Extra ' line ' e.Line '``n', out), ExitApp(1)))`nSay(line) {`n    global out`n    FileAppend(line '``n', out)`n}`n$Body`nExitApp()`n" + (($Functions | ForEach-Object { Get-AhkFunction $_ }) -join "`n"))
+            Set-Content $source ("#Requires AutoHotkey v2.0`n#NoTrayIcon`n#Warn All, StdOut`nout := '$out'`nOnError((e, *) => (FileAppend('error: ' e.Message ' ' e.Extra ' line ' e.Line '``n', out), ExitApp(1)))`nSay(line) {`n    global out`n    FileAppend(line '``n', out, 'UTF-8')`n}`n$Body`nExitApp()`n" + (($Functions | ForEach-Object { Get-AhkFunction $_ }) -join "`n"))
             $process = Start-Process $script:AhkExe -ArgumentList '/ErrorStdOut', "`"$source`"" -PassThru -RedirectStandardOutput (Join-Path $TestDrive 'ahk.log')
             if (-not $process.WaitForExit(40000)) { $process.Kill(); throw 'AutoHotkey did not finish' }
             Get-Content $out
