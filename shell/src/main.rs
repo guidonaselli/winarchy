@@ -165,6 +165,7 @@ struct State {
     clock_open: bool,
     // Vista de calendarios dentro del panel del reloj, y el proveedor cuya ayuda muestra.
     setup: bool,
+    setup_floor: i32,
     help: usize,
     cal_ym: (i64, u32),
     cal_sel: i64,
@@ -180,7 +181,7 @@ struct State {
 
 impl State {
     unsafe fn new(session_shell: bool, state_dir: PathBuf, theme: Theme, theme_path: PathBuf, scale: f32, (pill, strip): (HWND, HWND), pill_mon: RECT) -> State {
-        State { session_shell, state_dir, theme_mtime: Theme::stamp(&theme_path), theme, theme_path, scale, pill, strip, cur_w: 0.0, vel: 0.0, target_w: 0.0, cur_h: 0.0, vel_h: 0.0, target_h: 0.0, anim_last: None, last_minute: 99, hidden: false, expand_until: None, last_vol: None, osd_until: None, last_ws: Vec::new(), asked: None, flash_title: None, last_label: String::new(), tracking: false, pressed: None, pinned: false, panel: None, panel_shown: None, layout: Layout::default(), pill_mon, layout_sig: layout_sig(), fade: 1.0, was_open: false, osd_p: None, target_p: None, clock_open: false, setup: false, help: 0, cal_ym: (1970, 1), cal_sel: 0, countdown: None, countdown_minute: 99, island_mode: Default::default(), under: Default::default(), full: Default::default(), noticed: 0, notice_until: None }
+        State { session_shell, state_dir, theme_mtime: Theme::stamp(&theme_path), theme, theme_path, scale, pill, strip, cur_w: 0.0, vel: 0.0, target_w: 0.0, cur_h: 0.0, vel_h: 0.0, target_h: 0.0, anim_last: None, last_minute: 99, hidden: false, expand_until: None, last_vol: None, osd_until: None, last_ws: Vec::new(), asked: None, flash_title: None, last_label: String::new(), tracking: false, pressed: None, pinned: false, panel: None, panel_shown: None, layout: Layout::default(), pill_mon, layout_sig: layout_sig(), fade: 1.0, was_open: false, osd_p: None, target_p: None, clock_open: false, setup: false, setup_floor: 0, help: 0, cal_ym: (1970, 1), cal_sel: 0, countdown: None, countdown_minute: 99, island_mode: Default::default(), under: Default::default(), full: Default::default(), noticed: 0, notice_until: None }
     }
 }
 
@@ -206,6 +207,7 @@ struct SetupView {
     names: Vec<String>,
     status: String,
     help: usize,
+    floor: i32,
 }
 
 // Panel del reloj: mes con marcas de días con eventos y la agenda del día elegido.
@@ -480,6 +482,7 @@ fn setup_view(help: usize) -> SetupView {
         names: calendars::list().into_iter().map(|c| c.name).collect(),
         status: calendars::STATUS.lock().unwrap().map(status_text).unwrap_or_default(),
         help,
+        floor: 0,
     }
 }
 
@@ -499,7 +502,7 @@ fn clock_view() -> Option<Panel> {
     }
     let mut panel = Panel { media: None, weather: None, notes: String::new(), cal: None, today: Vec::new(), setup: None };
     if setup {
-        panel.setup = Some(setup_view(help));
+        panel.setup = Some(SetupView { floor: with(|s| s.setup_floor), ..setup_view(help) });
     } else {
         panel.cal = Some(calendar_view(ym, sel, !calendars::list().is_empty(), world::line(&clocks)));
     }
@@ -545,6 +548,7 @@ impl Panel {
             world: self.cal.as_ref().is_some_and(|c| !c.world.is_empty()),
             notes: !self.notes.is_empty(),
             setup: self.setup.as_ref().map(|s| s.names.len()),
+            floor: self.setup.as_ref().map_or(0, |s| s.floor),
         }
     }
 }
@@ -1624,6 +1628,9 @@ unsafe extern "system" fn pill_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
                 Some(Hit::Manage | Hit::Back) => {
                     *calendars::STATUS.lock().unwrap() = None;
                     with(|s| {
+                        if !s.setup {
+                            s.setup_floor = s.panel.as_ref().map_or(0, |p| layout::panel_height(s.scale, p.shape()));
+                        }
                         s.setup = matches!(hit, Some(Hit::Manage));
                         s.fade = 0.0;
                     });
@@ -2238,7 +2245,7 @@ mod draw_tests {
             let today = vec![AgendaLine { text: "10:00  a".into(), join: Some("https://meet.google.com/a".into()) }];
             let now = Panel { media: None, weather: None, notes: "notes".into(), cal: None, today, setup: None };
             let calendar = Panel { cal: Some(calendar_view((2026, 5), calendar::days_from_civil(2026, 5, 12), false, "UTC 10:00".into())), ..now.clone() };
-            let setup = Panel { setup: Some(SetupView { names: vec!["Trabajo".into()], status: "ok".into(), help: 0 }), ..now.clone() };
+            let setup = Panel { setup: Some(SetupView { names: vec!["Trabajo".into()], status: "ok".into(), help: 0, floor: 0 }), ..now.clone() };
             let progress = pipe::Island { title: "copy".into(), progress: Some(0.5), ..Default::default() };
             use komorebi::Mode::*;
             for (panel, island, mode) in [(Some(now), None, Tiling), (Some(calendar), None, Scrolling), (Some(setup), None, Tiling), (None, Some(progress), Floating)] {

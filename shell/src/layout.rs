@@ -137,6 +137,8 @@ pub struct PanelShape {
     pub notes: bool,
     // Vista de calendarios: cuántos hay dados de alta.
     pub setup: Option<usize>,
+    // Alto mínimo de esa vista: si encoge, el cursor queda afuera y la isla se pliega.
+    pub floor: i32,
 }
 
 pub struct Inputs<'a> {
@@ -203,7 +205,7 @@ pub fn panel_height(scale: f32, shape: PanelShape) -> i32 {
     let ends = px(PANEL_TOP_DIP, scale) + px(PANEL_BOTTOM_DIP, scale);
     if let Some(n) = shape.setup {
         let rows = n as i32 * chip + if n > 0 { gap } else { 0 };
-        return ends + px(CAL_HEAD_DIP, scale) + 2 + rows + chip + line + chip + gap + HELP_LINES * line;
+        return (ends + px(CAL_HEAD_DIP, scale) + 2 + rows + chip + line + chip + gap + HELP_LINES * line).max(shape.floor);
     }
     if shape.cal_rows > 0 {
         let head = px(CAL_HEAD_DIP + 2 + CAL_WEEK_DIP + 2, scale);
@@ -611,6 +613,14 @@ mod tests {
             assert_eq!(at(p.help), Some(Hit::Surface));
             assert!(l.place(p.cal_title).y < l.place(p.help).y);
         }
+    }
+
+    #[test]
+    fn the_calendar_setup_is_never_shorter_than_the_view_it_replaces() {
+        let month = panel_height(1.0, PanelShape { cal_rows: 5, agenda: 3, world: true, ..Default::default() });
+        let setup = PanelShape { setup: Some(0), floor: month, ..Default::default() };
+        assert!(panel_height(1.0, PanelShape { floor: 0, ..setup }) < month);
+        assert_eq!(panel_height(1.0, setup), month);
     }
 
     #[test]
