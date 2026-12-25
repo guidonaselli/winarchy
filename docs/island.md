@@ -10,7 +10,7 @@
   - **fixed**: always visible, on a strip komorebi leaves free (on every monitor). Over a natively maximized window,
     which ignores that strip, it becomes a line
 - while something is full screen on the island's monitor it hides. 5 min before a meeting it comes back for a few
-  seconds with "Meeting soon" (no title, no sound, no focus), unless game mode or Do Not Disturb is on; turn it off
+  seconds with "Meeting soon" (no title, no sound, no focus), unless game mode, Do Not Disturb or an exclusive full-screen app is on; turn it off
   with `{"meeting_notice": false}` in `config/shell/user.json`
 - the dock's icon size is `dock_icon` (16 to 32) in the same file; the far end of the dock's right pill shows the
   desktop and brings the windows back
