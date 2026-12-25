@@ -72,10 +72,14 @@ pub fn nodes(layout: &Layout, bar: &Bar, panel: Option<&Panel>) -> Vec<(String, 
         let manage = if crate::calendars::list().is_empty() { K::AddCalendar } else { K::Calendars };
         add("manage".into(), Role::Button, tr(manage).into(), pr.manage, false);
     }
+    if let Some(h) = &p.next {
+        add("hero".into(), Role::Label, format!("{} {}, {}", h.when, h.title, h.range), pr.hero, false);
+        add("herojoin".into(), Role::Button, format!("{} {}", tr(K::Join), h.title), pr.hero_join, false);
+    }
     let agenda = p.cal.as_ref().map_or(&p.today, |c| &c.agenda);
     for (i, ((line, r), join)) in agenda.iter().zip(&pr.agenda).zip(&pr.join).enumerate() {
-        add(format!("agenda{i}"), Role::Label, line.text.clone(), *r, false);
-        add(format!("join{i}"), Role::Button, format!("{} {}", tr(K::Join), line.text), *join, false);
+        add(format!("agenda{i}"), Role::Label, line.text(), *r, false);
+        add(format!("join{i}"), Role::Button, format!("{} {}", tr(K::Join), line.text()), *join, false);
     }
     if let Some(sv) = &p.setup {
         add("back".into(), Role::Button, tr(K::Back).into(), pr.back, false);
@@ -113,8 +117,8 @@ mod tests {
             let shape = PanelShape { cal_rows: 5, agenda: 3, joins: 0b111, world: true, ..Default::default() };
             let dots = [(0, true), (1, false)];
             let layout = Layout::new(&Inputs { scale: 1.0, width: 360, height: bar_h(1.0) + panel_height(1.0, shape), flip, clock_w: 40, temp_w: 30, dots: &dots, panel: Some(shape) });
-            let cal = crate::CalView { title: "mayo 2026".into(), rows: 5, cells: (0..35).map(|i| (i < 31).then(|| i + 1)).collect(), today: None, sel: Some(2), marks: vec![false; 32], agenda: vec![crate::AgendaLine { text: "a".into(), join: Some("https://meet.google.com/a".into()) }; 3], world: "w".into() };
-            let panel = Panel { media: None, weather: None, notes: "n".into(), cal: Some(cal), today: Vec::new(), setup: None, floor: 0 };
+            let cal = crate::CalView { title: "mayo 2026".into(), rows: 5, cells: (0..35).map(|i| (i < 31).then(|| i + 1)).collect(), today: None, sel: Some(2), marks: vec![false; 32], agenda: vec![crate::AgendaLine { title: "a".into(), join: Some("https://meet.google.com/a".into()), ..Default::default() }; 3], world: "w".into() };
+            let panel = Panel { media: None, weather: None, notes: "n".into(), cal: Some(cal), today: Vec::new(), setup: None, floor: 0, held: 0, next: None };
             let bar = Bar { clock: "10:00", temp: "20°", island: "", pinned: false, mode: Default::default() };
             let nodes = nodes(&layout, &bar, Some(&panel));
             let hit = |key: &str| click_point(&nodes, key).and_then(|(x, y)| layout.hit(x, y));

@@ -34,6 +34,12 @@ Winarchy tiene que sentirse **otra cosa** que Windows de fábrica: una sola supe
 | Menú general | `SUPER+Space`: columna con búsqueda, carpetas que se abren en el lugar y doble Enter para lo peligroso; velo del 40 % sobre el monitor. Ancho 360, o 600 si una fila no entra; fila 40, cabecera 44, hasta 12 filas. Aparece de una, sin animar: solo se anima el cambio de ancho. Un submenú con vistas previas (temas, fondos) parte el ancho: lista de 268 e imagen de 304×171 a la derecha | `launcher.rs`, `launcher_model.rs` |
 | Switcher | Alt+Tab con miniaturas | `switcher.rs` |
 
+### Agenda de la isla
+- Reunión a 15 min o menos (o empezada hace hasta 10): bloque grande arriba con «in N min» en `accent`, título, horario y Unirse. Con el panel abierto la barra no repite ese aviso.
+- Filas de 22: hora en columna de 46, título que se corta donde empieza Unirse (píldora de 18). La siguiente lleva marca `accent` y negrita, salvo con el bloque grande arriba; lo pasado va en `muted` y sin Unirse.
+- Entran 3; si faltan lugares, lo pasado y lo de todo el día ceden antes que lo que viene.
+- Un divisor separa bloque grande, agenda y medios. Sin calendarios, el panel termina en «Add a calendar».
+
 ## Movimiento
 - Resorte críticamente amortiguado para la isla (`OMEGA` 30, dt ≤ 50 ms); easing cúbico para lo demás, con tres duraciones en `tune.rs`: `HOVER_MS` 120 responde al puntero, `OPEN_MS` 160 abre, cierra o reacomoda y `ENTRY_MS` 220 mete un ícono nuevo en el dock; entrada con desplazamiento corto (8–16 px) más fundido.
 - Panel de la isla: el contenido aparece en cascada de la barra hacia el borde (fundido 260 ms con un desfase de 0,7 entre la primera y la última fila).

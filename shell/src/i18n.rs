@@ -199,7 +199,7 @@ messages! {
     NoEvents => ("No events", "Sin eventos"),
     RecentNotifications => ("Notifications", "Notificaciones"),
     AllDay => ("All day", "Todo el día"),
-    NoCalendar => ("No calendars yet", "Todavía no hay calendarios"),
+    In => ("in", "en"),
     Calendars => ("Calendars", "Calendarios"),
     AddCalendar => ("Add a calendar", "Agregar un calendario"),
     PasteLink => ("Copy the link, then click here", "Copiá el enlace y hacé clic acá"),
