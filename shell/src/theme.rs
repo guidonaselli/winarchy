@@ -45,8 +45,6 @@ pub struct Theme {
     pub ui_motion: f32,
     #[serde(default)]
     pub location: Option<Location>,
-    #[serde(default, deserialize_with = "urls")]
-    pub calendar: Vec<String>,
     // `country` y `sources`, sin validar: los lee `news_model`
     #[serde(default)]
     pub news: serde_json::Value,
@@ -72,15 +70,6 @@ fn clocks<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<ClockCfg>, D::Er
 pub struct Location {
     pub lat: f64,
     pub lon: f64,
-}
-
-// Una URL suelta o una lista; cualquier otra cosa se ignora en vez de invalidar todo el theme.
-fn urls<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
-    Ok(match serde_json::Value::deserialize(d)? {
-        serde_json::Value::String(s) => vec![s],
-        serde_json::Value::Array(a) => a.into_iter().filter_map(|v| v.as_str().map(String::from)).collect(),
-        _ => Vec::new(),
-    })
 }
 
 fn one() -> f32 {
@@ -161,7 +150,6 @@ impl Theme {
             ui_radius: 1.0,
             ui_motion: 1.0,
             location: None,
-            calendar: Vec::new(),
             news: serde_json::Value::Null,
             clocks: Vec::new(),
         }
@@ -208,7 +196,7 @@ impl Theme {
     }
 }
 
-fn user_path(path: &Path) -> std::path::PathBuf {
+pub(crate) fn user_path(path: &Path) -> std::path::PathBuf {
     path.with_file_name("user.json")
 }
 
@@ -366,14 +354,6 @@ mod tests {
         assert_eq!((l.lat, l.lon), (-34.6, -58.4));
     }
 
-    #[test]
-    fn a_malformed_calendar_never_invalidates_the_theme() {
-        let base = r##"{"background":"#000000","opacity":1.0,"foreground":"#ffffff","accent":"#ff0000","muted":"#111111","font_family":"A","font_size":12,"position":"top","calendar":CAL}"##;
-        for (cal, want) in [(r#""https://a/b.ics""#, 1), (r#"["https://a","https://b"]"#, 2), ("42", 0), (r#"[1,"https://a"]"#, 1)] {
-            let t: Theme = serde_json::from_str(&base.replace("CAL", cal)).unwrap();
-            assert_eq!(t.calendar.len(), want, "{cal}");
-        }
-    }
 
     #[test]
     fn a_mistyped_ui_factor_keeps_the_theme() {
