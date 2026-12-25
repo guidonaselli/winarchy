@@ -165,7 +165,7 @@ struct State {
     clock_open: bool,
     // Vista de calendarios dentro del panel del reloj, y el proveedor cuya ayuda muestra.
     setup: bool,
-    setup_floor: i32,
+    panel_floor: i32,
     help: usize,
     cal_ym: (i64, u32),
     cal_sel: i64,
@@ -175,13 +175,13 @@ struct State {
     under: island::Under,
     // Lugar de la píldora completa: contra él se busca la ventana de abajo, nunca contra la línea.
     full: apps::Rect,
-    noticed: i64,
+    noticed: Vec<i64>,
     notice_until: Option<std::time::Instant>,
 }
 
 impl State {
     unsafe fn new(session_shell: bool, state_dir: PathBuf, theme: Theme, theme_path: PathBuf, scale: f32, (pill, strip): (HWND, HWND), pill_mon: RECT) -> State {
-        State { session_shell, state_dir, theme_mtime: Theme::stamp(&theme_path), theme, theme_path, scale, pill, strip, cur_w: 0.0, vel: 0.0, target_w: 0.0, cur_h: 0.0, vel_h: 0.0, target_h: 0.0, anim_last: None, last_minute: 99, hidden: false, expand_until: None, last_vol: None, osd_until: None, last_ws: Vec::new(), asked: None, flash_title: None, last_label: String::new(), tracking: false, pressed: None, pinned: false, panel: None, panel_shown: None, layout: Layout::default(), pill_mon, layout_sig: layout_sig(), fade: 1.0, was_open: false, osd_p: None, target_p: None, clock_open: false, setup: false, setup_floor: 0, help: 0, cal_ym: (1970, 1), cal_sel: 0, countdown: None, countdown_minute: 99, island_mode: Default::default(), under: Default::default(), full: Default::default(), noticed: 0, notice_until: None }
+        State { session_shell, state_dir, theme_mtime: Theme::stamp(&theme_path), theme, theme_path, scale, pill, strip, cur_w: 0.0, vel: 0.0, target_w: 0.0, cur_h: 0.0, vel_h: 0.0, target_h: 0.0, anim_last: None, last_minute: 99, hidden: false, expand_until: None, last_vol: None, osd_until: None, last_ws: Vec::new(), asked: None, flash_title: None, last_label: String::new(), tracking: false, pressed: None, pinned: false, panel: None, panel_shown: None, layout: Layout::default(), pill_mon, layout_sig: layout_sig(), fade: 1.0, was_open: false, osd_p: None, target_p: None, clock_open: false, setup: false, panel_floor: 0, help: 0, cal_ym: (1970, 1), cal_sel: 0, countdown: None, countdown_minute: 99, island_mode: Default::default(), under: Default::default(), full: Default::default(), noticed: Vec::new(), notice_until: None }
     }
 }
 
@@ -194,6 +194,7 @@ struct Panel {
     cal: Option<CalView>,
     today: Vec<AgendaLine>,
     setup: Option<SetupView>,
+    floor: i32,
 }
 
 #[derive(Clone)]
@@ -207,7 +208,6 @@ struct SetupView {
     names: Vec<String>,
     status: String,
     help: usize,
-    floor: i32,
 }
 
 // Panel del reloj: mes con marcas de días con eventos y la agenda del día elegido.
@@ -302,7 +302,7 @@ pub(crate) unsafe fn toggle_clock() {
     close_weather();
     with(|s| {
         s.clock_open = !s.clock_open;
-        (s.setup, s.help) = (false, 0);
+        (s.setup, s.help, s.panel_floor) = (false, 0, 0);
         s.fade = 0.0;
         if s.clock_open {
             let today = calendar::now_local().0;
@@ -482,7 +482,6 @@ fn setup_view(help: usize) -> SetupView {
         names: calendars::list().into_iter().map(|c| c.name).collect(),
         status: calendars::STATUS.lock().unwrap().map(status_text).unwrap_or_default(),
         help,
-        floor: 0,
     }
 }
 
@@ -500,9 +499,13 @@ fn clock_view() -> Option<Panel> {
     if !open {
         return None;
     }
-    let mut panel = Panel { media: None, weather: None, notes: String::new(), cal: None, today: Vec::new(), setup: None };
+    let mut panel = Panel { media: None, weather: None, notes: String::new(), cal: None, today: Vec::new(), setup: None, floor: 0 };
+    // con la isla abajo, achicarse al volver también dejaría el puntero afuera
+    if with(|s| setup || s.theme.position == "bottom") {
+        panel.floor = with(|s| s.panel_floor);
+    }
     if setup {
-        panel.setup = Some(SetupView { floor: with(|s| s.setup_floor), ..setup_view(help) });
+        panel.setup = Some(setup_view(help));
     } else {
         panel.cal = Some(calendar_view(ym, sel, !calendars::list().is_empty(), world::line(&clocks)));
     }
@@ -548,7 +551,7 @@ impl Panel {
             world: self.cal.as_ref().is_some_and(|c| !c.world.is_empty()),
             notes: !self.notes.is_empty(),
             setup: self.setup.as_ref().map(|s| s.names.len()),
-            floor: self.setup.as_ref().map_or(0, |s| s.floor),
+            floor: self.floor,
         }
     }
 }
@@ -669,14 +672,16 @@ unsafe fn render_pill(pill: HWND) {
     let glyphs = Font { family: "Segoe MDL2 Assets", px: px(14, scale), weight: text::REGULAR };
     let width_of = |s: &str| text::measure(s, font.family, font.px, font.weight, 0, DT_SINGLELINE).0;
     let clock_w = width_of(&clock_text);
+    // con el aviso a pantalla completa no se dibuja nada que lleve el título de una reunión
+    let notice = with(|s| s.notice_until.is_some());
     let island = pipe::ISLAND.lock().unwrap().clone()
-        .or_else(|| with(|s| s.countdown.clone()).map(|title| pipe::Island { title, ..Default::default() }));
+        .or_else(|| with(|s| s.countdown.clone()).filter(|_| !notice).map(|title| pipe::Island { title, ..Default::default() }));
     let label = island.as_ref().map(|i| if i.detail.is_empty() { i.title.clone() } else { format!("{}  {}", i.title, i.detail) }).unwrap_or_default();
     let label_w = width_of(&label);
     let focused_ws = komorebi::on((mon.left, mon.top)).map(|(_, w)| w).unwrap_or_default();
     let dots: Vec<(usize, bool)> = focused_ws.occupied.iter().enumerate().filter(|(i, o)| **o || *i == focused_ws.focused).map(|(i, _)| (i, i == focused_ws.focused)).collect();
     let progress = island.as_ref().and_then(|i| i.progress);
-    let live_panel = with(|s| s.panel.clone());
+    let live_panel = with(|s| s.panel.clone()).filter(|_| !notice);
     let temp = extras::WEATHER.lock().unwrap().as_ref().map(|w| format!("{}°", w.temp)).unwrap_or_default();
     let temp_w = width_of(&temp);
     let need_raw = layout::bar_width(scale, temp_w, &dots, label_w, clock_w) + if live_panel.is_some() { layout::pin_w(scale) } else { 0 };
@@ -718,7 +723,7 @@ unsafe fn render_pill(pill: HWND) {
             s.target_p = None;
             s.osd_p = None;
         }
-        if s.cur_w == 0.0 || !animate || line || s.cur_h < bar_h as f32 {
+        if s.cur_w == 0.0 || notice || !animate || line || s.cur_h < bar_h as f32 {
             s.cur_w = s.target_w;
             s.cur_h = s.target_h;
             s.vel = 0.0;
@@ -733,7 +738,7 @@ unsafe fn render_pill(pill: HWND) {
         } else if width <= base {
             s.last_label.clear();
         }
-        if live_panel.is_none() && height as f32 <= s.target_h + 1.0 {
+        if live_panel.is_none() && (notice || height as f32 <= s.target_h + 1.0) {
             s.panel_shown = None;
         }
         let p_anim = matches!((s.osd_p, s.target_p), (Some(c), Some(t)) if (c - t).abs() > 0.005);
@@ -1013,25 +1018,28 @@ unsafe fn fullscreen_busy() -> bool {
 
 // A pantalla completa la isla vuelve unos segundos para avisar de la reunión, sin su título ni foco.
 unsafe fn meeting_notice(strip: HWND) {
-    let (state_dir, enabled, told, showing) = with(|s| (s.state_dir.clone(), s.theme.meeting_notice, s.noticed, s.notice_until.is_some()));
+    let (state_dir, enabled, told, showing) = with(|s| (s.state_dir.clone(), s.theme.meeting_notice, s.noticed.clone(), s.notice_until.is_some()));
     if showing {
         return;
     }
     let now = now_minutes();
     let events = ics::FEED.lock().unwrap().occurrences(now, now + 6);
-    let Some(start) = island::notice_due(&events, now, told) else { return };
+    let Some(start) = island::notice_due(&events, now, &told) else { return };
     let exclusive = matches!(SHQueryUserNotificationState(), Ok(s) if s == QUNS_RUNNING_D3D_FULL_SCREEN);
     if exclusive || !island::may_interrupt(&state_dir, enabled) {
         return;
     }
     with(|s| {
-        s.noticed = start;
+        s.noticed.retain(|t| *t > now);
+        s.noticed.push(start);
         s.notice_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(NOTICE_MS as u64));
     });
     let title = format!("{} · {} min", tr(K::MeetingSoon), start - now);
     *pipe::ISLAND.lock().unwrap() = Some(pipe::Island { title: title.clone(), ..Default::default() });
     with(|s| s.flash_title = Some(title));
     SetTimer(strip, TIMER_FLASH, NOTICE_MS, None);
+    // antes de mostrarla: el dibujo anterior puede llevar el título
+    render_pill(with(|s| s.pill));
 }
 
 // Parte la etiqueta en palabras; las claves en mayúsculas al inicio de un ítem ("CPU", "VOL") y los separadores van atenuados.
@@ -1126,7 +1134,7 @@ fn expand_step() -> bool {
             let weather = extras::WEATHER.lock().unwrap().clone();
             let today = today_view();
             with(|s| {
-                s.panel = Some(Panel { media, weather, notes: notes.join("  ·  "), cal: None, today, setup: None });
+                s.panel = Some(Panel { media, weather, notes: notes.join("  ·  "), cal: None, today, setup: None, floor: 0 });
             });
             true
         }
@@ -1628,9 +1636,7 @@ unsafe extern "system" fn pill_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
                 Some(Hit::Manage | Hit::Back) => {
                     *calendars::STATUS.lock().unwrap() = None;
                     with(|s| {
-                        if !s.setup {
-                            s.setup_floor = s.panel.as_ref().map_or(0, |p| layout::panel_height(s.scale, p.shape()));
-                        }
+                        s.panel_floor = s.panel.as_ref().map_or(0, |p| layout::panel_height(s.scale, p.shape()));
                         s.setup = matches!(hit, Some(Hit::Manage));
                         s.fade = 0.0;
                     });
@@ -2243,9 +2249,9 @@ mod draw_tests {
             STATE.with(|s| *s.borrow_mut() = Some(state));
             let _turn = pipe::TEST_GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
             let today = vec![AgendaLine { text: "10:00  a".into(), join: Some("https://meet.google.com/a".into()) }];
-            let now = Panel { media: None, weather: None, notes: "notes".into(), cal: None, today, setup: None };
+            let now = Panel { media: None, weather: None, notes: "notes".into(), cal: None, today, setup: None, floor: 0 };
             let calendar = Panel { cal: Some(calendar_view((2026, 5), calendar::days_from_civil(2026, 5, 12), false, "UTC 10:00".into())), ..now.clone() };
-            let setup = Panel { setup: Some(SetupView { names: vec!["Trabajo".into()], status: "ok".into(), help: 0, floor: 0 }), ..now.clone() };
+            let setup = Panel { setup: Some(SetupView { names: vec!["Trabajo".into()], status: "ok".into(), help: 0 }), ..now.clone() };
             let progress = pipe::Island { title: "copy".into(), progress: Some(0.5), ..Default::default() };
             use komorebi::Mode::*;
             for (panel, island, mode) in [(Some(now), None, Tiling), (Some(calendar), None, Scrolling), (Some(setup), None, Tiling), (None, Some(progress), Floating)] {

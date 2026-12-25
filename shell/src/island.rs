@@ -122,9 +122,9 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _:
     let _ = PostMessageW(HWND(TARGET.load(Ordering::Relaxed) as *mut _), MESSAGE.load(Ordering::Relaxed), WPARAM(0), LPARAM(0));
 }
 
-// Inicio de la reunión de la que corresponde avisar: faltan 5 min o menos y es posterior a la ya avisada.
-pub fn notice_due(events: &[crate::ics::Event], now: i64, told: i64) -> Option<i64> {
-    events.iter().filter(|e| !e.all_day && e.start > now && e.start <= now + NOTICE_LEAD_MIN && e.start > told).map(|e| e.start).min()
+// Inicio de la reunión de la que corresponde avisar: faltan 5 min o menos y no se avisó todavía.
+pub fn notice_due(events: &[crate::ics::Event], now: i64, told: &[i64]) -> Option<i64> {
+    events.iter().filter(|e| !e.all_day && e.start > now && e.start <= now + NOTICE_LEAD_MIN && !told.contains(&e.start)).map(|e| e.start).min()
 }
 
 // Con un juego registrado o No molestar no se interrumpe la pantalla completa.
@@ -177,13 +177,15 @@ mod tests {
     #[test]
     fn a_meeting_is_announced_once_and_only_when_close() {
         let ev = |start, all_day| crate::ics::Event { start, end: start + 30, all_day, title: "x".into(), join: None };
-        assert_eq!(notice_due(&[ev(106, false)], 100, 0), None);
-        assert_eq!(notice_due(&[ev(105, false)], 100, 0), Some(105));
-        assert_eq!(notice_due(&[ev(105, false)], 100, 105), None);
-        assert_eq!(notice_due(&[ev(105, false), ev(103, false)], 100, 0), Some(103));
-        assert_eq!(notice_due(&[ev(105, false), ev(103, false)], 100, 103), Some(105));
-        assert_eq!(notice_due(&[ev(105, false), ev(103, false)], 100, 105), None);
-        assert_eq!(notice_due(&[ev(100, false), ev(103, true)], 100, 0), None);
+        assert_eq!(notice_due(&[ev(106, false)], 100, &[]), None);
+        assert_eq!(notice_due(&[ev(105, false)], 100, &[]), Some(105));
+        assert_eq!(notice_due(&[ev(105, false)], 100, &[105]), None);
+        assert_eq!(notice_due(&[ev(105, false), ev(103, false)], 100, &[]), Some(103));
+        assert_eq!(notice_due(&[ev(105, false), ev(103, false)], 100, &[103]), Some(105));
+        assert_eq!(notice_due(&[ev(105, false), ev(103, false)], 100, &[103, 105]), None);
+        // agregada después del aviso y empieza antes que la ya avisada
+        assert_eq!(notice_due(&[ev(105, false), ev(103, false)], 100, &[105]), Some(103));
+        assert_eq!(notice_due(&[ev(100, false), ev(103, true)], 100, &[]), None);
     }
 
     #[test]

@@ -210,7 +210,7 @@ pub fn panel_height(scale: f32, shape: PanelShape) -> i32 {
     if shape.cal_rows > 0 {
         let head = px(CAL_HEAD_DIP + 2 + CAL_WEEK_DIP + 2, scale);
         let world = if shape.world { line + gap } else { 0 };
-        return ends + head + shape.cal_rows as i32 * px(CAL_CELL_DIP, scale) + gap + shape.agenda as i32 * line + world + gap + line;
+        return (ends + head + shape.cal_rows as i32 * px(CAL_CELL_DIP, scale) + gap + shape.agenda as i32 * line + world + gap + line).max(shape.floor);
     }
     let sections = [
         if shape.agenda > 0 { shape.agenda as i32 * line } else { 0 },

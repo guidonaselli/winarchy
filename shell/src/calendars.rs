@@ -110,7 +110,12 @@ fn save(path: &Path, list: &[Calendar]) -> io::Result<()> {
 
 fn change(store: &mut Store, edit: impl FnOnce(&mut Vec<Calendar>)) -> io::Result<()> {
     // del disco: si al arrancar no se pudo leer, guardar lo de memoria borraría los demás
-    let mut list = load(&store.path).unwrap_or_else(|_| store.list.clone());
+    let mut list = match load(&store.path) {
+        Ok(list) => list,
+        // `Other` es contenido ilegible; un fallo de lectura no debe terminar pisando el archivo
+        Err(e) if e.kind() == io::ErrorKind::Other => store.list.clone(),
+        Err(e) => return Err(e),
+    };
     edit(&mut list);
     save(&store.path, &list)?;
     store.list = list;

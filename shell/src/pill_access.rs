@@ -114,7 +114,7 @@ mod tests {
             let dots = [(0, true), (1, false)];
             let layout = Layout::new(&Inputs { scale: 1.0, width: 360, height: bar_h(1.0) + panel_height(1.0, shape), flip, clock_w: 40, temp_w: 30, dots: &dots, panel: Some(shape) });
             let cal = crate::CalView { title: "mayo 2026".into(), rows: 5, cells: (0..35).map(|i| (i < 31).then(|| i + 1)).collect(), today: None, sel: Some(2), marks: vec![false; 32], agenda: vec![crate::AgendaLine { text: "a".into(), join: Some("https://meet.google.com/a".into()) }; 3], world: "w".into() };
-            let panel = Panel { media: None, weather: None, notes: "n".into(), cal: Some(cal), today: Vec::new(), setup: None };
+            let panel = Panel { media: None, weather: None, notes: "n".into(), cal: Some(cal), today: Vec::new(), setup: None, floor: 0 };
             let bar = Bar { clock: "10:00", temp: "20°", island: "", pinned: false, mode: Default::default() };
             let nodes = nodes(&layout, &bar, Some(&panel));
             let hit = |key: &str| click_point(&nodes, key).and_then(|(x, y)| layout.hit(x, y));
