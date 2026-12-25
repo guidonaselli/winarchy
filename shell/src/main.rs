@@ -42,7 +42,6 @@ mod launcher_model;
 mod pill_access;
 mod pipe;
 mod press;
-mod spirit;
 mod surface;
 mod system;
 mod theme;
@@ -56,6 +55,7 @@ mod taskbar;
 mod tray_host;
 mod tray_notifications;
 mod weather_flyout;
+mod zone;
 mod wifi;
 mod uwphost;
 
@@ -113,7 +113,6 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 const EXPAND_SECS: u64 = 6;
 const TIMER_TICK: usize = 1;
 const TIMER_ANIM: usize = 2;
-const TIMER_SPIRIT: usize = 3;
 const TIMER_FLASH: usize = 4;
 const TIMER_HOVER: usize = 5;
 const FLASH_MS: u32 = 800;
@@ -538,22 +537,20 @@ unsafe fn render_pill(pill: HWND) {
     let glyphs = Font { family: "Segoe MDL2 Assets", px: px(14, scale), weight: text::REGULAR };
     let width_of = |s: &str| text::measure(s, font.family, font.px, font.weight, 0, DT_SINGLELINE).0;
     let clock_w = width_of(&clock_text);
-    let (assist, assist_t) = spirit::current();
-    let island = pipe::ISLAND.lock().unwrap().clone().or_else(|| (assist != spirit::Assist::Idle).then(|| pipe::Island { title: assist.label().into(), ..Default::default() }))
+    let island = pipe::ISLAND.lock().unwrap().clone()
         .or_else(|| with(|s| s.countdown.clone()).map(|title| pipe::Island { title, ..Default::default() }));
     let label = island.as_ref().map(|i| if i.detail.is_empty() { i.title.clone() } else { format!("{}  {}", i.title, i.detail) }).unwrap_or_default();
     let label_w = width_of(&label);
     let focused_ws = komorebi::on((mon.left, mon.top)).map(|(_, w)| w).unwrap_or_default();
     let dots: Vec<(usize, bool)> = focused_ws.occupied.iter().enumerate().filter(|(i, o)| **o || *i == focused_ws.focused).map(|(i, _)| (i, i == focused_ws.focused)).collect();
-    let orb = assist != spirit::Assist::Idle && theme.pet;
     let progress = island.as_ref().and_then(|i| i.progress);
     let live_panel = with(|s| s.panel.clone());
     let temp = extras::WEATHER.lock().unwrap().as_ref().map(|w| format!("{}°", w.temp)).unwrap_or_default();
     let temp_w = width_of(&temp);
-    let need_raw = layout::bar_width(scale, orb, temp_w, &dots, label_w, clock_w) + if live_panel.is_some() { layout::pin_w(scale) } else { 0 };
+    let need_raw = layout::bar_width(scale, temp_w, &dots, label_w, clock_w) + if live_panel.is_some() { layout::pin_w(scale) } else { 0 };
     let widest = need_raw.max(if live_panel.is_some() { px(layout::PANEL_W_DIP, scale) } else { 0 });
     let need = widest.min(px(PILL_MAX_W, scale)).min((mon.right - mon.left) * 3 / 4);
-    let base = layout::bar_width(scale, orb, temp_w, &dots, 0, clock_w);
+    let base = layout::bar_width(scale, temp_w, &dots, 0, clock_w);
     let animate = dock::motion_enabled(&theme);
     let (width, height, animating, strip, label, panel, osd_p) = with(|s| {
         if live_panel.is_some() != s.was_open {
@@ -610,7 +607,7 @@ unsafe fn render_pill(pill: HWND) {
         let name = widestr(&format!("Winarchy {} {}", clock_text, label));
         let _ = SetWindowTextW(pill, PCWSTR(name.as_ptr()));
     }
-    let lay = Layout::new(&Inputs { scale, width, height, flip, clock_w, orb, temp_w, dots: &dots, panel: panel.as_ref().map(Panel::shape) });
+    let lay = Layout::new(&Inputs { scale, width, height, flip, clock_w, temp_w, dots: &dots, panel: panel.as_ref().map(Panel::shape) });
     let Some(mut kept) = surface::growing_frame(pill, (width, height)) else { return };
     let (mem, stride) = (kept.dc, kept.size.0);
     let pixels = &mut kept.pixels()[..(stride * height) as usize];
@@ -632,24 +629,6 @@ unsafe fn render_pill(pill: HWND) {
         } else {
             fill_round(pixels, stride, height, lay.place(d.r), d.r.h / 2, muted, bg);
         }
-    }
-    let animate = animations_enabled();
-    if assist != spirit::Assist::Idle {
-        if theme.pet {
-            let (mut cur, mut r) = (POINT::default(), RECT::default());
-            let o = lay.place(lay.orb);
-            let look = if animate && GetCursorPos(&mut cur).is_ok() && GetWindowRect(pill, &mut r).is_ok() {
-                let reach = 220.0 * scale;
-                let (cx, cy) = ((r.left + o.x + o.w / 2) as f32, (r.top + o.y + o.h / 2) as f32);
-                (((cur.x as f32 - cx) / reach).clamp(-1.0, 1.0), ((cur.y as f32 - cy) / reach).clamp(-1.0, 1.0))
-            } else {
-                (0.0, 0.0)
-            };
-            spirit::paint(&mut pixels[(o.y * stride) as usize..], stride, o.x, o.h, assist, if animate { assist_t } else { 0.0 }, look, (accent, theme.error()));
-        }
-        SetTimer(strip, TIMER_SPIRIT, if animate { 33 } else { 250 }, None);
-    } else {
-        let _ = KillTimer(strip, TIMER_SPIRIT);
     }
     if let Some(p) = osd_p {
         let r = lay.place(lay.progress);
@@ -820,13 +799,6 @@ unsafe fn spring_step(strip: HWND) {
 unsafe fn hovered(pill: HWND) -> bool {
     let (mut p, mut r) = (POINT::default(), RECT::default());
     GetCursorPos(&mut p).is_ok() && GetWindowRect(pill, &mut r).is_ok() && PtInRect(&r, p).as_bool()
-}
-
-// "Reducir animaciones" de Windows: el espíritu queda estático.
-unsafe fn animations_enabled() -> bool {
-    let mut on = BOOL(1);
-    let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
-    on.as_bool()
 }
 
 // Explorer las oculta al arrancar; sin él Windows las dibuja como recortes de título sobre el escritorio
@@ -1093,10 +1065,6 @@ unsafe fn tick_inner() {
 
 unsafe extern "system" fn strip_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match m {
-        WM_TIMER if wp.0 == TIMER_SPIRIT => {
-            render_pill(with(|s| s.pill));
-            LRESULT(0)
-        }
         WM_TIMER if wp.0 == TIMER_FLASH => {
             let _ = KillTimer(h, TIMER_FLASH);
             NOTICE_TARGET.lock().unwrap().take();

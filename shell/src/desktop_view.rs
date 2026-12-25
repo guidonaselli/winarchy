@@ -631,9 +631,14 @@ pub(crate) fn launch_files(
         .stderr(std::process::Stdio::null())
         .creation_flags(CREATE_NO_WINDOW.0);
     let hwnd = hwnd.0 as isize;
+    let (root, path) = (root.to_owned(), path.to_owned());
     std::thread::Builder::new()
         .name("winarchy-files-launch".into())
         .spawn(move || {
+            if path.is_dir() && files_command(&root, &path).is_some_and(|mut c| c.spawn().is_ok()) {
+                return;
+            }
+            // sin Files la CLI lo descarga, y si no hay carpeta da el error
             let exit_code = command.status().ok().and_then(|status| status.code());
             if process_exit_failed(exit_code) {
                 let result = exit_code.map(|code| code as u32 as usize + 1).unwrap_or(0);
@@ -649,6 +654,20 @@ pub(crate) fn launch_files(
         })
         .map(|_| ())
         .map_err(|error| Error::new(E_FAIL, error.to_string()))
+}
+
+// Lo mismo que `Start-WinarchyFiles`, sin arrancar un PowerShell para cada carpeta.
+fn files_command(root: &std::path::Path, path: &std::path::Path) -> Option<Command> {
+    let exe = [r"state\bin\winarchy-files.exe", r"files\target\release\winarchy-files.exe"]
+        .map(|exe| root.join(exe))
+        .into_iter()
+        .find(|exe| exe.is_file())?;
+    let mut command = Command::new(exe);
+    command
+        .arg(path)
+        .env("WINARCHY_FILES_THEME", root.join(r"config\files\theme.json"))
+        .env("WINARCHY_FILES_SETTINGS", root.join(r"state\files-settings.json"));
+    Some(command)
 }
 
 fn process_exit_failed(exit_code: Option<i32>) -> bool {

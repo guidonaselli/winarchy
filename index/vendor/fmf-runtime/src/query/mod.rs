@@ -27,7 +27,7 @@ pub use compile::{CaseMode, CompileError, CompiledQuery, compile, compile_whole_
 pub use dates::WindowsLocalResolver;
 pub use dates::{DateResolver, UtcResolver};
 pub use exec::{SearchMetrics, SearchResult, search};
-pub(crate) use exec::{refine_cancellable, search_cancellable};
+pub(crate) use exec::{refine_cancellable, search_cancellable, search_within_cancellable};
 pub use fmf_contract::options::RegexScope;
 pub use memo::derived_cache_bytes;
 pub(crate) use subsume::subsumes;

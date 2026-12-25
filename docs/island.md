@@ -24,18 +24,11 @@
 - brightness: when PowerToys PowerDisplay is installed, a BRI meter appears in the panel (average of all monitors);
   scroll over it to change every monitor by 5 points, click the bar to set them all. Without PowerToys it is hidden
 - all island text is translated (English/Spanish): it follows `winarchy lang` or the Windows display language (`WINARCHY_LANG` wins over both); new texts go in `shell/src/i18n.rs`
-- Espectro, the assistant's spirit (a dark, glowing-eyed creature tinted with your theme's accent), shows in the pill only while the assistant listens, thinks or speaks; its eyes follow the mouse and its face changes with each state; `{"pet": false}` in
-  `config/shell/user.json` hides it (that file survives `theme set` and updates)
 - sizing and motion without recompiling, same file, each a factor over the built-in value (`1` leaves it as is):
   `ui_density` (0.9–1.3: menu and Start rows, spacing in the island panel), `ui_radius` (0–2: rounded corners, the island included; pills and
   circles keep their shape) and `ui_motion` (0.5–2: animation speed; to turn animations off use `{"dock_motion": false}`
   or the Windows setting). Example: `{"ui_density": 1.1, "ui_radius": 0.5}`. It applies to the shell only, not to the
   AHK palette or Files, and a change is picked up within a second. On a short screen with high scaling, Start at high density can reach the dock
-- the voice assistant (`winarchy assistant on`) speaks Spanish or English, taken from your Windows display
-  language or `winarchy lang`; it can run PowerShell and look at your screen when you ask. Speech uses
-  Microsoft's Edge neural voices (the text is sent to Microsoft) with a local Piper voice as fallback;
-  `WINARCHY_TTS=piper` keeps it fully local and `WINARCHY_EDGE_VOICE` picks another voice. The speech models load
-  while you hold the key and are released after 10 idle minutes, so an idle assistant holds no VRAM
 - news: `SUPER+Shift+N` opens a panel with the headlines of public RSS feeds, see [News](#news)
 - source in `shell/` (Rust + Win32); `install.ps1` downloads the binary from the GitHub Release
   and installs it only if its SHA256 matches `versions.lock.toml`

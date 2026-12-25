@@ -252,10 +252,17 @@ function Assert-WinarchyWeztermConfig {
     param([Parameter(Mandatory)][string]$Path)
     $exe = Get-Command 'wezterm' -ErrorAction SilentlyContinue
     if (-not $exe) { return }
+    # arrancar WezTerm para esto tarda medio segundo: el mismo archivo con el mismo programa ya se sabe válido
+    $validated = Join-Path (Get-WinarchyStateDir) 'wezterm-validated'
+    $program = Get-Item -LiteralPath $exe.Source
+    $key = "$((Get-FileHash -LiteralPath $Path).Hash) $($program.LastWriteTimeUtc.Ticks) $($program.Length)"
+    $known = @(if (Test-Path -LiteralPath $validated) { Get-Content -LiteralPath $validated })
+    if ($known -contains $key) { return }
     $out = & $exe.Source --config-file $Path ls-fonts 2>&1 | Out-String
     if ($out -match 'syntax error|Error in lua') {
         throw "wezterm.lua is invalid: $(($out -split "`n" | Where-Object { $_ -match 'error' } | Select-Object -First 1).Trim())"
     }
+    Set-WinarchyFileAtomic -Path $validated -Value ((@($key) + $known | Select-Object -First 100) -join "`n")
 }
 
 function Get-WinarchyTerminalSettingsPath {
@@ -352,8 +359,8 @@ function Set-WinarchyFlowTheme {
 function Get-WinarchyVSCodeEditors {
     <# Editores familia VS Code soportados: CLI para extensiones + path del settings.json. #>
     @(
-        @{ Id = 'code';   Cli = 'code';   Settings = "$env:APPDATA\Code\User\settings.json" }
-        @{ Id = 'cursor'; Cli = 'cursor'; Settings = "$env:APPDATA\Cursor\User\settings.json" }
+        @{ Id = 'code';   Cli = 'code';   Settings = "$env:APPDATA\Code\User\settings.json"; Home = "$env:USERPROFILE\.vscode" }
+        @{ Id = 'cursor'; Cli = 'cursor'; Settings = "$env:APPDATA\Cursor\User\settings.json"; Home = "$env:USERPROFILE\.cursor" }
     )
 }
 
@@ -497,6 +504,23 @@ function Sync-WinarchyJetBrains {
     }
 }
 
+function Test-WinarchyVSCodeExtension {
+    <# ¿El editor tiene la extensión, según su propia lista en disco? $false también si no se puede leer: ahí decide su CLI, que tarda medio segundo por perfil. #>
+    param([Parameter(Mandatory)][hashtable]$Editor, [Parameter(Mandatory)][string]$Extension, [string]$ProfileName)
+    try {
+        $extensions = Join-Path $Editor.Home 'extensions'
+        $list = Join-Path $extensions 'extensions.json'
+        if ($ProfileName) {
+            $user = Split-Path $Editor.Settings -Parent
+            $data = Get-Content (Join-Path $user 'globalStorage\storage.json') -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -AsHashtable
+            $list = Join-Path $user "profiles\$(@($data['userDataProfiles'] | Where-Object { $_['name'] -eq $ProfileName })[0]['location'])\extensions.json"
+        }
+        $entry = Get-Content $list -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -AsHashtable | Where-Object { $_['identifier']['id'] -eq $Extension } | Select-Object -First 1
+        [bool]($entry -and $entry['relativeLocation'] -and (Test-Path -LiteralPath (Join-Path $extensions "$($entry['relativeLocation'])\package.json")))
+    }
+    catch { $false }
+}
+
 function Sync-WinarchyVSCode {
     <# Merge quirúrgico de workbench.colorTheme en VS Code/Cursor según vscode.json del
        theme; instala la extensión si falta. Sin drop-in: no toca settings. #>
@@ -519,6 +543,7 @@ function Sync-WinarchyVSCode {
             # Las extensiones son por perfil: el default (sin flag) + cada perfil de usuario.
             $scopes = @(, @()) + @(Get-WinarchyVSCodeProfileNames $editor | ForEach-Object { , @('--profile', $_) })
             foreach ($scopeArgs in $scopes) {
+                if (Test-WinarchyVSCodeExtension -Editor $editor -Extension $spec['extension'] -ProfileName ($scopeArgs | Select-Object -Last 1)) { continue }
                 try {
                     $installed = @(& $cli.Source --list-extensions @scopeArgs 2>$null)
                     if ($installed -notcontains $spec['extension']) {
@@ -771,17 +796,57 @@ namespace Winarchy.Native {
     catch { Write-WinarchyWarn "Shell accent cache not refreshed: $($_.Exception.Message)" }
 }
 
-function Send-WinarchyColorSetChange {
-    <# WM_SETTINGCHANGE "ImmersiveColorSet": taskbar y apps releen modo/accent sin reiniciar explorer. #>
-    if (-not ('Winarchy.Native.SettingChange' -as [type])) {
-        Add-Type -Namespace Winarchy.Native -Name SettingChange -MemberDefinition @'
-[DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);
-'@
+function Initialize-WinarchyDesktopApi {
+    if ('Winarchy.Native.Desktop' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System; using System.Collections.Generic; using System.Linq; using System.Runtime.InteropServices; using System.Threading.Tasks;
+namespace Winarchy.Native {
+    public static class Desktop {
+        delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
+        [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc proc, IntPtr lParam);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, UIntPtr wParam, string lParam, uint flags, uint timeout, out UIntPtr result);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool SystemParametersInfo(int action, int param, string value, int flags);
+
+        static readonly List<Task> pending = new List<Task>();
+
+        // WM_SETTINGCHANGE a todas las ventanas, un hilo por proceso: HWND_BROADCAST las espera de a una
+        public static void Announce(uint action, string area) {
+            pending.RemoveAll(t => t.IsCompleted);
+            var windows = new HashSet<IntPtr>();
+            EnumWindows((h, l) => { windows.Add(h); return true; }, IntPtr.Zero);
+            // EnumWindows omite las de Inicio y Quick Settings
+            for (IntPtr h = FindWindowEx(IntPtr.Zero, IntPtr.Zero, null, null), first = h; h != IntPtr.Zero && windows.Count < 10000; ) {
+                windows.Add(h);
+                h = FindWindowEx(IntPtr.Zero, h, null, null);
+                if (h == first) break;
+            }
+            foreach (var group in windows.GroupBy(h => { uint pid; GetWindowThreadProcessId(h, out pid); return pid; })) {
+                var targets = group.ToArray();
+                pending.Add(Task.Factory.StartNew(() => {
+                    UIntPtr result;
+                    // WM_SETTINGCHANGE, SMTO_ABORTIFHUNG
+                    foreach (var h in targets) SendMessageTimeout(h, 0x1A, (UIntPtr)action, area, 2, 1000, out result);
+                }, TaskCreationOptions.LongRunning));
+            }
+        }
+
+        public static void Wait() { Task.WaitAll(pending.ToArray(), 15000); pending.Clear(); }
     }
-    $result = [UIntPtr]::Zero
-    # HWND_BROADCAST, WM_SETTINGCHANGE, SMTO_ABORTIFHUNG
-    [Winarchy.Native.SettingChange]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [UIntPtr]::Zero, 'ImmersiveColorSet', 2, 1000, [ref]$result) | Out-Null
+}
+'@
+}
+
+function Wait-WinarchyDesktopNotice {
+    <# Los avisos salen en segundo plano: solo hay que esperarlos si el proceso termina con el comando, no en el residente. #>
+    if (-not ('Winarchy.CliServer' -as [type]) -and 'Winarchy.Native.Desktop' -as [type]) { [Winarchy.Native.Desktop]::Wait() }
+}
+
+function Send-WinarchyColorSetChange {
+    <# "ImmersiveColorSet": taskbar y apps releen modo/accent sin reiniciar explorer. #>
+    Initialize-WinarchyDesktopApi
+    [Winarchy.Native.Desktop]::Announce(0, 'ImmersiveColorSet')
 }
 
 function Set-WinarchyWallpaper {
@@ -802,23 +867,26 @@ function Set-WinarchyWallpaper {
     $chosen = Get-WinarchyBackground -Name (Split-Path $ThemeDir -Leaf)
     if ($chosen) {
         $wallpaper = Join-Path $ThemeDir "backgrounds\$chosen"
-        if (-not ('Winarchy.Native.Wallpaper' -as [type])) {
-            Add-Type -Namespace Winarchy.Native -Name Wallpaper -MemberDefinition @'
-[DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)]
-public static extern int SystemParametersInfo(int uAction, int uParam, string lpvParam, int fuWinIni);
-'@
+        Initialize-WinarchyDesktopApi
+        # SPI_SETDESKWALLPAPER guardando el valor, sin SPIF_SENDCHANGE: ese aviso espera a cada ventana
+        if ([Winarchy.Native.Desktop]::SystemParametersInfo(20, 0, $wallpaper, 1)) {
+            Write-WinarchyLog "wallpaper $wallpaper"
+            [Winarchy.Native.Desktop]::Announce(20, $null)
         }
-        if ([Winarchy.Native.Wallpaper]::SystemParametersInfo(20, 0, $wallpaper, 3)) { Write-WinarchyLog "wallpaper $wallpaper" }
         else { Write-WinarchyWarn "Wallpaper not applied (error $([Runtime.InteropServices.Marshal]::GetLastWin32Error())): $wallpaper" }
         return
     }
     Write-WinarchyLog "wallpaper unchanged: no background for $(Split-Path $ThemeDir -Leaf)"
 }
 
+$script:LockScreenJob = $null
+
 function Set-WinarchyLockScreen {
-    <# Fija la imagen de lock/login vía WinRT (per-user, sin admin). Best-effort: warning si falla. #>
+    <# Fija la imagen de lock/login vía WinRT (per-user, sin admin). Best-effort: warning si falla.
+       Corre en otro proceso (WinRT no se proyecta en pwsh 7): Complete-WinarchyLockScreen lo espera. #>
     param([Parameter(Mandatory)][string]$ImagePath)
     $script = @'
+trap { [Console]::Out.WriteLine($_.Exception.GetBaseException().Message); exit 1 }
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
 $null = [Windows.System.UserProfile.LockScreen, Windows.System.UserProfile, ContentType = WindowsRuntime]
@@ -831,10 +899,37 @@ $asAction = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object
     $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction' })[0]
 if (-not $asAction.Invoke($null, @([Windows.System.UserProfile.LockScreen]::SetImageFileAsync($file))).Wait(20000)) { throw 'Windows did not set the lock screen in 20 s' }
 '@
-    $env:WINARCHY_LOCK_IMAGE = $ImagePath
-    $out = & powershell.exe -NoProfile -NonInteractive -Command $script 2>&1
-    Remove-Item Env:WINARCHY_LOCK_IMAGE
-    if ($LASTEXITCODE -ne 0) { Write-WinarchyWarn "Lock screen image not applied: $($out | Select-Object -First 1)"; return }
+    $info = [Diagnostics.ProcessStartInfo]::new("$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe")
+    foreach ($argument in '-NoProfile', '-NonInteractive', '-EncodedCommand', [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))) { $info.ArgumentList.Add($argument) }
+    $info.Environment['WINARCHY_LOCK_IMAGE'] = $ImagePath
+    # con el de pwsh 7, Windows PowerShell carga módulos que no son suyos
+    $null = $info.Environment.Remove('PSModulePath')
+    $info.RedirectStandardError = $true
+    $info.RedirectStandardOutput = $true
+    $info.CreateNoWindow = $true
+    $process = [Diagnostics.Process]::Start($info)
+    $script:LockScreenJob = @{ Process = $process; Output = $process.StandardOutput.ReadToEndAsync(); Errors = $process.StandardError.ReadToEndAsync() }
+}
+
+function Stop-WinarchyLockScreen {
+    if ($script:LockScreenJob) { try { $script:LockScreenJob.Process.Kill() } catch { } }
+    $script:LockScreenJob = $null
+}
+
+function Complete-WinarchyLockScreen {
+    $job = $script:LockScreenJob
+    if (-not $job) { return }
+    $script:LockScreenJob = $null
+    if (-not $job.Process.WaitForExit(30000)) {
+        try { $job.Process.Kill() } catch { }
+        Write-WinarchyWarn 'Lock screen image not applied: Windows did not answer in 30 s.'
+        return
+    }
+    if ($job.Process.ExitCode -ne 0) {
+        $detail = "$($job.Output.Result)$($job.Errors.Result)".Trim() -split "`n" | Select-Object -First 1
+        Write-WinarchyWarn "Lock screen image not applied: $detail"
+        return
+    }
     Disable-WinarchyLockSpotlight
 }
 
@@ -1072,24 +1167,27 @@ function Set-WinarchyTheme {
         }
         elseif (-not $dynamicAccent -and (Test-Path $marker)) { Remove-Item $marker -Force }
         Invoke-WinarchyReload -Light:$LightRefresh -KeepRunning:($KeepRunning -or $LightRefresh)
+        # Después de la recarga, que si falla deshace el tema. Corren en segundo plano mientras sigue el resto; se esperan al final.
+        if (-not $LightRefresh) { Set-WinarchyWindowsAppearance -Mode $theme['mode'] -AccentHex $theme['colors']['accent'] -SkipAccent:$dynamicAccent }
+        if (-not $LightRefresh -or $dynamicAccent) {
+            Update-WinarchyLockScreen -ThemeDir $themeDir -Colors $theme['colors'] -Dynamic:$dynamicAccent
+        }
 
-        # Lo lento (Windows, editores, pantalla de bloqueo) va después: la barra y los bordes no lo esperan.
         if (-not $LightRefresh) {
-            Set-WinarchyWindowsAppearance -Mode $theme['mode'] -AccentHex $theme['colors']['accent'] -SkipAccent:$dynamicAccent
             Sync-WinarchyJetBrains -ThemeDir $themeDir
             Sync-WinarchyVSCode -ThemeDir $themeDir
             Sync-WinarchyObsidian -CssPath (Join-Path $root 'config\obsidian\winarchy-theme.css')
             Sync-WinarchyClaudeCode -Mode $theme['mode']
         }
-        if (-not $LightRefresh -or $dynamicAccent) {
-            Update-WinarchyLockScreen -ThemeDir $themeDir -Colors $theme['colors'] -Dynamic:$dynamicAccent
-        }
+        Complete-WinarchyLockScreen
+        Wait-WinarchyDesktopNotice
 
         if ($LightRefresh) { Write-WinarchyOk "Accent synced: $($theme['colors']['accent'])." }
         else { Write-WinarchyOk "Theme '$($theme['name'])' applied across all surfaces." }
     }
     catch {
         Write-WinarchyErr "Failed to apply theme: $($_.Exception.Message) — starting rollback."
+        Stop-WinarchyLockScreen
         foreach ($t in $targets) {
             if (-not $t['Staged']) { continue }
             $relative = [IO.Path]::GetRelativePath($root, $t.Output)

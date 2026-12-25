@@ -1,9 +1,9 @@
 // Feed ICS de solo lectura (p. ej. la "dirección secreta en formato iCal" de Google Calendar).
-// shortcut: las fechas con TZID o flotantes se toman como hora local y el desfase de UTC es el actual (sin tabla de zonas);
-// sirve para un calendario propio en una sola zona, mejorar si hay eventos en otras zonas.
+// Una serie se expande en la hora de reloj de su zona y cada fecha se pasa a la de la máquina.
 
 use crate::calendar::{civil_from_days, days_from_civil, days_in_month, nth_weekday, weekday, MIN_DAY};
-use std::collections::BTreeSet;
+use crate::zone;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::windows::process::CommandExt;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -35,28 +35,75 @@ struct Rule {
     until: Option<i64>,
     // (ordinal, día de la semana con lunes = 0); ordinal 0 = sin ordinal.
     byday: Vec<(i32, u32)>,
+    bymonth: Vec<u32>,
+    // Negativo: desde el final (del mes, o del conjunto del período en `bysetpos`).
+    bymonthday: Vec<i32>,
+    bysetpos: Vec<i32>,
 }
 
 #[derive(Clone, Debug)]
 struct Raw {
     uid: String,
+    // Zona en la que están `start` y `end`; None en los de día entero, que no se convierten.
+    zone: Option<String>,
+    // Hora de reloj en `zone`.
     start: i64,
     end: i64,
     all_day: bool,
     title: String,
     rule: Option<Rule>,
+    // Instantes UTC (fecha, en los de día entero).
     exdates: Vec<i64>,
     is_override: bool,
 }
 
 #[derive(Clone, Default, Debug)]
 pub struct Feed {
+    local: String,
     raw: Vec<Raw>,
     // Instancias de una serie que otro VEVENT (RECURRENCE-ID) movió o canceló.
     overridden: BTreeSet<(String, i64)>,
 }
 
-pub static FEED: Mutex<Feed> = Mutex::new(Feed { raw: Vec::new(), overridden: BTreeSet::new() });
+// Los eventos ya expandidos: la interfaz solo filtra.
+#[derive(Default)]
+pub struct Agenda(Vec<Event>);
+
+// shortcut: el panel muestra un año hacia atrás y dos hacia adelante, ampliar si alguien navega más lejos.
+const PAST: i64 = 366 * MIN_DAY;
+const AHEAD: i64 = 732 * MIN_DAY;
+
+pub static FEED: Mutex<Agenda> = Mutex::new(Agenda(Vec::new()));
+
+fn touches(e: &Event, from: i64, to: i64) -> bool {
+    e.start < to && e.end.max(e.start + 1) > from
+}
+
+impl Agenda {
+    // Eventos que tocan [from, to), ordenados por inicio.
+    pub fn occurrences(&self, from: i64, to: i64) -> Vec<Event> {
+        self.0.iter().filter(|e| touches(e, from, to)).cloned().collect()
+    }
+
+    fn expand(feeds: &BTreeMap<String, Feed>, now: i64) -> Agenda {
+        let mut events: Vec<Event> = feeds.values().flat_map(|f| f.occurrences(now - PAST, now + AHEAD)).collect();
+        events.sort_by(|a, b| (a.start, &a.title).cmp(&(b.start, &b.title)));
+        Agenda(events)
+    }
+}
+
+// Baja cada calendario; el que falla (caído, página de login) conserva lo último que tuvo. Devuelve cuántos bajaron.
+fn refresh(feeds: &mut BTreeMap<String, Feed>, urls: &[String], local: &str, fetch: impl Fn(&str) -> Option<String>) -> usize {
+    feeds.retain(|url, _| urls.contains(url));
+    let mut fresh = 0;
+    for url in urls {
+        if let Some(body) = fetch(url).filter(|b| b.contains("BEGIN:VCALENDAR")) {
+            feeds.insert(url.clone(), Feed::parse(&body, local));
+            fresh += 1;
+        }
+    }
+    fresh
+}
 
 fn unfold(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -74,20 +121,47 @@ fn unescape(s: &str) -> String {
     s.replace("\\n", " ").replace("\\N", " ").replace("\\,", ",").replace("\\;", ";").replace("\\\\", "\\")
 }
 
-// "20261108T130000Z" / "20261108T130000" / "20261108" → (minutos locales, solo fecha).
-fn parse_dt(value: &str, utc_offset: i64) -> Option<(i64, bool)> {
+// Una fecha del feed: minutos en su propio reloj y la zona de ese reloj (None: solo fecha).
+struct Stamp {
+    at: i64,
+    zone: Option<String>,
+}
+
+impl Stamp {
+    fn utc(&self) -> i64 {
+        self.zone.as_deref().map_or(self.at, |z| zone::utc(z, self.at))
+    }
+}
+
+// "20261108T130000Z" / "20261108T130000" (con TZID o flotante) / "20261108".
+fn parse_dt(value: &str, tzid: Option<&str>, local: &str) -> Option<Stamp> {
     let v = value.trim();
     let num = |a: usize, b: usize| v.get(a..b)?.parse::<u32>().ok();
     let day = days_from_civil(v.get(0..4)?.parse().ok()?, num(4, 6)?, num(6, 8)?);
     if v.len() == 8 {
-        return Some((day * MIN_DAY, true));
+        return Some(Stamp { at: day * MIN_DAY, zone: None });
     }
-    let local = day * MIN_DAY + num(9, 11)? as i64 * 60 + num(11, 13)? as i64;
-    Some((if v.ends_with('Z') { local + utc_offset } else { local }, false))
+    let at = day * MIN_DAY + num(9, 11)? as i64 * 60 + num(11, 13)? as i64;
+    // Un TZID desconocido queda como hora local.
+    let zone = if v.ends_with('Z') { "Etc/UTC".into() } else { tzid.and_then(zone::resolve).unwrap_or_else(|| local.into()) };
+    Some(Stamp { at, zone: Some(zone) })
 }
 
-fn parse_rule(value: &str, utc_offset: i64) -> Option<Rule> {
-    let mut rule = Rule { freq: Freq::Daily, interval: 1, count: None, until: None, byday: Vec::new() };
+// Nombre, TZID y valor de una línea; los parámetros entre comillas pueden llevar ':' y ';'.
+fn property(line: &str) -> Option<(&str, Option<&str>, &str)> {
+    let mut quoted = false;
+    let colon = line.find(|c| {
+        quoted ^= c == '"';
+        c == ':' && !quoted
+    })?;
+    let (head, value) = (&line[..colon], &line[colon + 1..]);
+    let mut params = head.split(';');
+    let name = params.next()?;
+    Some((name, params.find_map(|p| p.strip_prefix("TZID=")), value))
+}
+
+fn parse_rule(value: &str, series: Option<&str>, local: &str) -> Option<Rule> {
+    let mut rule = Rule { freq: Freq::Daily, interval: 1, count: None, until: None, byday: Vec::new(), bymonth: Vec::new(), bymonthday: Vec::new(), bysetpos: Vec::new() };
     let mut has_freq = false;
     for part in value.split(';') {
         let (k, v) = part.split_once('=')?;
@@ -102,9 +176,16 @@ fn parse_rule(value: &str, utc_offset: i64) -> Option<Rule> {
                 };
                 has_freq = true;
             }
-            "INTERVAL" => rule.interval = v.parse::<i64>().ok()?.max(1),
+            "INTERVAL" => rule.interval = v.parse::<i64>().ok()?.clamp(1, 1000),
             "COUNT" => rule.count = v.parse().ok(),
-            "UNTIL" => rule.until = parse_dt(v, utc_offset).map(|(m, all_day)| if all_day { m + MIN_DAY - 1 } else { m }),
+            // UNTIL se guarda en el reloj de la serie, donde se expande.
+            "UNTIL" => {
+                rule.until = parse_dt(v, series, local).map(|u| match (&u.zone, series) {
+                    (None, _) => u.at + MIN_DAY - 1,
+                    (Some(_), Some(z)) => zone::clock(z, u.utc()),
+                    (Some(_), None) => u.at,
+                })
+            }
             "BYDAY" => {
                 rule.byday = v
                     .split(',')
@@ -115,24 +196,61 @@ fn parse_rule(value: &str, utc_offset: i64) -> Option<Rule> {
                     })
                     .collect();
             }
-            "BYMONTH" | "BYSETPOS" | "BYMONTHDAY" | "BYYEARDAY" | "BYWEEKNO" => return None,
+            "BYMONTH" => rule.bymonth = numbers(v)?,
+            "BYMONTHDAY" => rule.bymonthday = numbers(v)?,
+            "BYSETPOS" => rule.bysetpos = numbers(v)?,
+            "BYYEARDAY" | "BYWEEKNO" => return None,
             _ => {}
         }
     }
-    has_freq.then_some(rule)
+    // Combinaciones sin soporte: queda solo la primera fecha, no una inventada.
+    let filtered = !rule.bymonth.is_empty() || !rule.bymonthday.is_empty() || !rule.bysetpos.is_empty();
+    let unsupported = match rule.freq {
+        Freq::Daily | Freq::Weekly => filtered,
+        Freq::Yearly => !rule.byday.is_empty() && rule.bymonth.is_empty(),
+        Freq::Monthly => false,
+    };
+    (has_freq && !unsupported).then_some(rule)
+}
+
+fn numbers<T: std::str::FromStr + Ord>(list: &str) -> Option<Vec<T>> {
+    let mut out = list.split(',').map(|n| n.parse().ok()).collect::<Option<Vec<T>>>()?;
+    out.sort_unstable();
+    Some(out)
+}
+
+// Días del mes que elige la regla; `d0` es el día de DTSTART.
+fn month_days(rule: &Rule, y: i64, m: u32, d0: u32) -> Vec<i64> {
+    let dim = days_in_month(y, m);
+    let in_byday = |d: u32| {
+        let wd = weekday(days_from_civil(y, m, d));
+        rule.byday.iter().any(|&(ord, w)| w == wd && (ord == 0 || nth_weekday(y, m, ord, w) == Some(d)))
+    };
+    let days: Vec<u32> = if !rule.bymonthday.is_empty() {
+        let day = |n: i32| if n < 0 { dim as i32 + 1 + n } else { n };
+        rule.bymonthday.iter().map(|&n| day(n)).filter(|d| (1..=dim as i32).contains(d)).map(|d| d as u32).filter(|d| rule.byday.is_empty() || in_byday(*d)).collect()
+    } else if !rule.byday.is_empty() {
+        (1..=dim).filter(|d| in_byday(*d)).collect()
+    } else {
+        (d0 <= dim).then_some(d0).into_iter().collect()
+    };
+    days.into_iter().map(|d| days_from_civil(y, m, d)).collect()
 }
 
 impl Feed {
-    pub fn parse(text: &str, utc_offset: i64) -> Feed {
-        let mut feed = Feed::default();
-        let mut cur: Option<(Raw, bool, Option<i64>)> = None;
+    // `local`: zona IANA de la máquina.
+    pub fn parse(text: &str, local: &str) -> Feed {
+        let mut feed = Feed { local: local.into(), ..Feed::default() };
+        // RRULE, EXDATE y RECURRENCE-ID se leen al cerrar: dependen de DTSTART, que puede venir después.
+        let mut cur: Option<(Raw, bool, Option<i64>, Option<String>)> = None;
         for line in unfold(text) {
             if line == "BEGIN:VEVENT" {
-                cur = Some((Raw { uid: String::new(), start: 0, end: 0, all_day: false, title: String::new(), rule: None, exdates: Vec::new(), is_override: false }, false, None));
+                cur = Some((Raw { uid: String::new(), zone: None, start: 0, end: 0, all_day: false, title: String::new(), rule: None, exdates: Vec::new(), is_override: false }, false, None, None));
                 continue;
             }
             if line == "END:VEVENT" {
-                if let Some((mut raw, cancelled, rid)) = cur.take() {
+                if let Some((mut raw, cancelled, rid, rule)) = cur.take() {
+                    raw.rule = rule.and_then(|r| parse_rule(&r, raw.zone.as_deref(), local));
                     if let Some(rid) = rid {
                         feed.overridden.insert((raw.uid.clone(), rid));
                         raw.is_override = true;
@@ -146,26 +264,32 @@ impl Feed {
                 }
                 continue;
             }
-            let Some((raw, cancelled, rid)) = cur.as_mut() else { continue };
-            let Some((head, value)) = line.split_once(':') else { continue };
-            match head.split(';').next().unwrap_or("") {
+            let Some((raw, cancelled, rid, rule)) = cur.as_mut() else { continue };
+            let Some((name, tzid, value)) = property(&line) else { continue };
+            match name {
                 "UID" => raw.uid = value.to_string(),
                 "SUMMARY" => raw.title = unescape(value),
                 "STATUS" => *cancelled = value.eq_ignore_ascii_case("CANCELLED"),
-                "DTSTART" => (raw.start, raw.all_day) = parse_dt(value, utc_offset).unwrap_or((0, false)),
-                "DTEND" => raw.end = parse_dt(value, utc_offset).map_or(0, |d| d.0),
-                "RRULE" => raw.rule = parse_rule(value, utc_offset),
-                "RECURRENCE-ID" => *rid = parse_dt(value, utc_offset).map(|d| d.0),
-                "EXDATE" => raw.exdates.extend(value.split(',').filter_map(|v| parse_dt(v, utc_offset)).map(|d| d.0)),
+                "DTSTART" => {
+                    if let Some(s) = parse_dt(value, tzid, local) {
+                        // DTEND pudo llegar antes, ya en UTC.
+                        if raw.end != 0 {
+                            raw.end = s.zone.as_deref().map_or(raw.end, |z| zone::clock(z, raw.end));
+                        }
+                        (raw.start, raw.all_day, raw.zone) = (s.at, s.zone.is_none(), s.zone);
+                    }
+                }
+                "DTEND" => {
+                    // En el reloj de DTSTART, para que la duración sea la real.
+                    raw.end = parse_dt(value, tzid, local).map_or(0, |e| raw.zone.as_deref().map_or_else(|| e.utc(), |z| zone::clock(z, e.utc())));
+                }
+                "RRULE" => *rule = Some(value.to_string()),
+                "RECURRENCE-ID" => *rid = parse_dt(value, tzid, local).map(|d| d.utc()),
+                "EXDATE" => raw.exdates.extend(value.split(',').filter_map(|v| parse_dt(v, tzid, local)).map(|d| d.utc())),
                 _ => {}
             }
         }
         feed
-    }
-
-    pub fn merge(&mut self, other: Feed) {
-        self.raw.extend(other.raw);
-        self.overridden.extend(other.overridden);
     }
 
     #[cfg(test)]
@@ -173,18 +297,25 @@ impl Feed {
         self.raw.is_empty()
     }
 
-    // Eventos que tocan [from, to), ordenados por inicio.
+    // Eventos que tocan [from, to) en hora de la máquina, ordenados por inicio.
     pub fn occurrences(&self, from: i64, to: i64) -> Vec<Event> {
         let mut out = Vec::new();
         for r in &self.raw {
             let dur = r.end - r.start;
             let starts = match &r.rule {
-                Some(rule) => rule_starts(r.start, rule, from, to),
+                // Dos días de margen: ninguna zona se aleja más de 26 h de otra.
+                Some(rule) => rule_starts(r.start, rule, from - 2 * MIN_DAY, to + 2 * MIN_DAY),
                 None => vec![r.start],
             };
-            for s in starts {
-                let end = s + dur;
-                if s < to && end.max(s + 1) > from && !r.exdates.contains(&s) && (r.is_override || !self.overridden.contains(&(r.uid.clone(), s))) {
+            for wall in starts {
+                let (key, s, end) = match &r.zone {
+                    Some(z) => {
+                        let utc = zone::utc(z, wall);
+                        (utc, zone::clock(&self.local, utc), zone::clock(&self.local, utc + dur))
+                    }
+                    None => (wall, wall, wall + dur),
+                };
+                if s < to && end.max(s + 1) > from && !r.exdates.contains(&key) && (r.is_override || !self.overridden.contains(&(r.uid.clone(), key))) {
                     out.push(Event { start: s, end, all_day: r.all_day, title: r.title.clone() });
                 }
             }
@@ -207,28 +338,28 @@ fn rule_starts(start: i64, rule: &Rule, from: i64, to: i64) -> Vec<i64> {
             Freq::Daily => vec![base + step],
             Freq::Weekly if rule.byday.is_empty() => vec![base + 7 * step],
             Freq::Weekly => rule.byday.iter().map(|&(_, wd)| base - weekday(base) as i64 + 7 * step + wd as i64).filter(|d| *d >= base).collect(),
-            Freq::Monthly | Freq::Yearly => {
-                let t = y0 * 12 + (m0 as i64 - 1) + step * if rule.freq == Freq::Yearly { 12 } else { 1 };
+            Freq::Monthly => {
+                let t = y0 * 12 + (m0 as i64 - 1) + step;
                 let (y, m) = (t.div_euclid(12), (t.rem_euclid(12) + 1) as u32);
-                if rule.freq == Freq::Monthly && !rule.byday.is_empty() {
-                    rule.byday
-                        .iter()
-                        .flat_map(|&(ord, wd)| match ord {
-                            0 => (1..=days_in_month(y, m)).filter(|d| weekday(days_from_civil(y, m, *d)) == wd).collect(),
-                            _ => nth_weekday(y, m, ord, wd).into_iter().collect::<Vec<_>>(),
-                        })
-                        .map(|d| days_from_civil(y, m, d))
-                        .collect()
-                } else if d0 <= days_in_month(y, m) {
-                    vec![days_from_civil(y, m, d0)]
-                } else {
-                    vec![]
-                }
+                if rule.bymonth.is_empty() || rule.bymonth.contains(&m) { month_days(rule, y, m, d0) } else { vec![] }
+            }
+            Freq::Yearly => {
+                let months: Vec<u32> = match (rule.bymonth.is_empty(), rule.bymonthday.is_empty()) {
+                    (false, _) => rule.bymonth.iter().copied().filter(|m| (1..=12).contains(m)).collect(),
+                    (true, false) => (1..=12).collect(),
+                    (true, true) => vec![m0],
+                };
+                months.into_iter().flat_map(|m| month_days(rule, y0 + step, m, d0)).collect()
             }
         };
-        days.retain(|d| *d >= base);
         days.sort_unstable();
         days.dedup();
+        if !rule.bysetpos.is_empty() {
+            let len = days.len() as i32;
+            days = rule.bysetpos.iter().filter_map(|&p| days.get(usize::try_from(if p < 0 { len + p } else { p - 1 }).ok()?).copied()).collect();
+            days.sort_unstable();
+        }
+        days.retain(|d| *d >= base);
         for d in days {
             let s = d * MIN_DAY + tod;
             if s >= to || rule.until.is_some_and(|u| s > u) {
@@ -269,30 +400,17 @@ fn download(url: &str) -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-// Baja los feeds de `user.json` ("calendar": [urls]) con curl.exe cada 15 min; cada minuto mientras no haya URL o falle.
+// Baja los feeds de `user.json` ("calendar": [urls]) con curl.exe cada 15 min; cada minuto si no bajó ninguno.
 pub fn spawn_feed(theme_path: std::path::PathBuf) {
-    std::thread::spawn(move || loop {
-        let urls = crate::theme::Theme::load(&theme_path).map(|t| t.calendar).unwrap_or_default();
-        let mut wait = 60;
-        if !urls.is_empty() {
-            let offset = crate::calendar::utc_offset_min();
-            let mut merged = Feed::default();
-            let mut ok = true;
-            for url in &urls {
-                match download(url) {
-                    Some(body) if body.contains("BEGIN:VCALENDAR") => merged.merge(Feed::parse(&body, offset)),
-                    _ => ok = false,
-                }
-            }
-            // Un feed caído o una página de login no deben borrar lo que ya se tenía.
-            if ok {
-                *FEED.lock().unwrap() = merged;
-                wait = 900;
-            }
-        } else {
-            *FEED.lock().unwrap() = Feed::default();
+    std::thread::spawn(move || {
+        let mut feeds = BTreeMap::new();
+        loop {
+            let urls = crate::theme::Theme::load(&theme_path).map(|t| t.calendar).unwrap_or_default();
+            let fresh = refresh(&mut feeds, &urls, &zone::host(), download);
+            let agenda = Agenda::expand(&feeds, crate::calendar::now_local().0 * MIN_DAY);
+            *FEED.lock().unwrap() = agenda;
+            std::thread::sleep(Duration::from_secs(if fresh > 0 { 900 } else { 60 }));
         }
-        std::thread::sleep(Duration::from_secs(wait));
     });
 }
 
@@ -305,7 +423,7 @@ mod tests {
     }
 
     fn feed(body: &str) -> Feed {
-        Feed::parse(&format!("BEGIN:VCALENDAR\r\n{body}\r\nEND:VCALENDAR\r\n"), -180)
+        Feed::parse(&format!("BEGIN:VCALENDAR\r\n{body}\r\nEND:VCALENDAR\r\n"), "America/Argentina/Buenos_Aires")
     }
 
     fn vevent(props: &str) -> String {
@@ -387,7 +505,27 @@ mod tests {
         let f = feed(&vevent("UID:k\r\nDTSTART:20261102T120000\r\nSUMMARY:x\r\nRRULE:FREQ=WEEKLY;BYDAY=éa"));
         assert!(f.occurrences(day(2026, 11, 1), day(2027, 1, 1)).len() > 1, "sin BYDAY válido sigue siendo semanal desde DTSTART");
         let y = feed(&vevent("UID:l\r\nDTSTART:20200510T090000\r\nSUMMARY:Dia de la madre\r\nRRULE:FREQ=YEARLY;BYMONTH=5;BYDAY=2SU"));
-        assert_eq!(y.occurrences(day(2020, 1, 1), day(2027, 1, 1)).len(), 1, "regla no soportada: solo la primera ocurrencia, no una fecha inventada");
+        assert_eq!(y.occurrences(day(2020, 1, 1), day(2027, 1, 1)).len(), 7);
+        let w = feed(&vevent("UID:r\r\nDTSTART:20260101T090000\r\nSUMMARY:x\r\nRRULE:FREQ=YEARLY;BYWEEKNO=20"));
+        assert_eq!(w.occurrences(day(2020, 1, 1), day(2030, 1, 1)).len(), 1, "regla no soportada: solo la primera ocurrencia, no una fecha inventada");
+    }
+
+    #[test]
+    fn monthly_and_yearly_by_month_day_and_set_position() {
+        let dates = |rrule: &str, from: i64, to: i64| {
+            starts(&feed(&vevent(&format!("UID:s\r\nDTSTART:20261101T090000\r\nSUMMARY:x\r\nRRULE:{rrule}"))), from, to)
+                .into_iter()
+                .map(|s| civil_from_days(s.div_euclid(MIN_DAY)))
+                .collect::<Vec<_>>()
+        };
+        let q = (day(2026, 11, 1), day(2027, 2, 1));
+        assert_eq!(dates("FREQ=MONTHLY;BYMONTHDAY=1,-1", q.0, q.1), [(2026, 11, 1), (2026, 11, 30), (2026, 12, 1), (2026, 12, 31), (2027, 1, 1), (2027, 1, 31)]);
+        // Último día hábil del mes.
+        assert_eq!(dates("FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1", q.0, q.1), [(2026, 11, 30), (2026, 12, 31), (2027, 1, 29)]);
+        assert_eq!(dates("FREQ=MONTHLY;BYDAY=FR;BYMONTHDAY=13", day(2026, 11, 1), day(2027, 12, 1)), [(2026, 11, 13), (2027, 8, 13)]);
+        assert_eq!(dates("FREQ=YEARLY;BYMONTH=3,11;BYDAY=-1SU", q.0, day(2027, 12, 1)), [(2026, 11, 29), (2027, 3, 28), (2027, 11, 28)]);
+        assert_eq!(dates("FREQ=MONTHLY;BYMONTH=12;BYMONTHDAY=24;COUNT=2", q.0, day(2030, 1, 1)), [(2026, 12, 24), (2027, 12, 24)]);
+        assert!(dates("FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30", q.0, day(2030, 1, 1)).is_empty());
     }
 
     #[test]
@@ -396,9 +534,51 @@ mod tests {
         assert_eq!(f.occurrences(day(2026, 11, 8), day(2026, 11, 9)).len(), 1);
     }
 
+    fn starts(f: &Feed, from: i64, to: i64) -> Vec<i64> {
+        f.occurrences(from, to).iter().map(|e| e.start).collect()
+    }
+
+    #[test]
+    fn tzid_in_iana_or_windows_names_converts_to_local_time() {
+        for tzid in ["America/New_York", "Eastern Standard Time", "\"Eastern Standard Time\""] {
+            let f = feed(&vevent(&format!("UID:n\r\nDTSTART;TZID={tzid}:20261102T100000\r\nDTEND;TZID={tzid}:20261102T110000\r\nSUMMARY:NY")));
+            let e = f.occurrences(day(2026, 11, 2), day(2026, 11, 3));
+            assert_eq!((e[0].start, e[0].end), (day(2026, 11, 2) + 12 * 60, day(2026, 11, 2) + 13 * 60), "{tzid}");
+        }
+        let f = feed(&vevent("UID:o\r\nDTSTART;TZID=Europe/Bucharest:20261102T100000\r\nSUMMARY:Bucarest"));
+        assert_eq!(starts(&f, day(2026, 11, 2), day(2026, 11, 3)), [day(2026, 11, 2) + 5 * 60]);
+    }
+
+    #[test]
+    fn a_series_keeps_its_wall_time_across_a_dst_change_and_exdate_uses_the_same_base() {
+        let f = feed(&vevent("UID:p\r\nDTSTART;TZID=America/New_York:20261019T100000\r\nSUMMARY:Semanal\r\nRRULE:FREQ=WEEKLY;UNTIL=20261109T150000Z\r\nEXDATE;TZID=America/New_York:20261026T100000"));
+        // 10:00 en Nueva York: 11:00 en Buenos Aires hasta el 1/11 y 12:00 después.
+        assert_eq!(starts(&f, day(2026, 10, 1), day(2026, 12, 1)), [day(2026, 10, 19) + 660, day(2026, 11, 2) + 720, day(2026, 11, 9) + 720]);
+    }
+
+    #[test]
+    fn a_date_that_moves_across_midnight_is_found_on_the_local_day() {
+        let f = feed(&vevent("UID:q\r\nDTSTART;TZID=Asia/Tokyo:20261103T080000\r\nSUMMARY:Tokio\r\nRRULE:FREQ=DAILY;COUNT=2\r\nRECURRENCE-ID;TZID=Asia/Tokyo:20261103T080000"));
+        assert_eq!(starts(&f, day(2026, 11, 2), day(2026, 11, 3)), [day(2026, 11, 2) + 20 * 60]);
+    }
+
+    #[test]
+    fn a_failed_calendar_keeps_its_events_and_does_not_drop_the_others() {
+        let body = |title: &str| format!("BEGIN:VCALENDAR\r\n{}\r\nEND:VCALENDAR", vevent(&format!("UID:t\r\nDTSTART:20261108T100000\r\nSUMMARY:{title}")));
+        let urls = ["a".to_string(), "b".to_string()];
+        let mut feeds = BTreeMap::new();
+        let titles = |feeds: &BTreeMap<String, Feed>| Agenda::expand(feeds, day(2026, 11, 8)).occurrences(day(2026, 11, 8), day(2026, 11, 9)).into_iter().map(|e| e.title).collect::<Vec<_>>();
+        assert_eq!(refresh(&mut feeds, &urls, "Etc/UTC", |u| (u == "a").then(|| body("A"))), 1);
+        assert_eq!(titles(&feeds), ["A"]);
+        assert_eq!(refresh(&mut feeds, &urls, "Etc/UTC", |u| Some(if u == "a" { "<html>".into() } else { body("B") })), 1);
+        assert_eq!(titles(&feeds), ["A", "B"]);
+        refresh(&mut feeds, &urls[1..], "Etc/UTC", |_| None);
+        assert_eq!(titles(&feeds), ["B"], "un calendario quitado se va");
+    }
+
     #[test]
     fn garbage_input_yields_an_empty_feed() {
-        assert!(Feed::parse("<html>403</html>", 0).is_empty());
+        assert!(Feed::parse("<html>403</html>", "Etc/UTC").is_empty());
         assert!(feed(&vevent("UID:i\r\nSUMMARY:sin fecha")).is_empty());
     }
 }

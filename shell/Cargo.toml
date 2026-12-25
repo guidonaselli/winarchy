@@ -30,6 +30,6 @@ type_complexity = "allow"
 [profile.release]
 # Un hilo caído deja la barra viva pero muda: mejor morir y que el watchdog relance.
 panic = "abort"
-opt-level = "s"
+opt-level = 3
 lto = true
 strip = true

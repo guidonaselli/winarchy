@@ -168,3 +168,16 @@ fn desktop_shows_only_its_folders_and_enabled_system_icons() {
     assert!(desktop_item_visible("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", &dirs, |_| Some(0)));
     assert!(!desktop_item_visible("::{645FF040-5081-101B-9F08-00AA002F954E}", &dirs, |_| Some(1)));
 }
+
+#[test]
+fn a_folder_opens_in_files_without_powershell_only_when_files_is_there() {
+    let fixture = ShortcutFixture::new("files-command");
+    let folder = Path::new(r"C:\some folder");
+    assert!(files_command(&fixture.root, folder).is_none());
+    let bin = fixture.root.join(r"state\bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("winarchy-files.exe"), b"").unwrap();
+    let command = files_command(&fixture.root, folder).unwrap();
+    assert_eq!(command.get_program(), bin.join("winarchy-files.exe").as_os_str());
+    assert!(command.get_args().eq([folder.as_os_str()]));
+}

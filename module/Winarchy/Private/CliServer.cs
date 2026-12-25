@@ -11,6 +11,7 @@ using System.Linq;
 using System.Management.Automation;
 using System.Management.Automation.Host;
 using System.Management.Automation.Runspaces;
+using System.Runtime.InteropServices;
 using System.Security;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -69,8 +70,24 @@ namespace Winarchy
             return subcommands == null || subcommands.Contains(words.Length > 1 ? words[1] : "");
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        struct Throttling { public uint Version, ControlMask, StateMask; }
+
+        [DllImport("kernel32.dll")]
+        static extern bool SetProcessInformation(IntPtr process, int kind, ref Throttling state, int size);
+
+        // Windows corre un proceso sin ventana a velocidad de ahorro: los comandos tardan cerca de un 20 % más
+        static void FullSpeed()
+        {
+            const int PowerThrottling = 4;
+            const uint ExecutionSpeed = 1;
+            var state = new Throttling { Version = 1, ControlMask = ExecutionSpeed };
+            using (var me = Process.GetCurrentProcess()) SetProcessInformation(me.Handle, PowerThrottling, ref state, Marshal.SizeOf(state));
+        }
+
         public static void Run(string root, string log, string pipeName)
         {
+            FullSpeed();
             var server = new CliServer(root, log);
             // elevado, cualquier programa del usuario le haría correr comandos como administrador
             if (new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator)) { server.Log("not served: elevated"); return; }

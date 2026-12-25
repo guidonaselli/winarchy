@@ -19,7 +19,6 @@ OnError(LogAhkError)
 sessionId := 0
 ShellStatusFile := DllCall('ProcessIdToSessionId', 'uint', DllCall('GetCurrentProcessId'), 'uint*', &sessionId, 'int') ? StateDir "\shell-session-" sessionId : ""
 ShellSessionMarker := sessionId ? StateDir "\session-shell-" sessionId : ""
-AssistantPidFile := sessionId ? StateDir "\assistant-session-" sessionId : ""
 ShellLogonIdentity := ''
 try ShellLogonIdentity := GetShellLogonIdentity()   ; un fallo acá no puede dejar sin registrar timers y menús
 catch as identityError
@@ -43,27 +42,6 @@ for flag in [PickerFlag, MenuFlag, WindowFlag]   ; un pedido hecho con AHK caíd
     try FileDelete(flag)
 try if Trim(FileRead(GameFlag), ' `t`r`n') = 'auto'
     FileDelete(GameFlag)
-
-; Asistente de voz: opt-in (`winarchy assistant on`); este script, que arranca con la sesión, lo levanta.
-if FileExist(StateDir "\assistant.enabled") && !GetAssistantPid() {
-    legacyPid := !FileExist(AssistantPidFile) ? FindSessionProcessPid('winarchy-assistant.exe', [RepoRoot '\state\bin\winarchy-assistant.exe', RepoRoot '\assistant\target\release\winarchy-assistant.exe'], 'serve') : 0
-    if legacyPid > 0 {
-        try {
-            ProcessClose(legacyPid)
-            ProcessWaitClose(legacyPid, 1)
-        }
-    }
-    assistantCandidate := !GetAssistantPid() ? FindSessionProcessPid('winarchy-assistant.exe', [RepoRoot '\state\bin\winarchy-assistant.exe', RepoRoot '\assistant\target\release\winarchy-assistant.exe'], 'serve') : 0
-    if (assistantCandidate = 0) {
-        for exe in [StateDir "\bin\winarchy-assistant.exe", RepoRoot "\assistant\target\release\winarchy-assistant.exe"] {
-            if FileExist(exe) {
-                EnvSet("WINARCHY_ROOT", RepoRoot)
-                Run('"' exe '" serve', , "Hide")
-                break
-            }
-        }
-    }
-}
 
 ; Define WinarchyUserMenu con entradas propias del menu y del tray.
 #Include *i %A_ScriptDir%\user-menu.ahk
@@ -367,10 +345,13 @@ KomorebiWindows() {
     global KomorebicExe
     found := Map()
     try {
-        tmp := A_Temp '\winarchy-alttab.json'
-        if !RunBounded(A_ComSpec ' /c ""' KomorebicExe '" state > "' tmp '""', 1)
-            return found
-        json := FileRead(tmp), pos := 1
+        if !(json := KomorebiSocket(KomorebiMessage('state'), 1)) {
+            tmp := A_Temp '\winarchy-alttab.json'
+            if !RunBounded(A_ComSpec ' /c ""' KomorebicExe '" state > "' tmp '""', 1)
+                return found
+            json := FileRead(tmp)
+        }
+        pos := 1
         while pos := RegExMatch(json, '"hwnd":\s*(\d+)', &m, pos)
             found[Integer(m[1])] := true, pos += m.Len
     }
@@ -433,20 +414,113 @@ RunBounded(command, seconds) {
 }
 
 Komorebic(cmd) {
-    Run('"' KomorebicExe '" ' cmd, , 'Hide')
+    message := KomorebiMessage(cmd)
+    if !(message && KomorebiSocket(message))
+        Run('"' KomorebicExe '" ' cmd, , 'Hide')
+}
+
+; Los comandos en orden; false si komorebic no terminó a tiempo. Con `wait` vuelve cuando komorebi los atendió.
+KomorebiRun(commands, seconds := 2, wait := false) {
+    batch := ''
+    for cmd in commands {
+        if !(message := KomorebiMessage(cmd)) {
+            batch := ''
+            break
+        }
+        batch .= message '`n'
+    }
+    if (batch && (KomorebiSocket(batch, wait ? seconds : 0, , &sent) || sent))   ; ya enviados no se repiten, aunque no conteste
+        return true
+    for cmd in commands
+        if !RunBounded('"' KomorebicExe '" ' cmd, seconds)
+            return false
+    return true
+}
+
+; Lo que komorebic manda por el socket para ese comando; vacío si no está en la tabla.
+KomorebiMessage(cmd) {
+    static types := Map(
+        'cycle-focus', 'CycleFocusWindow', 'cycle-monitor', 'CycleFocusMonitor', 'cycle-move', 'CycleMoveWindow',
+        'cycle-move-to-monitor', 'CycleMoveContainerToMonitor', 'cycle-move-workspace-to-monitor', 'CycleMoveWorkspaceToMonitor',
+        'cycle-send-to-monitor', 'CycleSendContainerToMonitor', 'cycle-stack', 'CycleStack', 'cycle-workspace', 'CycleFocusWorkspace',
+        'flip-layout', 'FlipLayout', 'focus', 'FocusWindow', 'focus-last-workspace', 'FocusLastWorkspace', 'focus-monitor', 'FocusMonitorNumber',
+        'focus-monitor-at-cursor', 'FocusMonitorAtCursor', 'focus-stack-window', 'FocusStackWindow', 'focus-workspace', 'FocusWorkspaceNumber',
+        'minimize', 'Minimize', 'move', 'MoveWindow', 'move-to-monitor', 'MoveContainerToMonitorNumber',
+        'move-to-workspace', 'MoveContainerToWorkspaceNumber', 'move-workspace-to-monitor', 'MoveWorkspaceToMonitorNumber',
+        'promote', 'Promote', 'promote-focus', 'PromoteFocus', 'quick-load-resize', 'QuickLoad', 'quick-save-resize', 'QuickSave',
+        'resize-axis', 'ResizeWindowAxis', 'resize-delta', 'ResizeDelta', 'resize-edge', 'ResizeWindowEdge', 'retile', 'Retile',
+        'send-to-workspace', 'SendContainerToWorkspaceNumber', 'stack', 'StackWindow', 'stack-all', 'StackAll', 'state', 'State',
+        'toggle-float', 'ToggleFloat', 'toggle-lock', 'ToggleLock', 'toggle-maximize', 'ToggleMaximize', 'toggle-monocle', 'ToggleMonocle',
+        'toggle-mouse-follows-focus', 'ToggleMouseFollowsFocus', 'toggle-pause', 'TogglePause', 'toggle-transparency', 'ToggleTransparency',
+        'toggle-window-container-behaviour', 'ToggleWindowContainerBehaviour', 'toggle-workspace-layer', 'ToggleWorkspaceLayer',
+        'unstack', 'UnstackWindow', 'unstack-all', 'UnstackAll', 'workspace-layout', 'WorkspaceLayout', 'workspace-tiling', 'WorkspaceTiling')
+    words := StrSplit(cmd, ' ')
+    if !types.Has(words[1])
+        return ''
+    content := ''
+    Loop words.Length - 1 {
+        word := words[A_Index + 1]
+        content .= (A_Index > 1 ? ',' : '') (IsInteger(word) ? word : word = 'enable' ? 'true' : word = 'disable' ? 'false'
+            : word = 'bsp' ? '"BSP"' : '"' StrReplace(StrTitle(StrReplace(word, '-', ' ')), ' ') '"')
+    }
+    if words.Length > 2
+        content := '[' content ']'
+    return '{"type":"' types[words[1]] '"' (words.Length > 1 ? ',"content":' content : '') '}'
+}
+
+; Un mensaje por línea y todos en una conexión: komorebi atiende cada conexión en su propio hilo y entre dos no hay orden.
+; Sin `seconds` devuelve si salieron; con `seconds`, la respuesta. Vacío = no se pudo, y se usa komorebic.exe.
+KomorebiSocket(text, seconds := 0, path := '', &sent := false) {
+    sent := false
+    static ready := DllCall('LoadLibrary', 'str', 'ws2_32', 'ptr') && !DllCall('ws2_32\WSAStartup', 'ushort', 0x202, 'ptr', Buffer(512))
+    if !ready || (s := DllCall('ws2_32\socket', 'int', 1, 'int', 1, 'int', 0, 'ptr')) = -1   ; AF_UNIX, SOCK_STREAM
+        return ''
+    try {
+        address := Buffer(110, 0), NumPut('ushort', 1, address)
+        StrPut(path || EnvGet('LOCALAPPDATA') '\komorebi\komorebi.sock', address.Ptr + 2, 108, 'UTF-8')
+        if DllCall('ws2_32\connect', 'ptr', s, 'ptr', address, 'int', address.Size)
+            return ''
+        size := StrPut(text, 'UTF-8') - 1, data := Buffer(size + 1), StrPut(text, data, 'UTF-8')
+        if DllCall('ws2_32\send', 'ptr', s, 'ptr', data, 'int', size, 'int', 0) != size
+            return ''
+        sent := true
+        DllCall('ws2_32\shutdown', 'ptr', s, 'int', 1)
+        if !seconds
+            return true
+        reply := Buffer(1 << 20), used := 0, deadline := A_TickCount + seconds * 1000
+        poll := Buffer(16, 0), NumPut('ptr', s, 'short', 0x100, poll)   ; POLLRDNORM
+        loop {
+            if !DllCall('ws2_32\WSAPoll', 'ptr', poll, 'uint', 1, 'int', 15) {
+                if A_TickCount > deadline
+                    return ''
+                Sleep(-1)   ; las demás teclas no esperan a komorebi
+                continue
+            }
+            if used = reply.Size
+                reply.Size *= 2
+            got := DllCall('ws2_32\recv', 'ptr', s, 'ptr', reply.Ptr + used, 'int', reply.Size - used, 'int', 0)
+            if got < 0
+                return ''
+            if !got
+                return StrGet(reply, used, 'UTF-8')
+            used += got
+        }
+    } finally DllCall('ws2_32\closesocket', 'ptr', s)
 }
 
 ; komorebi no sigue al mouse en un escritorio vacío: sin esto SUPER+N cae en el monitor del
 ; último foco y no en el que se está mirando.
 FocusWorkspace(index) {
-    RunBounded('"' KomorebicExe '" focus-monitor-at-cursor', 1)
-    Komorebic('focus-workspace ' index)
+    KomorebiRun(['focus-monitor-at-cursor', 'focus-workspace ' index], 1)
 }
 
 ; Estado vivo de komorebi como objeto JS; `first` es un comando de komorebic a correr antes.
 KomorebiState(first := '') {
     global KomorebicExe
     static calls := 0
+    ask := first ? KomorebiMessage(first) : ''
+    if (!first || ask) && (json := KomorebiSocket((ask ? ask '`n' : '') KomorebiMessage('state'), 2))   ; en pausa komorebi corta antes del estado
+        return ParseJson(json)
     tmp := A_Temp '\winarchy-state-' (++calls) '.json'   ; un atajo puede interrumpir a otro que está leyendo
     try {
         if !RunBounded(A_ComSpec ' /c "' (first ? '"' KomorebicExe '" ' first ' & ' : '') '"' KomorebicExe '" state > "' tmp '""', 2)
@@ -491,9 +565,8 @@ MonitorToward(dir, cmd) {
 
 ; komorebi solo tiene un paso de resize global (50): se cambia para este resize y se restaura.
 ResizeStep(args, delta) {
-    global KomorebicExe
-    for cmd in ['resize-delta ' delta, 'resize-axis ' args, 'resize-delta 50']
-        RunBounded('"' KomorebicExe '" ' cmd, 2)
+    KomorebiRun(['resize-delta ' delta, 'resize-axis ' args], , true)
+    KomorebiRun(['resize-delta 50'])   ; aparte: komorebi corta la conexión en el primer comando que falla
 }
 
 ; Como Hyprland `e+1`: salta los workspaces vacios. wrap=false (la rueda) se detiene en los extremos.
@@ -579,14 +652,12 @@ SetWorkspaceMode(mode, layout := '', m := '', w := '') {
 }
 
 ApplyMode(m, w, commands, again := true) {
-    global KomorebicExe
     static repeats := Map()
     at := A_Now
     if (again && repeats.Has(m ' ' w))
         SetTimer(repeats[m ' ' w], 0)
-    for cmd in commands
-        if !RunBounded('"' KomorebicExe '" ' cmd, 2)
-            return WLog('komorebi did not answer: ' cmd)
+    if !KomorebiRun(commands)
+        return WLog('komorebi did not answer: ' commands[1])
     SetTimer(PersistWorkspaceModes, -600)   ; una ráfaga de ciclos guarda una sola vez
     if !again
         return
@@ -764,19 +835,17 @@ DragResize(hwnd, x0, y0, held) {
         return
     MouseGetPos(&x, &y)
     dx := x - x0, dy := y - y0
-    K := (cmd) => RunBounded('"' KomorebicExe '" ' cmd, 2)
-    committed := false
+    resized := false
     for axis in [[dx, col = 0 ? 'left' : 'right', skipX], [dy, row = 0 ? 'up' : 'down', skipY]] {
         d := axis[1], edge := axis[2]
         if axis[3] || Abs(d) < 20
             continue
-        committed := true
         grows := (edge = 'left' || edge = 'up') ? d < 0 : d > 0
-        K('resize-delta ' Abs(d) * 2)               ; komorebi moves the shared edge by half the delta
-        K('resize-edge ' edge (grows ? ' increase' : ' decrease'))
+        resized := true, KomorebiRun(['resize-delta ' Abs(d) * 2, 'resize-edge ' edge (grows ? ' increase' : ' decrease')], , true)   ; komorebi moves the shared edge by half the delta
     }
-    K('resize-delta 50')
-    if !committed
+    if resized
+        KomorebiRun(['resize-delta 50'])
+    else
         DllCall('user32\SetWindowPos', 'ptr', hwnd, 'ptr', 0, 'int', wx, 'int', wy, 'int', ww, 'int', wh, 'uint', 0x4014)
 }
 
@@ -1324,11 +1393,20 @@ GetShellLogonIdentity() {
     return Format('{:08x}{:08x}-{:016x}', high, low, logonTime)
 }
 
+; Segundos desde el inicio de sesión; sin identidad cuenta como sesión vieja.
+SignInAge() {
+    global ShellLogonIdentity
+    if !ShellLogonIdentity
+        return 86400
+    DllCall('GetSystemTimeAsFileTime', 'int64*', &now := 0)
+    return (now - Integer('0x' StrSplit(ShellLogonIdentity, '-')[2])) // 10000000
+}
+
 
 ; --- Native shell watchdog ----------------------------------------------------------
 ; Same policy as YasbWatch: two missed checks (a reload restarts it within seconds), at most 3 relaunches in 5 min.
 ; A check is "missing" (no process) or "hung" (a visible window of it does not answer WM_NULL within 2 s).
-ShellMisses := 0
+ShellMisses := SignInAge() < 60 ? -10 : 0   ; recién iniciada la sesión AHK llega antes que la shell: 50 s más antes de darla por muerta
 ShellWatchBusy := false
 ShellLifecycleStopping := false
 ShellRecoveryAttempted := false
@@ -1352,8 +1430,45 @@ SessionAutostart() {
     if !active
         return
     SetTimer(SessionAutostart, 0)
+    try StartKomorebiEarly()
+    catch as komorebiError
+        LogAhkError(komorebiError, 'Exit')
     Run('powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' RepoRoot '\scripts\Start-SessionAutostart.ps1" -Identity "' ShellLogonIdentity '"', , 'Hide')
 }
+
+; PowerShell tarda más de 10 s en arrancar con el inicio de sesión: komorebi sale de acá y Start-Komorebi.ps1 lo controla y reintenta cuando llega.
+StartKomorebiEarly() {
+    global RepoRoot, StateDir
+    exe := A_ProgramFiles '\komorebi\bin\komorebi.exe', logs := EnvGet('LOCALAPPDATA') '\komorebi', config := RepoRoot '\config\komorebi'
+    if SignInAge() > 120 || !FileExist(exe) || !DirExist(logs) || FileExist(config '\komorebi.next.json')
+        return
+    handle := DllCall('CreateMutexW', 'ptr', 0, 'int', 0, 'str', 'Local\WinarchyKomorebiStart', 'ptr')
+    if !handle
+        return
+    wait := DllCall('WaitForSingleObject', 'ptr', handle, 'uint', 0, 'uint')
+    try {
+        if wait != 0 && wait != 0x80 || ProcessExist('komorebi.exe')
+            return
+        for stale in [logs '\komorebi.sock', logs '\komorebi.hwnd.json', StateDir '\game-mode.flag', StateDir '\game-mode-floated']
+            try FileDelete(stale)
+        out := logs '\komorebi.out.log', err := logs '\komorebi.err.log'
+        for file in [out, err]
+            try if FileGetSize(file)
+                FileMove(file, file '.1', true)
+        EnvSet('KOMOREBI_CONFIG_HOME', config)
+        ; sin esto Windows le niega el permiso de primer plano y komorebi se cierra
+        DllCall('SystemParametersInfoW', 'uint', 0x2001, 'uint', 0, 'ptr', 0, 'uint', 3)
+        DllCall('keybd_event', 'uchar', 0x12, 'uchar', 0, 'uint', 0, 'uptr', 0)
+        DllCall('keybd_event', 'uchar', 0x12, 'uchar', 0, 'uint', 2, 'uptr', 0)
+        RunWait(A_ComSpec ' /c start "" /b "' exe '" --log-level warn > "' out '" 2> "' err '"', , 'Hide')
+        WLog('komorebi started ' SignInAge() ' s after sign-in')
+    } finally {
+        if wait = 0 || wait = 0x80
+            DllCall('ReleaseMutex', 'ptr', handle)
+        DllCall('CloseHandle', 'ptr', handle)
+    }
+}
+
 AcquireShellLifecycleMutex() {
     global sessionId
     handle := DllCall('CreateMutexW', 'ptr', 0, 'int', 0, 'str', 'Local\WinarchyShellLifecycle-' sessionId, 'ptr')
@@ -1579,7 +1694,7 @@ RetryShellRecovery() {
     ShellRecoveryAttempted := false
 }
 
-FindSessionProcessPid(exeName, paths, commandArg := '') {
+FindSessionProcessPid(exeName, paths) {
     global sessionId
     capacity := 1024
     loop {
@@ -1610,22 +1725,6 @@ FindSessionProcessPid(exeName, paths, commandArg := '') {
                 }
             if !matchesPath
                 continue
-            if commandArg {
-                try {
-                    commandLine := ''
-                    for process in ComObjGet('winmgmts:').ExecQuery('SELECT CommandLine FROM Win32_Process WHERE ProcessId = ' pid)
-                        commandLine := StrLower(process.CommandLine)
-                } catch {
-                    return -1
-                }
-                if (commandLine = '')
-                    return -1
-                commandKind := GetAssistantCommandKind(path, commandLine)
-                if (commandKind = 'unknown')
-                    return -1
-                if (commandKind != commandArg)
-                    continue
-            }
             return pid
         } catch {
             continue
@@ -1634,28 +1733,6 @@ FindSessionProcessPid(exeName, paths, commandArg := '') {
     return 0
 }
 
-GetAssistantCommandKind(path, commandLine) {
-    commandLine := StrLower(commandLine)
-    if (commandLine = '')
-        return 'unknown'
-    quotedPath := '"' path '"'
-    if SubStr(commandLine, 1, StrLen(quotedPath)) = quotedPath
-        offset := StrLen(quotedPath)
-    else if SubStr(commandLine, 1, StrLen(path)) = path
-        offset := StrLen(path)
-    else
-        return 'unknown'
-    if (StrLen(commandLine) > offset && !InStr(' `t', SubStr(commandLine, offset + 1, 1)))
-        return 'unknown'
-    if !RegExMatch(Trim(SubStr(commandLine, offset + 1)), '^([^\s]+)', &match)
-        return 'unknown'
-    argument := match[1]
-    if (argument = 'serve')
-        return 'serve'
-    if (argument = 'ask' || argument = 'login' || argument = 'logout' || argument = 'status' || argument = 'levels' || argument = 'listen')
-        return 'cli'
-    return 'unknown'
-}
 GetShellPid() {
     global ShellStatusFile, ShellLogonIdentity, sessionId, RepoRoot
     if !ShellStatusFile || !FileExist(ShellStatusFile)
@@ -1798,7 +1875,6 @@ WinarchyText(text) {
         'system / power menu', 'Menú del sistema y energía', 'this keybindings list', 'Esta lista de atajos de teclado',
         'native shell: expand the island', 'Expandir la isla nativa',
         'focus the dock', 'Enfocar el dock',
-        'hold to talk to the voice assistant (needs `winarchy assistant on`)', 'Mantener para hablar con el asistente (requiere `winarchy assistant on`)',
         'ChatGPT', 'ChatGPT', 'Claude', 'Claude', 'YouTube', 'YouTube', 'X', 'X', 'Google Calendar', 'Google Calendar', 'WhatsApp', 'WhatsApp',
         'select all', 'Seleccionar todo', 'copy', 'Copiar', 'cut', 'Cortar', 'clipboard history', 'Historial del portapapeles',
         'close window', 'Cerrar ventana', 'monocle (fill the workspace)', 'Monocle (ocupar el espacio de trabajo)',
@@ -2519,7 +2595,6 @@ WindowToggleFloat(target) {
 
 ; komorebi solo actúa sobre la ventana enfocada: si no se la puede traer al frente no se toca ninguna otra.
 WindowApply(target, commands) {
-    global KomorebicExe
     try {
         DllCall('user32\GetWindowThreadProcessId', 'ptr', target.hwnd, 'uint*', &pid := 0)
         if pid = target.pid {
@@ -2529,7 +2604,7 @@ WindowApply(target, commands) {
                 for command in commands {
                     ; shortcut: komorebi no dice qué hwnd tiene enfocado; si alguna vez actúa sobre otra, compararlo contra su estado
                     Sleep(150)
-                    if !RunBounded('"' KomorebicExe '" ' command, 2)
+                    if !KomorebiRun([command])
                         break
                     done++
                 }
@@ -2681,53 +2756,6 @@ FocusDock() {
     if (pid := GetShellPid()) {
         LetForeground(pid)
         ShellIsland('dock.focus')
-    }
-}
-
-; Push-to-talk del asistente de voz. Se suelta con el reloj de pulsaciones físicas: no depende del orden
-; en que se sueltan Win y CapsLock, ni de que el hotkey "up" sobreviva a un cambio de modificadores.
-GetAssistantPid() {
-    global AssistantPidFile, sessionId
-    if !AssistantPidFile || !FileExist(AssistantPidFile)
-        return 0
-    try pid := Integer(Trim(FileRead(AssistantPidFile)))
-    catch
-        return 0
-    candidateSession := 0
-    if pid < 1 || pid > 4294967295 || !ProcessExist(pid) || !DllCall('ProcessIdToSessionId', 'uint', pid, 'uint*', &candidateSession, 'int') || candidateSession != sessionId
-        return 0
-    try if StrLower(ProcessGetName(pid)) = 'winarchy-assistant.exe'
-        return pid
-    return 0
-}
-
-AssistantSend(cmd) {
-    global sessionId
-    try {
-        pipe := FileOpen('\\.\pipe\winarchy-assistant-' sessionId, 'w')
-        pipe.Write(cmd '`n')
-        pipe.Close()
-    }
-}
-
-AssistantReady() {
-    global GameFlag
-    return !FileExist(GameFlag) && GetAssistantPid()
-}
-
-AssistantPtt() {
-    static held := false
-    if held
-        return
-    held := true
-    AssistantSend('ptt.down')
-    SetTimer(Watch, 40)
-    Watch() {
-        if GetKeyState('CapsLock', 'P')
-            return
-        SetTimer(Watch, 0)
-        held := false
-        AssistantSend('ptt.up')
     }
 }
 
@@ -3473,10 +3501,6 @@ AccentWatch() {
 #k::ToggleKeyOverlay()                           ; this keybindings list
 #i::ShellIsland('island.expand')                 ; native shell: expand the island
 #!t::FocusDock()                                 ; focus the dock
-#HotIf AssistantReady()
-#CapsLock::AssistantPtt()                        ; hold to talk to the voice assistant (needs `winarchy assistant on`)
-#HotIf
-
 ; --- Webapps --------------------------------------------------------------------
 #+a::WebApp('https://chatgpt.com')               ; ChatGPT
 #+!a::WebApp('https://claude.ai')                ; Claude

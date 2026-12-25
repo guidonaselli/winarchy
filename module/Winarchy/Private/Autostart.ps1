@@ -118,16 +118,18 @@ function Get-WinarchyAutostartComponents {
         })
     }
 
-    # AHK arranca vía el launcher scripts\Start-Ahk.ps1 (espera shell listo).
+    # Con la shell nativa AHK arranca directo: PowerShell tarda más de 10 s en el inicio de sesión y la shell ya lo relanza si falta.
+    # Con YASB nadie lo vigila: va por el launcher scripts\Start-Ahk.ps1, que espera a la shell y reintenta.
     $ahkExe = Get-WinarchyAhkExe
     if ($ahkExe) {
         $ps = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
         $launcher = Join-Path $root 'scripts\Start-Ahk.ps1'
         $ahkScript = Join-Path $root 'config\ahk\winarchy.ahk'
+        $direct = $shellExe -and (Get-WinarchyActiveBar) -eq 'native'
         $items.Add([pscustomobject]@{
             Key = 'ahk'; TaskName = 'ahk'; LnkName = 'Winarchy hotkeys.lnk'
-            Exe = $ps
-            Arguments = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$launcher`" -AhkExe `"$ahkExe`" -ScriptPath `"$ahkScript`""
+            Exe = if ($direct) { $ahkExe } else { $ps }
+            Arguments = if ($direct) { "`"$ahkScript`"" } else { "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$launcher`" -AhkExe `"$ahkExe`" -ScriptPath `"$ahkScript`"" }
             Delay = 'PT0S'
         })
     }
@@ -139,6 +141,18 @@ function Get-WinarchyTaskFullName {
     <# Nombre completo de la tarea en el árbol del Task Scheduler: \Winarchy\<name>. #>
     param([Parameter(Mandatory)][string]$TaskName)
     "\$script:WinarchyTaskFolder\$TaskName"
+}
+
+function Get-WinarchyTaskXml {
+    <# Definición de cada tarea de \Winarchy, por nombre. Una consulta COM (~20 ms) en vez de un schtasks por tarea (~25 ms cada uno). #>
+    $tasks = @{}
+    try {
+        $service = New-Object -ComObject Schedule.Service
+        $service.Connect()
+        foreach ($task in $service.GetFolder("\$script:WinarchyTaskFolder").GetTasks(1)) { $tasks[$task.Name] = $task.Xml }
+    }
+    catch { Write-Verbose "task folder: $($_.Exception.Message)" }   # sin la carpeta no hay tareas registradas
+    $tasks
 }
 
 function Test-WinarchyTask {
@@ -286,10 +300,11 @@ function Get-WinarchyAutostartStatus {
       Estado del autostart por componente. Devuelve una hashtable Key -> bool
       (tarea registrada o .lnk de fallback presente).
     #>
+    param([hashtable]$Tasks = (Get-WinarchyTaskXml))
     $startup = [Environment]::GetFolderPath('Startup')
     $status = @{}
     foreach ($c in Get-WinarchyAutostartComponents) {
-        $hasTask = Test-WinarchyTask -TaskName $c.TaskName
+        $hasTask = $Tasks.ContainsKey($c.TaskName)
         $hasLnk = Test-Path (Join-Path $startup $c.LnkName)
         $status[$c.Key] = ($hasTask -or $hasLnk)
     }

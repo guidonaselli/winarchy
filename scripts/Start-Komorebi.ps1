@@ -12,7 +12,8 @@
 #   3. Reinicia el foreground lock, sintetiza Alt y reintenta hasta 5 min, verificando
 #      que komorebi siga vivo tras 8 s.
 #
-# No-op si komorebi ya está corriendo.
+# No-op si komorebi ya está corriendo, salvo que sea el que AHK lanzó recién con el inicio
+# de sesión: a ese lo controla y lo reintenta igual que si fuera propio.
 
 $root = Split-Path $PSScriptRoot -Parent
 $sessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId
@@ -59,35 +60,45 @@ function Test-KomorebiRunning {
 }
 
 if (-not (Test-Path $exe)) { Write-Log "komorebi.exe no encontrado en $exe; abortando."; exit 1 }
-if (Test-KomorebiRunning)  { Write-Log 'komorebi ya estaba corriendo; no hago nada.'; exit 0 }
 
-Write-Log '--- arranque (autostart) ---'
+# AHK también lo lanza: con el mutex tomado hasta salir, ninguno borra el socket ni duplica el proceso del otro
+$startMutex = [Threading.Mutex]::new($false, 'Local\WinarchyKomorebiStart')
+try { $owned = $startMutex.WaitOne(30000) } catch [Threading.AbandonedMutexException] { $owned = $true }
+if (-not $owned) { Write-Log 'otro arranque de komorebi está en curso; no hago nada.'; exit 0 }
+
+$early = Get-Process komorebi -ErrorAction SilentlyContinue |
+    Where-Object { $_.SessionId -eq $sessionId -and $_.StartTime -gt (Get-Date).AddMinutes(-5) } | Select-Object -First 1
+if (-not $early -and (Test-KomorebiRunning)) { Write-Log 'komorebi ya estaba corriendo; no hago nada.'; exit 0 }
+
+Write-Log "--- arranque (autostart), $([int]((Get-Date) - [Diagnostics.Process]::GetCurrentProcess().StartTime).TotalSeconds) s después de crearse este proceso ---"
 
 # komorebi deja un log por dia en %TEMP% y no borra ninguno
 Get-ChildItem (Join-Path $env:TEMP 'komorebi.log.*'), (Join-Path $env:TEMP 'komorebi_plaintext.log.*') -ErrorAction SilentlyContinue |
     Where-Object LastWriteTime -LT (Get-Date).AddDays(-3) | Remove-Item -Force -ErrorAction SilentlyContinue
 
-# Limpiar estado stale de un cierre sucio. komorebi.sock es un socket AF_UNIX; si
-# komorebi crasheó, el archivo queda y el próximo arranque puede fallar al bindear
-# hasta que se limpia (causa típica de "offline al boot, no levanta solo"). Seguro
-# borrarlos acá porque ya confirmamos que komorebi NO está corriendo.
-foreach ($stale in @('komorebi.sock', 'komorebi.hwnd.json')) {
-    $f = Join-Path $logDir $stale
-    if (Test-Path $f) {
-        try { Remove-Item $f -Force -ErrorAction Stop; Write-Log "limpiado estado stale: $stale" }
-        catch { Write-Log "no pude borrar $stale : $($_.Exception.Message)" }
+if (-not $early) {
+    # Limpiar estado stale de un cierre sucio. komorebi.sock es un socket AF_UNIX; si
+    # komorebi crasheó, el archivo queda y el próximo arranque puede fallar al bindear
+    # hasta que se limpia (causa típica de "offline al boot, no levanta solo"). Seguro
+    # borrarlos acá porque ya confirmamos que komorebi NO está corriendo.
+    foreach ($stale in @('komorebi.sock', 'komorebi.hwnd.json')) {
+        $f = Join-Path $logDir $stale
+        if (Test-Path $f) {
+            try { Remove-Item $f -Force -ErrorAction Stop; Write-Log "limpiado estado stale: $stale" }
+            catch { Write-Log "no pude borrar $stale : $($_.Exception.Message)" }
+        }
     }
-}
 
-# El estado de game-mode es por sesión: las session-float-rules murieron con komorebi.
-# Si el flag sobrevive al reboot, AHK arranca creyéndose en juego y deja el AccentWatch
-# inerte para siempre, sin señal visible.
-$stateDir = Join-Path $root 'state'
-foreach ($stale in @('game-mode.flag', 'game-mode-floated')) {
-    $f = Join-Path $stateDir $stale
-    if (Test-Path $f) {
-        Remove-Item $f -Force -ErrorAction SilentlyContinue
-        Write-Log "limpiado estado de sesión stale: $stale"
+    # El estado de game-mode es por sesión: las session-float-rules murieron con komorebi.
+    # Si el flag sobrevive al reboot, AHK arranca creyéndose en juego y deja el AccentWatch
+    # inerte para siempre, sin señal visible.
+    $stateDir = Join-Path $root 'state'
+    foreach ($stale in @('game-mode.flag', 'game-mode-floated')) {
+        $f = Join-Path $stateDir $stale
+        if (Test-Path $f) {
+            Remove-Item $f -Force -ErrorAction SilentlyContinue
+            Write-Log "limpiado estado de sesión stale: $stale"
+        }
     }
 }
 
@@ -113,32 +124,39 @@ if (Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object Sess
 #    lanzar oculto y verificar que sobrevive >8s. Reintentamos hasta $overallDeadline.
 $attempt = 0
 while ((Get-Date) -lt $overallDeadline) {
-    if (Test-KomorebiRunning) { Write-Log 'komorebi vivo; listo.'; exit 0 }
+    if (-not $early -and (Test-KomorebiRunning)) { Write-Log 'komorebi vivo; listo.'; exit 0 }
     $attempt++
 
-    # Reiniciar la condición de foreground antes de cada intento.
-    while ((Get-Date) -lt $overallDeadline -and -not (Test-ShellReady)) {
-        Start-Sleep -Milliseconds 500
+    if ($early) {
+        Write-Log "intento ${attempt}: lo lanzó AHK, vive hace $([int]((Get-Date) - $early.StartTime).TotalSeconds) s"
+        $p = $early
+        $early = $null
     }
-    if ((Get-Date) -ge $overallDeadline) { break }
-    [Win.Fg]::SystemParametersInfo(0x2001, 0, [System.IntPtr]::Zero, 0x3) | Out-Null
-    Reset-ForegroundLock
+    else {
+        # Reiniciar la condición de foreground antes de cada intento.
+        while ((Get-Date) -lt $overallDeadline -and -not (Test-ShellReady)) {
+            Start-Sleep -Milliseconds 500
+        }
+        if ((Get-Date) -ge $overallDeadline) { break }
+        [Win.Fg]::SystemParametersInfo(0x2001, 0, [System.IntPtr]::Zero, 0x3) | Out-Null
+        Reset-ForegroundLock
 
-    Write-Log "intento ${attempt}: lanzando komorebi.exe"
-    try {
-        # el redirect trunca: lo del arranque anterior (el rastro de una caida) queda en .1
-        if ($attempt -eq 1) { foreach ($f in $outLog, $errLog) { if ((Get-Item $f -ErrorAction SilentlyContinue).Length) { Move-Item $f "$f.1" -Force -ErrorAction SilentlyContinue } } }
-        # en info anota cada cambio de titulo: cientos de MB por dia
-        $p = Start-Process -FilePath $exe -ArgumentList '--log-level', 'warn' -WindowStyle Hidden -PassThru `
-                -RedirectStandardOutput $outLog -RedirectStandardError $errLog
-    }
-    catch {
-        Write-Log "intento ${attempt}: fallo al lanzar: $($_.Exception.Message)"
-        Start-Sleep -Seconds 2
-        continue
+        Write-Log "intento ${attempt}: lanzando komorebi.exe"
+        try {
+            # el redirect trunca: lo del arranque anterior (el rastro de una caida) queda en .1
+            if ($attempt -eq 1) { foreach ($f in $outLog, $errLog) { if ((Get-Item $f -ErrorAction SilentlyContinue).Length) { Move-Item $f "$f.1" -Force -ErrorAction SilentlyContinue } } }
+            # en info anota cada cambio de titulo: cientos de MB por dia
+            $p = Start-Process -FilePath $exe -ArgumentList '--log-level', 'warn' -WindowStyle Hidden -PassThru `
+                    -RedirectStandardOutput $outLog -RedirectStandardError $errLog
+        }
+        catch {
+            Write-Log "intento ${attempt}: fallo al lanzar: $($_.Exception.Message)"
+            Start-Sleep -Seconds 2
+            continue
+        }
     }
 
-    Start-Sleep -Seconds 8
+    while (-not $p.HasExited -and ((Get-Date) - $p.StartTime).TotalSeconds -lt 8) { Start-Sleep -Milliseconds 250 }
     if (-not $p.HasExited) {
         Write-Log "intento ${attempt}: komorebi sigue vivo tras 8s. OK."
         # Mitigación: en algunos boots el monitor principal (índice 0) queda enfocado en

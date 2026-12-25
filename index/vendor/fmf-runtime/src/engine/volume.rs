@@ -137,6 +137,8 @@ pub(super) struct VolumeSlot {
     pub(super) stop: Arc<AtomicBool>,
     /// Single-entry query cache (lock order: `index` read first, then this).
     pub(super) last_query: Mutex<Option<VolumeQueryCache>>,
+    /// Unordered superset of a limited query's matches (`query::search_within_cancellable`).
+    pub(super) last_candidates: Mutex<Option<VolumeQueryCache>>,
     /// (content, structural) generations at the last snapshot save — the dirty check that keeps periodic flushes from rewriting unchanged volumes.
     pub(super) last_saved: Mutex<Option<(u64, u64)>>,
     /// Serializes snapshot writers for this slot (flush vs. stop-save).
@@ -161,6 +163,7 @@ impl VolumeSlot {
             index: RwLock::new(VolumeData::default()),
             stop: Arc::new(AtomicBool::new(false)),
             last_query: Mutex::new(None),
+            last_candidates: Mutex::new(None),
             last_saved: Mutex::new(None),
             save_lock: Mutex::new(()),
             #[cfg(test)]
@@ -178,6 +181,7 @@ impl VolumeSlot {
         let mut guard = self.index.write();
         guard.replace_index(idx);
         *self.last_query.lock() = None;
+        *self.last_candidates.lock() = None;
     }
 
     pub(super) fn install_snapshot(&self, idx: VolumeIndex, checkpoint: JournalCheckpoint) {
@@ -185,6 +189,7 @@ impl VolumeSlot {
         guard.replace_index(idx);
         guard.checkpoint = Some(checkpoint);
         *self.last_query.lock() = None;
+        *self.last_candidates.lock() = None;
     }
 
     pub(super) fn request_retry(&self) {

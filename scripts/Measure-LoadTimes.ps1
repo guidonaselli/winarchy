@@ -1,6 +1,7 @@
 # Measure-LoadTimes.ps1 — cuánto tardan la terminal, la CLI, las superficies y el último inicio de sesión.
-# Solo mide: la mediana de -Runs corridas, en milisegundos. -Windows además abre y cierra Files y WezTerm.
-param([int]$Runs = 9, [switch]$Windows, [string]$Files, [string]$Json)
+# Solo mide: la mediana de -Runs corridas, en milisegundos. -Windows además abre y cierra Files y WezTerm;
+# -Theme reaplica el tema puesto; -Keys aprieta Win+Espacio y Esc, así que no hay que tocar el teclado.
+param([int]$Runs = 9, [switch]$Windows, [switch]$Theme, [switch]$Keys, [string]$Files, [string]$Json)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $pwsh = (Get-Process -Id $PID).Path
@@ -26,13 +27,46 @@ function Open-Window([string]$Exe, [string[]]$Arguments) {
     finally { if (-not $process.HasExited) { $process.Kill() } }
 }
 
+# del atajo al menú a la vista: teclas de verdad, así entra también lo que tarda AHK
+function Measure-Menu {
+    Add-Type -Namespace Measure -Name Native -MemberDefinition @'
+[DllImport("user32")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+[DllImport("user32", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, IntPtr title);
+[DllImport("user32")] public static extern bool IsWindowVisible(IntPtr window);
+'@
+    $send = { param([int[]]$Codes) foreach ($c in $Codes) { [Measure.Native]::keybd_event($c, 0, 0, 0) }; [array]::Reverse($Codes); foreach ($c in $Codes) { [Measure.Native]::keybd_event($c, 0, 2, 0) } }
+    $wait = {
+        param([bool]$Shown)
+        $limit = [Diagnostics.Stopwatch]::StartNew()
+        while ([Measure.Native]::IsWindowVisible([Measure.Native]::FindWindow('WinarchyShellMenu', 0)) -ne $Shown) {
+            if ($limit.Elapsed.TotalSeconds -gt 3) { throw "the menu did not $(if ($Shown) { 'open' } else { 'close' })" }
+            Start-Sleep -Milliseconds 1
+        }
+        $limit.Elapsed.TotalMilliseconds
+    }
+    $times = @(foreach ($i in 0..$Runs) { & $send 0x5B, 0x20; & $wait $true; Start-Sleep -Milliseconds 300; & $send 0x1B; $null = & $wait $false; Start-Sleep -Milliseconds 300 }) | Select-Object -Skip 1 | Sort-Object
+    [pscustomobject]@{ Name = 'Win+Space to menu'; Median = [math]::Round($times[[math]::Floor($Runs / 2)]); Min = [math]::Round($times[0]); Max = [math]::Round($times[-1]) }
+}
+
+# lo que corre quien escribe winarchy; sin el .exe, cada comando arranca un PowerShell
+$cli = @("$root\bin\winarchy.exe", "$root\bin\winarchy.cmd") | Where-Object { Test-Path $_ } | Select-Object -First 1
 $results = @(
     Measure-Median 'pwsh without profile' { & $pwsh -NoLogo -NoProfile -Command exit }
-    Measure-Median 'pwsh with profile' { & $pwsh -NoLogo -Command 'prompt | Out-Null' }
+    Measure-Median 'pwsh -Command with profile' { & $pwsh -NoLogo -Command exit }
+    # con consola propia y oculta: sin ella PowerShell no carga PSReadLine ni el prompt
+    Measure-Median 'terminal to first prompt' {
+        $terminal = Start-Process $pwsh '-NoLogo -NoExit -Command "$null = prompt; [Environment]::Exit(0)"' -WindowStyle Hidden -PassThru
+        if (-not $terminal.WaitForExit(20000)) { $terminal.Kill(); throw 'the terminal showed no prompt' }
+    }
     Measure-Median 'import the module' { & $pwsh -NoLogo -NoProfile -Command "Import-Module '$root\module\Winarchy'" }
-    Measure-Median 'winarchy theme list' { & "$root\bin\winarchy.cmd" theme list }
-    if (Test-Path "$root\bin\winarchy.exe") { Measure-Median 'winarchy theme list (exe)' { & "$root\bin\winarchy.exe" theme list } }
-    Measure-Median 'winarchy doctor' { & "$root\bin\winarchy.cmd" doctor }
+    Measure-Median 'theme list, new PowerShell' { & "$root\bin\winarchy.cmd" theme list }
+    Measure-Median 'winarchy theme list' { & $cli theme list }
+    Measure-Median 'winarchy doctor' { & $cli doctor }
+    if ($Theme) {
+        $current = (Get-Content "$root\state\current-theme" -Raw).Trim()
+        Measure-Median 'winarchy theme set' { & $cli theme set $current }
+    }
+    if ($Keys) { Measure-Menu }
     if ($Windows) {
         if (-not $Files) { $Files = "$root\files\target\release\winarchy-files.exe" }
         Measure-Median 'Files window' { Open-Window $Files "`"$env:SystemRoot`"" }
@@ -53,7 +87,7 @@ $first = foreach ($log in 'shell-boot.log.1', 'shell-boot.log') {
         ForEach-Object { [DateTimeOffset]::FromUnixTimeSeconds([long]$matches[1]).LocalDateTime }
 }
 Add-Mark 'shell' ($first | Where-Object { $_ -ge $logon.AddSeconds(-1) } | Select-Object -First 1)
-foreach ($name in 'AutoHotkey64', 'winarchy-assistant', 'komorebi') { Add-Mark $name ($all | Where-Object ProcessName -eq $name | Sort-Object StartTime | Select-Object -First 1).StartTime }
+foreach ($name in 'AutoHotkey64', 'komorebi') { Add-Mark $name ($all | Where-Object ProcessName -eq $name | Sort-Object StartTime | Select-Object -First 1).StartTime }
 $started = Get-Content (Join-Path $root 'state\session-autostart.log') -ErrorAction SilentlyContinue | Where-Object { $_ -match '^(\S+) started:' } | ForEach-Object { [datetime]$matches[1] } | Where-Object { $_ -ge $logon -and $_ -lt $logon.AddMinutes(5) }
 Add-Mark 'first startup app' ($started | Select-Object -First 1)
 Add-Mark 'last startup app' ($started | Select-Object -Last 1)

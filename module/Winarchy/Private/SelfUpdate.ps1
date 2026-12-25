@@ -20,10 +20,8 @@ function Get-WinarchyVersion {
     if (Test-Path $manifest) {
         try { $version = (Import-PowerShellDataFile -Path $manifest).ModuleVersion } catch { }
     }
-    $describe = $null
-    if (Test-WinarchyGitCheckout) {
-        try { $describe = (& git -C $root describe --tags --always 2>$null | Select-Object -First 1) } catch { }
-    }
+    # sin git o fuera de un checkout queda vacío
+    $describe = try { & git -C $root describe --tags --always 2>$null | Select-Object -First 1 } catch { $null }
     [pscustomobject]@{ Version = $version; Describe = $describe }
 }
 
@@ -71,8 +69,7 @@ function Test-WinarchyUpdateAvailable {
       Compara la versión local con la última release. Devuelve un objeto con .Available (bool),
       .Local, .Latest. Best-effort: si no se pudo chequear, .Available = $false y .Latest = $null.
     #>
-    param([switch]$Force)
-    $local = (Get-WinarchyVersion).Version
+    param([switch]$Force, [string]$Local = (Get-WinarchyVersion).Version)
     $latestTag = Get-WinarchyLatestRelease -Force:$Force
     $available = $false
     if ($local -and $latestTag) {
@@ -153,4 +150,34 @@ function Invoke-WinarchySelfUpdate {
     }
     Remove-Item (Join-Path (Get-WinarchyStateDir) 'update-available.flag') -Force -ErrorAction SilentlyContinue
     Write-WinarchyOk "Winarchy updated. Rollback if needed: git -C `"$root`" checkout $before"
+}
+
+function Remove-WinarchyAssistant {
+    <# Migración: borra lo que dejó el asistente de voz, que ya no es parte de Winarchy. #>
+    $root = Get-WinarchyRoot
+    $state = Get-WinarchyStateDir
+    $exes = (Join-Path $state 'bin\winarchy-assistant.exe'), (Join-Path $root 'assistant\target\release\winarchy-assistant.exe')
+    $runtime = Join-Path $state 'assistant'
+    $local = Join-Path $env:LOCALAPPDATA 'Winarchy'
+    $session = Join-Path $local 'assistant-session.bin'
+    $leftovers = @(@((Join-Path $state 'assistant.enabled'), $runtime, $session, (Join-Path $local 'assistant.log'), $exes[0]) | Where-Object { Test-Path $_ })
+    $leftovers += @(Get-ChildItem $state, (Join-Path $state 'bin') -Filter '*assistant*' -File -ErrorAction SilentlyContinue | ForEach-Object FullName)
+    if (-not $leftovers) { return }
+    # también el Python de su entorno, que si sigue vivo no deja borrarlo
+    $running = @(Get-Process -Name winarchy-assistant, python, pythonw -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -and ($_.Path -in $exes -or $_.Path.StartsWith("$runtime\", [StringComparison]::OrdinalIgnoreCase)) })
+    foreach ($process in $running) {
+        try { $process.Kill(); $null = $process.WaitForExit(2000) }
+        catch { Write-WinarchyWarn "Could not stop the old voice assistant ($($_.Exception.Message))." }
+    }
+    $signedIn = Test-Path $session
+    foreach ($path in $leftovers | Select-Object -Unique) {
+        if (-not (Test-Path -LiteralPath $path)) { continue }
+        try { Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Stop }
+        catch { Write-WinarchyWarn "Could not delete $path. Delete it by hand." }
+    }
+    Write-WinarchyInfo 'The voice assistant is no longer part of Winarchy: its files were removed.'
+    if ($signedIn) { Write-WinarchyInfo 'Revoke its access in ChatGPT Settings.' }
+    $model = Join-Path $HOME '.cache\huggingface\hub\models--mobiuslabsgmbh--faster-whisper-large-v3-turbo'
+    if (Test-Path $model) { Write-WinarchyInfo "Its speech model (1.6 GB) is in a cache other apps share; delete it if nothing else uses it: $model" }
 }

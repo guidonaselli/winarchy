@@ -37,8 +37,6 @@ pub struct Theme {
     pub dock_opacity: Option<f32>,
     #[serde(default = "on")]
     pub dock_motion: bool,
-    #[serde(default = "on")]
-    pub pet: bool,
     #[serde(default = "one", deserialize_with = "factor")]
     pub ui_density: f32,
     #[serde(default = "one", deserialize_with = "factor")]
@@ -159,7 +157,6 @@ impl Theme {
             dock_gap: d_gap(),
             dock_opacity: None,
             dock_motion: true,
-            pet: true,
             ui_density: 1.0,
             ui_radius: 1.0,
             ui_motion: 1.0,
@@ -355,7 +352,6 @@ mod tests {
         let t: Theme = serde_json::from_str(json).unwrap();
         assert_eq!(t.font_size, 12);
         assert_eq!(t.position, "top");
-        assert!(t.pet);
     }
 
     #[test]
@@ -384,14 +380,5 @@ mod tests {
         let json = r##"{"background":"#000000","opacity":1.0,"foreground":"#ffffff","accent":"#ff0000","muted":"#111111","font_family":"A","font_size":12,"position":"top","ui_density":"big","ui_radius":0.5}"##;
         let t: Theme = serde_json::from_str(json).unwrap();
         assert_eq!((t.ui_density, t.ui_radius, t.ui_motion), (1.0, 0.5, 1.0));
-    }
-
-    #[test]
-    fn user_json_can_turn_the_pet_off() {
-        let d = std::env::temp_dir().join("ws-theme-pet");
-        std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("theme.json"), r##"{"background":"#000000","opacity":1.0,"foreground":"#ffffff","accent":"#ff0000","muted":"#111111","font_family":"A","font_size":12,"position":"top"}"##).unwrap();
-        std::fs::write(d.join("user.json"), r#"{"pet":false}"#).unwrap();
-        assert!(!Theme::load(&d.join("theme.json")).unwrap().pet);
     }
 }

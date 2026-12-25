@@ -669,19 +669,25 @@ pub(crate) fn seven_failure(error: sevenz_rust2::Error, control: &Control) -> Er
     }
 }
 
-pub(crate) fn seven_methods(level: Level, password: Option<&str>, control: &Control) -> Vec<EncoderConfiguration> {
+pub(crate) fn seven_methods(level: Level, total: u64, password: Option<&str>, control: &Control) -> Vec<EncoderConfiguration> {
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get() as u64);
     // level, block each core takes, and about what each core needs
     let (preset, chunk, per_core) = match level {
         Level::Store => (0, 0, 1),
         Level::Fast => (1, 4 << 20, 40 << 20),
-        Level::Normal => (5, 8 << 20, 160 << 20),
+        // 4 and not 5, whose dictionary does not let a block be smaller than 8 MB: a few files would go through one core
+        Level::Normal => (4, (total / 8).clamp(4 << 20, 8 << 20), 160 << 20),
         Level::Max => (9, 64 << 20, 1100_u64 << 20),
     };
-    let cores = std::thread::available_parallelism().map_or(4, |n| n.get() as u64);
     let mut methods: Vec<EncoderConfiguration> = vec![if level == Level::Store {
         EncoderMethod::COPY.into()
     } else {
         let mut lzma = Lzma2Options::from_level_mt(preset, (memory_budget() / per_core).clamp(1, cores) as u32, chunk);
+        if level == Level::Normal {
+            // the rest of level 5
+            lzma.set_dictionary_size(chunk as u32);
+            lzma.set_nice_len(32);
+        }
         lzma.set_cancellation(control.flag());
         lzma.into()
     }];
@@ -693,7 +699,7 @@ pub(crate) fn seven_methods(level: Level, password: Option<&str>, control: &Cont
 
 fn seven(list: &[&Item], file: &mut Output, options: &Options, control: &Control) -> Result<()> {
     let mut writer = ArchiveWriter::new(file).map_err(|e| seven_failure(e, control))?;
-    writer.set_content_methods(seven_methods(options.level, options.password, control));
+    writer.set_content_methods(seven_methods(options.level, list.iter().map(|i| i.size).sum(), options.password, control));
     writer.set_encrypt_header(options.password.is_some() && options.hide_names);
     seven_into(&mut writer, list, control)?;
     writer.finish()?;

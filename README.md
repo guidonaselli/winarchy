@@ -70,7 +70,7 @@ delete, or edit a file and send it back. The original is replaced only when the 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/img/speed-dark.svg">
-    <img src="docs/img/speed-light.svg" alt="Copying 2,100 small files: Winarchy 0.31 s, robocopy 0.42 s, Windows 12.5 s. Zipping a 64 MB file: Winarchy 0.19 s, WinRAR 0.6 s, tar.exe 2.86 s, 7-Zip 3.55 s. Searching every disk: Winarchy 22 ms, Everything 51 ms. 7z of 2,100 small files: Winarchy 3.99 s, 7-Zip 2.43 s." width="830">
+    <img src="docs/img/speed-light.svg" alt="Copying 2,100 small files: Winarchy 0.31 s, robocopy 0.42 s, Windows 12.5 s. Zipping a 64 MB file: Winarchy 0.17 s, WinRAR 0.56 s, tar.exe 2.76 s, 7-Zip 3.23 s. Searching every disk: Winarchy 5 ms, Everything 51 ms. 7z of 2,100 small files: Winarchy 1.70 s, 7-Zip 2.16 s." width="830">
   </picture>
 </p>
 
@@ -87,7 +87,7 @@ the whole stack holds about 160 MB against 360 MB. The method, the commands and 
 - **SUPER keybindings**, owned by AutoHotkey v2: [reference](docs/keybindings.md), or `SUPER+K` in session.
 - **A themed terminal**: WezTerm with starship, fzf, zoxide, eza and bat on PowerShell 7.
 - **Game mode**: games are never tiled and the menu stays closed over a fullscreen one.
-- **An optional voice assistant**, and **one update channel** for all of it.
+- **One update channel** for all of it.
 
 ## Two ways to run it
 
@@ -163,7 +163,6 @@ winarchy bar dock <on|float|hide|auto|off>
 winarchy bar cluster <primary|off|N>   # dock that carries the clock, notifications and Quick Settings
 winarchy bar use <native|yasb>
 winarchy files [folder]                 # Rust file manager
-winarchy assistant on|off|status       # voice assistant
 winarchy shell status | activate --yes | deactivate   # Winarchy as the Windows shell (opt-in)
 winarchy taskbar hide|autohide|show
 winarchy lang [auto|es|en]             # language of every surface

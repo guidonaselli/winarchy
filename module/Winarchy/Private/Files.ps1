@@ -27,8 +27,9 @@ function Start-WinarchyFiles {
 function Get-WinarchyFilesRuntime {
     # el registro responde lo mismo que Get-AppxPackage sin cargar su módulo (~200 ms)
     param([string]$Repository = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages')
-    foreach ($package in Get-ChildItem -Path $Repository -ErrorAction SilentlyContinue) {
-        if ($package.PSChildName -match '^Microsoft\.WindowsAppRuntime\.2[^_]*_([\d.]+)_x64_' -and [version]$matches[1] -ge [version]'2.4') {
+    # solo los nombres: abrir una por una las claves de todos los paquetes tarda ~50 ms
+    foreach ($package in (Get-Item -Path $Repository -ErrorAction SilentlyContinue)?.GetSubKeyNames()) {
+        if ($package -match '^Microsoft\.WindowsAppRuntime\.2[^_]*_([\d.]+)_x64_' -and [version]$matches[1] -ge [version]'2.4') {
             [pscustomobject]@{ Version = $matches[1] }
         }
     }

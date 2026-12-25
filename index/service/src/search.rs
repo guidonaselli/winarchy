@@ -65,7 +65,10 @@ fn search(engine: &Engine, text: &str, folder: &str, limit: u16, broad: u16) -> 
         (vec![std::iter::once(inside).chain(words.iter().cloned()).collect()], !reading(Some(drive)))
     };
     let mut rows: Vec<Row> = Vec::new();
-    if folder.is_empty() && !words.is_empty() {
+    let single = text.trim().chars().count() == 1;
+    // con una letra común la búsqueda amplia nunca entra entera
+    let common = single && text.trim().chars().all(|c| c.is_ascii_alphabetic());
+    if folder.is_empty() && !words.is_empty() && !common {
         // si la búsqueda amplia entra entera, las otras etapas son estas mismas filas en otro orden
         match run(engine, words.clone(), broad) {
             Ok(all) if all.len() < broad as usize => return Reply::Rows { rows: in_stages(text, all, limit), complete, unread },
@@ -93,7 +96,6 @@ fn search(engine: &Engine, text: &str, folder: &str, limit: u16, broad: u16) -> 
                 }
             }
             // una sola letra está en casi todos los nombres: alcanza con los que empiezan con ella
-            let single = text.trim().chars().count() == 1;
             if i < last && rows.len() >= ENOUGH && (i + 1 == last || single) {
                 break;
             }

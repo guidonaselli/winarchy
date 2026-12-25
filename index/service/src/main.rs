@@ -174,7 +174,19 @@ fn service_main(_: Vec<OsString>) {
     tell(ServiceState::Stopped, u32::from(served.is_err()));
 }
 
+// Windows corre los servicios a velocidad de ahorro, y ahí una búsqueda tarda el doble.
+fn full_speed() {
+    use windows_sys::Win32::System::Threading::*;
+    let state = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        StateMask: 0,
+    };
+    unsafe { SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, (&raw const state).cast(), size_of_val(&state) as u32) };
+}
+
 fn installed(stop: &Arc<Event>, on_ready: impl FnOnce(), on_stopping: impl FnOnce()) -> Outcome<()> {
+    full_speed();
     let sid = SID.get().ok_or("no user")?.clone();
     let dir = std::env::current_exe()?.parent().ok_or("no folder")?.join("data");
     create_private(&dir)?;

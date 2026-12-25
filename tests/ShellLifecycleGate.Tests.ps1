@@ -459,7 +459,7 @@ ExitApp()
             Replace('ShowTaskbars()', "Report('teardown:taskbars')").
             Replace('ExitApp()', "Report('teardown:exit')")
         $functions = @($quit)
-        foreach ($name in 'GetShellPid', 'FindSessionProcessPid', 'GetAssistantCommandKind') {
+        foreach ($name in 'GetShellPid', 'FindSessionProcessPid') {
             $function = [regex]::Match($source, "(?ms)^${name}\([^\r\n]*\) \{.*?^\}").Value
             $function | Should -Not -BeNullOrEmpty
             $functions += $function
@@ -517,7 +517,7 @@ Sleep(11000)
     It 'recovers a missing session shell once and restores watchdog guards when its bridge fails' {
         if (-not $script:BridgeAhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
         $source = Get-Content (Join-Path $script:LifecycleSourceRoot 'config/ahk/winarchy.ahk') -Raw
-        $functions = foreach ($name in 'ShellWatch', 'ReapShellRecoveryBridge', 'ShellRelaunchInhibited', 'GetShellPid', 'FindSessionProcessPid', 'GetAssistantCommandKind', 'ShellResponsive', 'RunShellRecoveryBridge', 'RetryShellRecovery') {
+        $functions = foreach ($name in 'ShellWatch', 'ReapShellRecoveryBridge', 'ShellRelaunchInhibited', 'GetShellPid', 'FindSessionProcessPid', 'ShellResponsive', 'RunShellRecoveryBridge', 'RetryShellRecovery') {
             $function = [regex]::Match($source, "(?ms)^${name}\([^\r\n]*\) \{.*?^\}").Value
             $function | Should -Not -BeNullOrEmpty
             if ($name -eq 'ShellWatch') {
@@ -587,7 +587,7 @@ Report('state:' FileRead(ShellSessionMarker) ':' FileRead(ShellStatusFile))
     ) {
         if (-not $script:BridgeAhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
         $source = Get-Content (Join-Path $script:LifecycleSourceRoot 'config/ahk/winarchy.ahk') -Raw
-        $functions = foreach ($name in 'ShellWatch', 'ReapShellRecoveryBridge', 'ShellRelaunchInhibited', 'GetShellPid', 'FindSessionProcessPid', 'GetAssistantCommandKind', 'ShellResponsive', 'RunShellRecoveryBridge', 'RetryShellRecovery') {
+        $functions = foreach ($name in 'ShellWatch', 'ReapShellRecoveryBridge', 'ShellRelaunchInhibited', 'GetShellPid', 'FindSessionProcessPid', 'ShellResponsive', 'RunShellRecoveryBridge', 'RetryShellRecovery') {
             $function = [regex]::Match($source, "(?ms)^${name}\([^\r\n]*\) \{.*?^\}").Value
             $function | Should -Not -BeNullOrEmpty
             if ($name -eq 'ShellWatch') {

@@ -117,7 +117,7 @@ mod tests {
         for flip in [false, true] {
             let shape = PanelShape { cal_rows: 5, agenda: 3, world: true, ..Default::default() };
             let dots = [(0, true), (1, false)];
-            let layout = Layout::new(&Inputs { scale: 1.0, width: 360, height: bar_h(1.0) + panel_height(1.0, shape), flip, clock_w: 40, orb: false, temp_w: 30, dots: &dots, panel: Some(shape) });
+            let layout = Layout::new(&Inputs { scale: 1.0, width: 360, height: bar_h(1.0) + panel_height(1.0, shape), flip, clock_w: 40, temp_w: 30, dots: &dots, panel: Some(shape) });
             let cal = crate::CalView { title: "mayo 2026".into(), rows: 5, cells: (0..35).map(|i| (i < 31).then(|| i + 1)).collect(), today: None, sel: Some(2), marks: vec![false; 32], agenda: vec!["a".into(); 3], world: "w".into() };
             let panel = Panel { media: None, weather: None, meters: Vec::new(), notes: "n".into(), cal: Some(cal) };
             let bar = Bar { clock: "10:00", temp: "20°", island: "", pinned: false, mode: Default::default() };
