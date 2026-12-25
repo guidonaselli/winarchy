@@ -9,7 +9,7 @@ type Color = (u8, u8, u8);
 
 const TEXT_MIN: f64 = 4.5;
 const MARK_MIN: f64 = 3.0;
-const ICONS_FONT: &str = "Segoe MDL2 Assets";
+const ICONS_FONT: &str = "Segoe Fluent Icons";
 
 // `muted` no se usa: en varios themes es un gris de texto y deja ilegible lo que se escriba encima.
 pub struct Palette {

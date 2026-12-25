@@ -20,7 +20,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetCapture, 
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-const CELL_DIP: i32 = 40;
+const CELL_DIP: i32 = 42;
 const PAD_DIP: i32 = 8;
 pub const BAR_DIP: i32 = 48;
 pub(crate) const MARGIN_DIP: i32 = 6;
@@ -1781,6 +1781,8 @@ fn render() {
         let (bg, fg, accent) = (rgb(&theme.background), rgb(&theme.foreground), rgb(&theme.accent));
         let urgent = theme.urgent.as_deref().map(rgb).unwrap_or(accent);
         fill_round_a(buf, stride, h, R { x: 0, y: 0, w, h }, px(st.radius, scale), bg, st.opacity);
+        let edge = crate::theme::mix(fg, bg, 0.14);
+        crate::center_paint::Canvas { buf: &mut *buf, size: (stride, h), scale, family: &theme.font_family }.ring(R { x: 0, y: 0, w, h }, px(st.radius, scale), scale.max(1.0), edge);
         let key_target = with(|d| d.key_target.clone());
         let brand_alpha = if key_target == Some(KeyTarget::Brand) { 0.50 } else if pressed == Some(HUB_INDEX) { 0.28 } else if hover == Some(HUB_INDEX) { 0.16 } else { 0.0 };
         if brand_alpha > 0.0 {

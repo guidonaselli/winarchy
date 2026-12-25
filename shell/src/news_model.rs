@@ -11,6 +11,8 @@ const MAX_AGE: i64 = 72 * 3600;
 const TITLE_CHARS: usize = 300;
 const SUMMARY_CHARS: usize = 200;
 const URL_BYTES: usize = 2048;
+// ancho de la miniatura que se guarda: se pide la variante que lo cubra
+pub const IMAGE_WIDTH: u32 = 640;
 const FRESH_SECS: i64 = 600;
 const FORCED_SECS: i64 = 30;
 
@@ -48,6 +50,9 @@ pub struct Item {
     pub url: String,
     pub summary: String,
     pub published: i64,
+    // `None`: guardada antes de leer fotos; vacía: la nota no trae
+    #[serde(default)]
+    pub image: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
@@ -356,9 +361,57 @@ struct Raw {
     summary: String,
     date: String,
     updated: String,
+    content: String,
+    // la mejor foto declarada: (orden de preferencia, dirección)
+    image: Option<((u8, u32), String)>,
+}
+
+// Primero la más chica que cubra la miniatura; si ninguna llega, la más grande.
+fn rank(width: u32) -> (u8, u32) {
+    if width >= IMAGE_WIDTH { (0, width) } else { (1, u32::MAX - width) }
+}
+
+// Solo HTTPS. La BBC manda 240 px y el mismo archivo existe más grande.
+fn image_url(raw: &str, width: u32) -> Option<((u8, u32), String)> {
+    let url = valid_url(raw).filter(|u| u.starts_with("https://"))?;
+    let small = "https://ichef.bbci.co.uk/ace/standard/240/";
+    Some(match url.strip_prefix(small) {
+        Some(rest) => (rank(624), format!("https://ichef.bbci.co.uk/ace/standard/624/{rest}")),
+        None => (rank(width), url),
+    })
+}
+
+// La primera imagen del cuerpo que no sea un píxel de seguimiento.
+fn embedded_image(html: &str) -> Option<String> {
+    html.split("<img").skip(1).find_map(|rest| {
+        let tag = rest.split_once('>')?.0.trim_end_matches('/');
+        let size = |name| attribute(tag, name).and_then(|v| v.parse::<u32>().ok());
+        if size("width").is_some_and(|w| w < 50) || size("height").is_some_and(|h| h < 50) {
+            return None;
+        }
+        image_url(&decode(attribute(tag, "src")?), size("width").unwrap_or(0)).map(|(_, url)| url)
+    })
 }
 
 impl Raw {
+    fn offer(&mut self, tag: &str, attrs: &str) {
+        let kind = attribute(attrs, "type");
+        let picture = match tag {
+            "media:thumbnail" => true,
+            "media:content" => attribute(attrs, "medium").map_or_else(|| kind.is_none_or(|t| t.starts_with("image/")), |m| m == "image"),
+            "enclosure" => kind.is_some_and(|t| t.starts_with("image/")),
+            _ => false,
+        };
+        if !picture {
+            return;
+        }
+        let width = attribute(attrs, "width").and_then(|w| w.parse().ok()).unwrap_or(0);
+        let found = attribute(attrs, "url").and_then(|u| image_url(&decode(u), width));
+        if let Some(found) = found.filter(|f| self.image.as_ref().is_none_or(|best| f.0 < best.0)) {
+            self.image = Some(found);
+        }
+    }
+
     fn field(&mut self, name: &str) -> Option<&mut String> {
         Some(match name {
             "title" => &mut self.title,
@@ -366,6 +419,7 @@ impl Raw {
             "description" | "summary" => &mut self.summary,
             "pubDate" | "dc:date" | "published" => &mut self.date,
             "updated" => &mut self.updated,
+            "content" | "content:encoded" => &mut self.content,
             _ => return None,
         })
     }
@@ -375,7 +429,8 @@ impl Raw {
         let title = plain(&self.title, TITLE_CHARS);
         // sin fecha vale la primera vez que se vio; una del futuro no se queda arriba para siempre
         let published = parse_date(&self.date).or_else(|| parse_date(&self.updated)).or_else(|| before.get(url.as_str()).copied()).unwrap_or(now).min(now);
-        (!title.is_empty()).then(|| Item { summary: plain(&self.summary, SUMMARY_CHARS), title, url, published })
+        let image = self.image.map(|(_, url)| url).or_else(|| embedded_image(&self.summary)).or_else(|| embedded_image(&self.content));
+        (!title.is_empty()).then(|| Item { summary: plain(&self.summary, SUMMARY_CHARS), title, url, published, image: Some(image.unwrap_or_default()) })
     }
 }
 
@@ -393,6 +448,7 @@ pub fn parse(body: &str, before: &[Item], now: i64) -> Option<Vec<Item>> {
             (Token::Close("item" | "entry"), _) => items.extend(raw.take().and_then(|r| r.item(&known, now))),
             (Token::Open { name: "rss" | "feed" | "rdf:RDF", .. }, None) => feed = true,
             (Token::Open { name, attrs, closed }, Some(r)) => {
+                r.offer(name, attrs);
                 if depth == 0 {
                     // un campo repetido no se pega al anterior: vale el primero
                     field = if r.field(name).is_some_and(|f| f.is_empty()) { name } else { "" };

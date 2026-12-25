@@ -1,4 +1,5 @@
 // Contenido del panel de noticias: qué se muestra, dónde queda, cómo se dibuja y qué ve un lector de pantalla.
+use crate::center_images::{Source, NEWS};
 use crate::center_model::{clamp_scroll, keep, reveal, INSET_DIP};
 use crate::center_paint::{Canvas, Palette};
 use crate::center_view::{clip, contains, paint_list, Look, Motion as Moves, Slot};
@@ -10,6 +11,11 @@ use crate::theme::mix;
 use std::collections::HashMap;
 
 pub const WIDTH_DIP: i32 = 400;
+pub const MAX_WIDTH_DIP: i32 = 960;
+// desde estos anchos la lista pasa a tarjetas en dos y en tres columnas
+const TWO_COLUMNS_DIP: i32 = 600;
+const THREE_COLUMNS_DIP: i32 = 900;
+const THUMB_DIP: i32 = 88;
 const RADIUS_DIP: i32 = 12;
 const PAD_DIP: i32 = 14;
 const BUTTON_DIP: i32 = 28;
@@ -24,6 +30,7 @@ const OFFLINE_GLYPH: &str = "\u{E774}";
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Hit {
+    Resize,
     ReadAll,
     Refresh,
     Scope(String),
@@ -57,6 +64,8 @@ pub struct Data {
     pub sources: usize,
     pub updated: i64,
     pub now: i64,
+    // dirección de la nota -> archivo de su foto, o nada mientras no bajó; sin entrada, la nota no tiene foto
+    pub photos: HashMap<String, Option<String>>,
 }
 
 impl Data {
@@ -92,6 +101,8 @@ pub struct Ui {
     pub hover: Option<Hit>,
     pub pointer: Option<(i32, i32)>,
     pub scroll: i32,
+    // el puntero está sobre el borde que se arrastra
+    pub edge: bool,
 }
 
 pub fn ago(secs: i64) -> String {
@@ -123,6 +134,8 @@ fn mark_label(read: bool) -> &'static str {
 #[derive(Clone, Debug)]
 pub struct Row {
     pub rect: R,
+    // `h` en cero: sin foto
+    pub image: R,
     pub dot: R,
     pub meta: R,
     pub title: R,
@@ -143,9 +156,18 @@ pub struct Scene {
     pub keys: Vec<String>,
     pub rows: Vec<Row>,
     pub total: i32,
+    pub columns: usize,
+    // asa del borde izquierdo
+    pub grip: R,
 }
 
 impl Scene {
+    // Las que recorren ↑ y ↓: en columnas, las de la columna de la elegida y la destacada, que las cruza.
+    pub fn column(&self, selected: Option<&str>) -> Vec<String> {
+        let x = selected.and_then(|url| self.row(url)).or(self.rows.first()).map(|row| row.rect.x);
+        self.keys.iter().zip(&self.rows).enumerate().filter(|(n, (_, row))| *n == 0 || Some(row.rect.x) == x).map(|(_, (url, _))| url.clone()).collect()
+    }
+
     fn shift(&self, r: R, scroll: i32) -> R {
         R { y: r.y + self.list.y - scroll, ..r }
     }
@@ -218,50 +240,102 @@ pub fn build(ui: &mut Ui, data: &Data, before: &Scene, look: &Look, heights: &mu
     let (rects, end) = if topics.is_empty() { (Vec::new(), end) } else { flow(topics.iter().map(|x| chip(topic_label(*x))), (pad, end + gap, w - pad), chip_h, gap) };
     scene.controls.extend(topics.into_iter().zip(rects).map(|(topic, r)| (Hit::Topic(topic), topic_label(topic).to_string(), r)));
 
+    scene.grip = R { x: dip(3), y: (h - dip(40)) / 2, w: dip(3), h: dip(40) };
     scene.footer = R { x: 0, y: h - dip(FOOTER_DIP), w, h: dip(FOOTER_DIP) };
     scene.list = R { x: 0, y: end + dip(8), w, h: (scene.footer.y - end - dip(12)).max(0) };
 
     scene.keys = data.entries.iter().map(|e| e.item.url.clone()).collect();
     let kept = ui.selected.take().and_then(|url| keep(&before.keys, &scene.keys, Some(url)));
-    let mut measure = |text: &str, width: i32| {
-        heights.get(text).copied().unwrap_or_else(|| {
-            let height = look.paragraph_height(text, width);
+    let mut measure = |text: &str, width: i32, size: i32| {
+        let key = format!("{size}:{width}:{text}");
+        heights.get(&key).copied().unwrap_or_else(|| {
+            let height = look.paragraph_height_at(text, width, size);
             // un cero es una medición fallida: no se guarda
             if height > 0 {
-                heights.insert(text.to_string(), height);
+                heights.insert(key, height);
             }
             height
         })
     };
     let (left, inner) = (dip(INSET_DIP), w - dip(INSET_DIP) * 2);
-    let (text_x, text_w) = (left + dip(22), inner - dip(34));
-    let line = measure("Ag", text_w);
-    let mut y = 0;
-    for entry in &data.entries {
+    scene.columns = match w {
+        w if w >= dip(THREE_COLUMNS_DIP) => 3,
+        w if w >= dip(TWO_COLUMNS_DIP) => 2,
+        _ => 1,
+    };
+    let wide = scene.columns > 1;
+    let (body, pad_in, between) = (look.base() - 1, dip(10), dip(if wide { 10 } else { 4 }));
+    let card_w = (inner - between * (scene.columns as i32 - 1)) / scene.columns as i32;
+    // cada tarjeta va a la columna más corta, contada sin la elegida abierta para que elegir no las cambie de columna
+    let (mut ends, mut closed) = (vec![0; scene.columns], vec![0; scene.columns]);
+    for (n, entry) in data.entries.iter().enumerate() {
         let chosen = kept.as_ref() == Some(&entry.item.url);
-        let full = measure(&entry.item.title, text_w);
-        let meta = R { x: text_x, y: y + dip(9), w: text_w, h: dip(16) };
-        let title = R { x: text_x, y: meta.y + meta.h + dip(3), w: text_w, h: if chosen { full } else { full.min(line * TITLE_LINES) } };
+        let featured = n == 0;
+        let span = if featured { inner } else { card_w };
+        let column = (0..scene.columns).min_by_key(|c| closed[*c]).unwrap_or(0);
+        let y = ends[column];
+        let x = left + column as i32 * (card_w + between);
+        let photo = data.photos.contains_key(&entry.item.url);
+        let size = if featured { body + 2 } else { body };
+
+        // foto: a lo ancho arriba (destacada angosta y tarjetas), a la izquierda (destacada ancha) o miniatura
+        let (mut text_x, mut text_w, mut top) = (x + dip(22), span - dip(34), y + dip(9));
+        let mut image = R { x: x + pad_in, y: y + pad_in, w: 0, h: 0 };
+        if photo {
+            if featured && wide {
+                image.w = (span - pad_in * 2) / 2;
+                image.h = image.w * 9 / 16;
+                (text_x, text_w) = (image.x + image.w + dip(22), span - image.w - pad_in * 2 - dip(32));
+            } else if featured || wide {
+                image.w = span - pad_in * 2;
+                image.h = image.w * 9 / 16;
+                top = image.y + image.h + dip(8);
+            } else {
+                image.w = dip(THUMB_DIP);
+                image.h = image.w * 9 / 16;
+                image.x = x + span - pad_in - image.w;
+                image.y = y + dip(12);
+                text_w -= image.w + dip(8);
+            }
+        }
+
+        let line = measure("Ag", text_w, size);
+        let lines = if featured { TITLE_LINES + 1 } else { TITLE_LINES + i32::from(wide || photo) };
+        let full = measure(&entry.item.title, text_w, size);
+        let meta = R { x: text_x, y: top, w: text_w, h: dip(16) };
+        let clipped = full.min(line * lines);
+        let title = R { x: text_x, y: meta.y + meta.h + dip(3), w: text_w, h: if chosen { full } else { clipped } };
         let mut end = title.y + title.h;
         let mut summary = R { x: text_x, y: end, w: text_w, h: 0 };
         let mut buttons = None;
+        if (chosen || (featured && wide)) && !entry.item.summary.is_empty() {
+            summary = R { y: end + dip(5), h: measure(&entry.item.summary, text_w, body), ..summary };
+            end = summary.y + summary.h;
+        }
         if chosen {
-            if !entry.item.summary.is_empty() {
-                summary = R { y: end + dip(5), h: measure(&entry.item.summary, text_w), ..summary };
-                end = summary.y + summary.h;
-            }
-            let half = (text_w - gap) / 2;
+            let half = ((text_w - gap) / 2).min(dip(180));
             let open = R { x: text_x, y: end + dip(9), w: half, h: button };
             buttons = Some((open, R { x: text_x + half + gap, ..open }));
             end = open.y + open.h;
         }
-        let rect = R { x: left, y, w: inner, h: end + dip(10) - y };
+        if image.h > 0 {
+            end = end.max(image.y + image.h);
+        }
+        let rect = R { x, y, w: span, h: end + pad_in - y };
         let side = dip(6);
-        let dot = R { x: left + dip(9), y: meta.y + (meta.h - side) / 2, w: side, h: side };
-        scene.rows.push(Row { rect, dot, meta, title, summary, buttons });
-        y += rect.h + dip(4);
+        let dot = R { x: text_x - dip(13), y: meta.y + (meta.h - side) / 2, w: side, h: side };
+        scene.rows.push(Row { rect, image, dot, meta, title, summary, buttons });
+
+        if featured {
+            // ocupa todo el ancho: las columnas arrancan parejas
+            ends.fill(rect.h + between);
+        } else {
+            ends[column] += rect.h + between;
+            // lo que mediría sin abrir
+            closed[column] += (title.y + clipped).max(image.y + image.h) - y + pad_in + between;
+        }
     }
-    scene.total = (y - dip(4)).max(0);
+    scene.total = (ends.into_iter().max().unwrap_or(0) - between).max(0);
 
     settle_focus(ui, &scene, &kept);
     // lo que llega arriba empuja: lo que se estaba leyendo se queda en su lugar de la pantalla
@@ -298,6 +372,15 @@ fn settle_focus(ui: &mut Ui, scene: &Scene, selected: &Option<String>) {
     if !there {
         ui.focus = None;
     }
+}
+
+// Las fotos a la vista o por asomar: son las únicas que quedan en memoria.
+pub fn photos(scene: &Scene, data: &Data, scroll: i32) -> Vec<(String, String, R)> {
+    let margin = scene.list.h / 2;
+    scene.keys.iter().zip(&scene.rows)
+        .filter(|(_, row)| row.image.h > 0 && row.rect.y + row.rect.h > scroll - margin && row.rect.y < scroll + scene.list.h + margin)
+        .filter_map(|(url, row)| Some((url.clone(), data.photos.get(url)?.clone()?, row.image)))
+        .collect()
 }
 
 struct Painter<'a> {
@@ -358,11 +441,22 @@ impl Painter<'_> {
         if !entry.read {
             c.fill(moved(row.dot), row.dot.h / 2, p.accent);
         }
+        if row.image.h > 0 {
+            let (at, round) = (moved(row.image), c.px(8));
+            let file = self.data.photos.get(url).cloned().flatten();
+            match file.and_then(|f| NEWS.cached(&Source::File(f), at.w, at.h)) {
+                Some(pixels) => c.image(at, round, &pixels),
+                None => c.fill(at, round, p.raised),
+            }
+        }
         let quiet = if selected { p.text } else { p.dim };
         c.left(moved(row.meta), &format!("{} · {}", entry.source, ago(self.data.now - entry.item.published)), quiet, small);
-        c.paragraph(moved(row.title), &entry.item.title, if entry.read { quiet } else { p.text }, base - 1);
-        if let Some((open, mark)) = row.buttons {
+        let size = if self.data.entries.first().is_some_and(|e| e.item.url == *url) { base + 1 } else { base - 1 };
+        c.paragraph(moved(row.title), &entry.item.title, if entry.read { quiet } else { p.text }, size);
+        if row.summary.h > 0 {
             c.paragraph(moved(row.summary), &entry.item.summary, p.dim, base - 1);
+        }
+        if let Some((open, mark)) = row.buttons {
             self.button(c, moved(open), c.px(8), t(K::MenuOpen), true, &Hit::Open(url.clone()));
             self.button(c, moved(mark), c.px(8), mark_label(entry.read), false, &Hit::Mark(url.clone()));
         }
@@ -413,6 +507,8 @@ pub fn render(buf: &mut [u32], scene: &Scene, data: &Data, ui: &Ui, motion: &Mot
     let (panel, radius) = (R { x: 0, y: 0, w, h }, c.px(RADIUS_DIP));
     c.tint(panel, radius, painter.palette.bg, style(look.theme).opacity);
     c.ring(panel, radius, look.scale.max(1.0), painter.palette.edge);
+    let active = ui.edge || ui.focus == Some(Hit::Resize);
+    c.fill(scene.grip, scene.grip.w / 2, if active { painter.palette.accent } else { painter.palette.edge });
     painter.header(&mut c, scene);
     let slots: Vec<(Slot, Slot)> = scene.slots(ui.scroll).into_iter().map(|(url, to)| (motion.slot(&url, to), to)).collect();
     paint_list(&mut c, scene.list, &slots, (ui.scroll, scene.total), painter.palette.edge, |part, n, top| match n {
@@ -443,6 +539,7 @@ pub fn controls(scene: &Scene, data: &Data, ui: &Ui) -> Vec<(String, Option<Hit>
         node
     };
     let mut out = vec![("status".to_string(), None, node(Role::Label, data.status(), scene.status))];
+    out.push(("resize".to_string(), Some(Hit::Resize), node(Role::Button, t(K::NewsResize).to_string(), scene.grip)));
     for (hit, label, r) in &scene.controls {
         let role = if matches!(hit, Hit::Scope(_) | Hit::Topic(_)) { Role::RadioButton } else { Role::Button };
         let mut n = node(role, label.clone(), *r);

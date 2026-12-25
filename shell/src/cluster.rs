@@ -1,7 +1,7 @@
 // Cluster de sistema del dock (dirección D1): una píldora aparte en el borde derecho, con el estado del
 // sistema y el reloj. Reemplaza lo que la taskbar de Windows muestra a la derecha. No hace nada por su
 // cuenta: abre Quick Settings y las notificaciones pidiéndole a AHK el atajo nativo, y ajusta el volumen.
-use crate::dock::{approach, draw_label, ease, fill_round_a, style, BAR_DIP, MARGIN_DIP};
+use crate::dock::{approach, draw_label, ease, fill_round_a, raster, style, BAR_DIP, MARGIN_DIP};
 use crate::i18n::{lang, t, Lang, K};
 use crate::layout::{px, R};
 use crate::system::{self, Snapshot};
@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::UI::Controls::*;
 use windows::Win32::Foundation::*;
-use windows::Win32::Globalization::{GetDateFormatEx, DATE_SHORTDATE};
+use windows::Win32::Globalization::{GetDateFormatEx, ENUM_DATE_FORMATS_FLAGS};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetLocalTime;
@@ -19,7 +19,8 @@ use windows::Win32::Foundation::SYSTEMTIME;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-const ICONS: &str = "Segoe MDL2 Assets";
+const ICONS: &str = "Segoe Fluent Icons";
+const GLYPH_NEWS: &str = "\u{E8A1}";
 const GLYPH_CHEVRON: &str = "\u{E70E}";
 const GLYPH_NET: &str = "\u{E701}";
 const GLYPH_VOLUME: &str = "\u{E767}";
@@ -34,7 +35,8 @@ const BADGE_DIP: i32 = 20;
 const BATTERY_DIP: i32 = 38;
 const INPUT_DIP: i32 = 26;
 const TRAY_CELL_DIP: i32 = 28;
-const TRAY_ICON_DIP: i32 = 18;
+const ACTION_CELL_DIP: i32 = 36;
+const TRAY_ICON_DIP: i32 = 16;
 const DESKTOP_DIP: i32 = 10;
 const PART_INSET_DIP: i32 = 6;
 const GAP_DIP: i32 = 4;
@@ -48,12 +50,15 @@ const T_ANIM: usize = 2;
 const MOUSE_LEAVE: u32 = 0x02A3;
 pub const WM_SYNC: u32 = WM_APP + 31;
 
+const FIXED_PARTS: usize = 5;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Part {
     Status,
     Clock,
     Desktop,
     Chevron,
+    News,
     Tray(usize),
 }
 
@@ -64,13 +69,15 @@ impl Part {
             Part::Clock => 1,
             Part::Desktop => 2,
             Part::Chevron => 3,
-            Part::Tray(i) => 4 + i,
+            Part::News => 4,
+            Part::Tray(i) => FIXED_PARTS + i,
         }
     }
 }
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Shape {
+    pub news: R,
     pub chevron: R,
     pub tray: Vec<R>,
     pub status: R,
@@ -91,16 +98,18 @@ pub fn shape(scale: f32, battery: bool, input: bool, badge: bool, pinned: usize,
     let clock_w = px(CLOCK_DIP, scale) + if badge { px(BADGE_DIP, scale) + gap } else { 0 };
     let pad = px(PAD_DIP, scale);
     let cell = px(TRAY_CELL_DIP, scale);
-    let chevron = R { x: pad, y: inset, w: cell, h: height - 2 * inset };
-    let tray: Vec<R> = (0..pinned as i32).map(|i| R { x: pad + (i + 1) * cell, y: inset, w: cell, h: height - 2 * inset }).collect();
-    let start = pad + (pinned as i32 + 1) * cell + 2 * gap;
+    let action = px(ACTION_CELL_DIP, scale);
+    let news = R { x: pad, y: inset, w: action, h: height - 2 * inset };
+    let chevron = R { x: news.x + action, ..news };
+    let tray: Vec<R> = (0..pinned as i32).map(|i| R { x: chevron.x + action + i * cell, w: cell, ..news }).collect();
+    let start = pad + 2 * action + pinned as i32 * cell + 2 * gap;
     let status = R { x: start, y: inset, w: status_w, h: height - 2 * inset };
     let part = |x: i32, w: i32| if w > 0 { R { x, y: inset, w, h: height - 2 * inset } } else { R::default() };
     let battery_x = start + side + 2 * glyph + 2 * gap;
     let (battery, input) = (part(battery_x, battery_w), part(battery_x + extra(battery_w), input_w));
     let clock = R { x: start + status_w + gap, y: inset, w: clock_w, h: height - 2 * inset };
     let desktop = R { x: clock.x + clock.w + gap, y: inset, w: px(DESKTOP_DIP, scale), h: height - 2 * inset };
-    Shape { chevron, tray, status, battery, input, clock, desktop, width: desktop.x + desktop.w + pad }
+    Shape { news, chevron, tray, status, battery, input, clock, desktop, width: desktop.x + desktop.w + pad }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -155,7 +164,9 @@ pub fn context_entries(part: Part, status: StatusPart) -> Vec<(K, MenuEntry)> {
 // Los botones ocupan toda la altura de la píldora: el margen vertical es hover, no un hueco muerto.
 pub fn hit(s: &Shape, x: i32, y: i32, height: i32) -> Option<Part> {
     let inside = |r: R| x >= r.x && x < r.x + r.w && y >= 0 && y < height;
-    if inside(s.chevron) {
+    if inside(s.news) {
+        Some(Part::News)
+    } else if inside(s.chevron) {
         Some(Part::Chevron)
     } else if let Some(i) = s.tray.iter().position(|r| inside(*r)) {
         Some(Part::Tray(i))
@@ -173,7 +184,7 @@ pub fn hit(s: &Shape, x: i32, y: i32, height: i32) -> Option<Part> {
 // Dónde va la píldora: borde derecho del monitor, a la altura de la barra del dock. No se muestra si pisaría al dock.
 // Ancho en dip que el dock deja libre a cada lado para que el cluster siempre entre.
 // Es el ancho máximo de `shape` (batería, contador y todos los íconos fijados) más el margen de cada lado y holgura por el redondeo de px().
-pub const RESERVE_DIP: i32 = PAD_DIP + (crate::tray::PINNED_MAX as i32 + 1) * TRAY_CELL_DIP + 2 * GAP_DIP
+pub const RESERVE_DIP: i32 = PAD_DIP + crate::tray::PINNED_MAX as i32 * TRAY_CELL_DIP + 2 * ACTION_CELL_DIP + 2 * GAP_DIP
     + 2 * SIDE_DIP + 2 * GLYPH_DIP + GAP_DIP + BATTERY_DIP + GAP_DIP + INPUT_DIP + GAP_DIP + GAP_DIP + CLOCK_DIP + BADGE_DIP + GAP_DIP + GAP_DIP + DESKTOP_DIP + PAD_DIP
     + 2 * crate::dock::MARGIN_DIP + 8;
 
@@ -188,11 +199,11 @@ pub fn clock_text(h: u16, m: u16) -> String {
     format!("{h:02}:{m:02}")
 }
 
-// la fecha sigue el formato regional de Windows, no el idioma de la interfaz; `locale` nulo es el del usuario
+// día, número y mes en el idioma regional de Windows, no el de la interfaz; `locale` nulo es el del usuario
 pub fn date_text(d: u16, m: u16, y: u16, locale: PCWSTR) -> String {
     let date = SYSTEMTIME { wYear: y, wMonth: m, wDay: d, ..Default::default() };
     let mut text = [0u16; 64];
-    let n = unsafe { GetDateFormatEx(locale, DATE_SHORTDATE, Some(&date), PCWSTR::null(), Some(&mut text), PCWSTR::null()) };
+    let n = unsafe { GetDateFormatEx(locale, ENUM_DATE_FORMATS_FLAGS(0), Some(&date), w!("ddd d MMM"), Some(&mut text), PCWSTR::null()) };
     String::from_utf16_lossy(&text[..(n.max(1) as usize - 1)])
 }
 
@@ -278,7 +289,7 @@ pub fn init(theme: &Theme, state_dir: &std::path::Path) {
         let ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED;
         let Ok(hwnd) = CreateWindowExW(ex, w!("WinarchyShellCluster"), w!(""), WS_POPUP, 0, 0, 1, 1, None, None, inst, None) else { return };
         crate::accessibility::create(hwnd, "Winarchy", accesskit::Role::Toolbar);
-        let blank = Shape { chevron: R::default(), tray: Vec::new(), status: R::default(), battery: R::default(), input: R::default(), clock: R::default(), desktop: R::default(), width: 0 };
+        let blank = Shape { news: R::default(), chevron: R::default(), tray: Vec::new(), status: R::default(), battery: R::default(), input: R::default(), clock: R::default(), desktop: R::default(), width: 0 };
         let c = Cluster { hwnd, state_dir: state_dir.to_path_buf(), theme: theme.clone(), mon: (0, 0, 0, 0), scale: 1.0, bottom: true, dock_right: 0, vis: 0.0, slide: 0, hover: None, hover_t: Vec::new(), pressed: None, tracking: false, last: None, sig: 0, shape: blank, pos: None, anim_on: false, tip: make_tip(hwnd) };
         CLUSTER.with(|s| *s.borrow_mut() = Some(c));
         HWND_ATOMIC.store(hwnd.0 as isize, Ordering::Relaxed);
@@ -387,7 +398,11 @@ fn paint() {
             let mem = kept.dc;
             let buf = kept.pixels();
             fill_round_a(buf, w, h, R { x: 0, y: 0, w, h }, px(st.radius, scale), bg, st.opacity);
-            let parts = [(Part::Status, shape.status), (Part::Clock, shape.clock), (Part::Desktop, shape.desktop), (Part::Chevron, shape.chevron)].into_iter().chain(shape.tray.iter().enumerate().map(|(i, r)| (Part::Tray(i), *r)));
+            let edge = crate::theme::mix(fg, bg, 0.14);
+            crate::center_paint::Canvas { buf: &mut *buf, size: (w, h), scale, family: &theme.font_family }.ring(R { x: 0, y: 0, w, h }, px(st.radius, scale), scale.max(1.0), edge);
+            // el estado del sistema es un solo bloque: abre Quick Settings
+            fill_round_a(buf, w, h, shape.status, px(11, scale), fg, 0.06);
+            let parts = [(Part::News, shape.news), (Part::Status, shape.status), (Part::Clock, shape.clock), (Part::Desktop, shape.desktop), (Part::Chevron, shape.chevron)].into_iter().chain(shape.tray.iter().enumerate().map(|(i, r)| (Part::Tray(i), *r)));
             for (part, r) in parts {
                 let t = hover_t.get(part.index()).copied().unwrap_or(0.0);
                 if t > 0.0 {
@@ -399,6 +414,7 @@ fn paint() {
             }
             let rule = R { x: shape.desktop.x + shape.desktop.w / 2 - px(1, scale), y: shape.desktop.y + px(4, scale), w: px(2, scale), h: shape.desktop.h - 2 * px(4, scale) };
             fill_round_a(buf, w, h, rule, px(1, scale), fg, 0.3);
+            draw_label(buf, w, h, shape.news, GLYPH_NEWS, ICONS, scale, fg, theme.font_size.max(11) + 3);
             draw_label(buf, w, h, shape.chevron, GLYPH_CHEVRON, ICONS, scale, fg, theme.font_size.max(11) + 1);
             draw_tray(buf, w, h, &shape.tray, &hover_t, scale);
             draw_status(buf, w, h, &shape, &snap, &theme, scale, fg, accent);
@@ -427,7 +443,7 @@ fn draw_tray(buf: &mut [u32], w: i32, h: i32, cells: &[R], hover_t: &[f32], scal
     let side = px(TRAY_ICON_DIP, scale);
     crate::tray::with_pinned(|icons| {
         for (i, (icon, cell)) in icons.iter().zip(cells).enumerate() {
-            let lift = (hover_t.get(4 + i).copied().unwrap_or(0.0) * px(1, scale) as f32) as i32;
+            let lift = (hover_t.get(FIXED_PARTS + i).copied().unwrap_or(0.0) * px(1, scale) as f32) as i32;
             let (ox, oy) = (cell.x + (cell.w - side) / 2, cell.y + (cell.h - side) / 2 - lift);
             for (k, p) in crate::tray_flyout::scaled(&icon.bgra, icon.size, side).into_iter().enumerate() {
                 let (x, y) = (ox + (k as i32 % side), oy + (k as i32 / side));
@@ -470,8 +486,8 @@ unsafe fn draw_clock(buf: &mut [u32], w: i32, h: i32, r: R, count: usize, now: (
     let half = r.h / 2;
     let top = R { x: r.x, y: r.y + px(1, scale), w: r.w - bell_w, h: half };
     let bottom = R { y: r.y + half, h: half - px(1, scale), ..top };
-    draw_label(buf, w, h, top, &clock_text(hh, mm), &theme.font_family, scale, fg, theme.font_size);
-    draw_label(buf, w, h, bottom, &date_text(dd, mo, yy, PCWSTR::null()), &theme.font_family, scale, dim(fg, 0.7), (theme.font_size - 2).max(10));
+    draw_label(buf, w, h, top, &clock_text(hh, mm), &theme.font_family, scale, fg, theme.font_size + 2);
+    raster(buf, w, h, bottom, &date_text(dd, mo, yy, PCWSTR::null()), &theme.font_family, scale, dim(fg, 0.75), 11, crate::text::REGULAR, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     if badge {
         let d = px(BADGE_DIP, scale);
         let b = R { x: r.x + r.w - d - px(2, scale), y: r.y + (r.h - d) / 2, w: d, h: d };
@@ -497,6 +513,7 @@ fn publish(snap: &Snapshot, shape: &Shape, height: i32) {
         _ => clock,
     };
     let mut nodes = crate::tray::with_pinned(|icons| icons.iter().zip(&shape.tray).enumerate().map(|(i, (icon, r))| (format!("tray:{i}"), node(if icon.tip.is_empty() { icon.exe.clone() } else { icon.tip.lines().next().unwrap_or_default().to_string() }, *r))).collect::<Vec<_>>());
+    nodes.push(("news".to_string(), node(t(K::News).to_string(), shape.news)));
     nodes.push(("chevron".to_string(), node(t(K::SystemTray).to_string(), shape.chevron)));
     // el idioma es un botón aparte: el nodo de estado termina donde empieza
     let status = R { w: if shape.input.w > 0 { shape.input.x - shape.status.x } else { shape.status.w }, ..shape.status };
@@ -647,6 +664,12 @@ fn activate(part: Part) {
         Part::Clock => "show-notifications.flag",
         Part::Desktop => return toggle_desktop(),
         Part::Chevron => return open_tray(),
+        Part::News => {
+            if let Some((mon, bottom, scale, theme, state)) = with(|c| (c.mon, c.bottom, c.scale, c.theme.clone(), c.state_dir.clone())) {
+                crate::news::toggle(mon, bottom, scale, &theme, &state);
+            }
+            return;
+        }
         Part::Tray(i) => return send_tray(i, crate::tray::Gesture::Left),
     };
     if let Some(dir) = with(|c| c.state_dir.clone()) {
@@ -665,8 +688,8 @@ unsafe fn anim_tick(h: HWND) {
         let dt = c.last.map_or(ANIM_MS as f32, |l| l.elapsed().as_secs_f32() * 1000.0).min(64.0);
         c.last = Some(std::time::Instant::now());
         let mut busy = false;
-        let parts = [Part::Status, Part::Clock, Part::Desktop, Part::Chevron].into_iter().chain((0..c.shape.tray.len()).map(Part::Tray));
-        c.hover_t.resize(4 + c.shape.tray.len(), 0.0);
+        let parts = [Part::Status, Part::Clock, Part::Desktop, Part::Chevron, Part::News].into_iter().chain((0..c.shape.tray.len()).map(Part::Tray));
+        c.hover_t.resize(FIXED_PARTS + c.shape.tray.len(), 0.0);
         for part in parts {
             let target = if c.hover == Some(part) { 1.0 } else { 0.0 };
             let i = part.index();
@@ -701,6 +724,7 @@ fn part_tip(part: Part) -> String {
         Part::Tray(i) => crate::tray::with_pinned(|icons| icons.get(i).map(|icon| if icon.tip.is_empty() { icon.exe.clone() } else { icon.tip.lines().next().unwrap_or_default().to_string() })).unwrap_or_default(),
         Part::Desktop => t(K::ShowDesktop).to_string(),
         Part::Chevron => t(K::SystemTray).to_string(),
+        Part::News => t(K::News).to_string(),
         Part::Status | Part::Clock => String::new(),
     }
 }
@@ -711,6 +735,7 @@ unsafe fn point_tip(part: Option<Part>) {
             Some(Part::Tray(i)) => c.shape.tray.get(i).copied(),
             Some(Part::Desktop) => Some(c.shape.desktop),
             Some(Part::Chevron) => Some(c.shape.chevron),
+            Some(Part::News) => Some(c.shape.news),
             _ => None,
         }
         .unwrap_or_default();
@@ -852,6 +877,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                         None if key == "status" => Part::Status,
                         None if key == "desktop" => Part::Desktop,
                         None if key == "chevron" => Part::Chevron,
+                        None if key == "news" => Part::News,
                         None => Part::Clock,
                     });
                 }

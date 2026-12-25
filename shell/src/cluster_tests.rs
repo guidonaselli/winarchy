@@ -34,8 +34,10 @@ fn the_pill_sits_on_the_dock_edge_at_the_right_and_yields_to_a_wide_dock() {
 #[test]
 fn date_follows_the_regional_format() {
     assert_eq!(clock_text(7, 5), "07:05");
-    assert_eq!(date_text(19, 11, 2026, windows::core::w!("es-AR")), "19/11/2026");
-    assert_eq!(date_text(19, 11, 2026, windows::core::w!("en-US")), "11/19/2026");
+    for (locale, month) in [(windows::core::w!("es-AR"), "nov"), (windows::core::w!("en-US"), "Nov")] {
+        let text = date_text(19, 11, 2026, locale);
+        assert!(text.contains("19") && text.contains(month) && !text.contains("2026"), "{text}");
+    }
 }
 
 #[test]
@@ -90,6 +92,14 @@ fn the_reveal_edge_also_covers_the_pill_at_the_right_of_the_dock() {
     assert!(!edge_zone(mon, true, 1720, 188, 48, (1800, 1000)));
     assert!(!edge_zone(mon, true, 1720, 188, 48, (1000, 1079)));
     assert!(edge_zone(mon, false, 1720, 188, 48, (1800, 0)));
+}
+
+#[test]
+fn the_news_button_leads_the_pill() {
+    let s = shape(1.0, false, false, false, 2, 48);
+    assert_eq!(hit(&s, s.news.x + 2, 24, 48), Some(Part::News));
+    assert_eq!(s.news.x + s.news.w, s.chevron.x);
+    assert_eq!(s.tray[0].x, s.chevron.x + s.chevron.w);
 }
 
 #[test]

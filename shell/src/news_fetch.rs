@@ -104,30 +104,40 @@ fn validator(etag: &str, modified: &str) -> String {
     }
 }
 
-// Dirección y cabecera van por la entrada, no por la línea de comandos, que cualquier proceso puede ver.
-pub fn download(url: &str, condition: &str, protocol: &str) -> Answer {
+// Lo que devuelve curl, o nada si falla o pasa de `limit`. Dirección y cabecera van por la entrada, no por la línea
+// de comandos, que cualquier proceso puede ver.
+fn curl(url: &str, condition: &str, protocol: &str, limit: u64, report: &str) -> Option<Vec<u8>> {
     let mut config = format!("url = {}\n", curl_quoted(url));
     if !condition.is_empty() {
         config += &format!("header = {}\n", curl_quoted(condition));
     }
-    let child = Command::new(system_curl())
+    let mut child = Command::new(system_curl())
         .args(["-q", "-g", "-sL", "--max-redirs", "5", "--compressed", "--connect-timeout", "5", "--max-time", "12", "--proto", protocol, "--proto-redir", protocol])
-        .args(["--max-filesize", "4000000", "-A", "Mozilla/5.0 (compatible; feed reader)", "-w", "\n%{http_code}\n%header{etag}\n%header{last-modified}", "-K", "-"])
+        .args(["--max-filesize", &limit.to_string(), "-A", "Mozilla/5.0 (compatible; feed reader)", "-w", report, "-K", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
-        .spawn();
-    let Ok(mut child) = child else { return Answer::Failed };
+        .spawn()
+        .ok()?;
     let sent = child.stdin.take().is_some_and(|mut pipe| pipe.write_all(config.as_bytes()).is_ok());
     let mut out = Vec::new();
-    let whole = sent && child.stdout.take().is_some_and(|pipe| pipe.take(BODY_BYTES + 1).read_to_end(&mut out).is_ok()) && out.len() as u64 <= BODY_BYTES;
+    let whole = sent && child.stdout.take().is_some_and(|pipe| pipe.take(limit + 1).read_to_end(&mut out).is_ok()) && out.len() as u64 <= limit;
     if !whole {
         let _ = child.kill();
     }
-    if !child.wait().is_ok_and(|status| status.success()) || !whole {
-        return Answer::Failed;
-    }
+    (child.wait().is_ok_and(|status| status.success()) && whole).then_some(out)
+}
+
+// El cuerpo de una respuesta 200.
+pub fn bytes(url: &str, protocol: &str, limit: u64) -> Option<Vec<u8>> {
+    let mut out = curl(url, "", protocol, limit, "%{http_code}")?;
+    let body = out.len().checked_sub(3)?;
+    (out.split_off(body) == b"200").then_some(out)
+}
+
+pub fn download(url: &str, condition: &str, protocol: &str) -> Answer {
+    let Some(out) = curl(url, condition, protocol, BODY_BYTES, "\n%{http_code}\n%header{etag}\n%header{last-modified}") else { return Answer::Failed };
     let mut parts = out.rsplitn(4, |b| *b == b'\n');
     let mut line = || parts.next().map(|p| String::from_utf8_lossy(p).trim().to_string()).unwrap_or_default();
     let (modified, etag, status) = (line(), line(), line());
@@ -167,7 +177,9 @@ pub fn refresh(state: &Path, sources: &[Source], scope: &str, forced: bool, prot
                 scope.spawn(|| {
                     while let Some(source) = due.get(next.fetch_add(1, Ordering::Relaxed)) {
                         let mut feed = with_store(&state, |s| s.feeds.get(&source.id).cloned()).filter(|f| f.url == source.url).unwrap_or_else(|| Feed { url: source.url.clone(), ..Feed::default() });
-                        let answer = download(&source.url, &feed.validator, protocol);
+                        // lo guardado sin fotos se pide entero una vez
+                        let condition = if feed.items.iter().any(|i| i.image.is_none()) { "" } else { &feed.validator };
+                        let answer = download(&source.url, condition, protocol);
                         apply(&mut feed, answer, unix_now());
                         with_store(&state, |s| s.feeds.insert(source.id.clone(), feed));
                         changed();

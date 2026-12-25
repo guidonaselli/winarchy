@@ -60,10 +60,11 @@
 | `←` `→` | change place |
 | `0`–`9` | change topic (`0` is all) |
 | `R` | refresh |
+| `Ctrl`+`←` `→` | widen or narrow the panel (or drag its left edge); the width is remembered |
 | `Tab`, `Esc` | walk the buttons, close |
 
 The shell downloads the feeds from their own sites only while you open the panel or press refresh, keeps the last 72 hours and
-sends no account, location or identifier. No images are downloaded. Your country comes from Windows. Change it, add feeds or turn one off in
+sends no account, location or identifier. Photos named by the feeds are downloaded with the headlines (HTTPS only, JPEG and PNG, size-capped) and kept shrunk in `state/news-images`. Your country comes from Windows. Change it, add feeds or turn one off in
 `config/shell/user.json`:
 
 ```json

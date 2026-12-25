@@ -88,7 +88,7 @@ fn on() -> bool {
 }
 
 fn d_icon() -> i32 {
-    24
+    28
 }
 
 fn d_radius() -> i32 {

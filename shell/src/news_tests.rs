@@ -6,13 +6,13 @@ const NOW: i64 = 1_798_000_000;
 fn entry(n: usize, read: bool) -> Entry {
     let title = if n % 3 == 0 { format!("Nota {n} con un título bastante largo que ocupa más de dos líneas en el panel, porque cuenta con todo detalle lo que pasó ayer a la tarde") } else { format!("Nota {n}") };
     let summary = if n % 4 == 1 { String::new() } else { "Un resumen de una o dos líneas con lo más importante de la nota, para decidir si vale la pena abrirla.".into() };
-    Entry { item: Item { title, url: format!("https://a.test/{n}"), summary, published: NOW - n as i64 * 700 }, source: ["BBC", "Guardian", "Al Jazeera"][n % 3].into(), read }
+    Entry { item: Item { title, url: format!("https://a.test/{n}"), summary, published: NOW - n as i64 * 700, image: None }, source: ["BBC", "Guardian", "Al Jazeera"][n % 3].into(), read }
 }
 
 fn data(entries: Vec<Entry>) -> Data {
     let scopes = vec![("INT".to_string(), "Global".to_string()), ("AR".to_string(), "Argentina".to_string())];
     let topics = vec![Topic::World, Topic::Business, Topic::Tech, Topic::Science, Topic::Health, Topic::Sports];
-    Data { entries, scopes, topics, busy: false, failed: 0, sources: 14, updated: NOW - 180, now: NOW }
+    Data { entries, scopes, topics, busy: false, failed: 0, sources: 14, updated: NOW - 180, now: NOW, photos: HashMap::new() }
 }
 
 fn ui() -> Ui {
@@ -28,11 +28,15 @@ fn laid(ui: &mut Ui, data: &Data, before: &Scene, shown: bool, (font, scale): (i
 #[test]
 fn nothing_overlaps_or_leaves_the_panel_at_any_size() {
     for font in [11, 13, 16] {
-        for scale in [1.0, 1.25, 1.5, 2.0] {
-            let data = data((0..40).map(|n| entry(n, n % 2 == 0)).collect());
+        for (scale, width) in [1.0, 1.25, 1.5, 2.0].into_iter().flat_map(|s| [WIDTH_DIP, 599, 600, 900, MAX_WIDTH_DIP].map(move |w| (s, w))) {
+            let mut data = data((0..40).map(|n| entry(n, n % 2 == 0)).collect());
+            // unas con foto y otras sin, para que convivan en la misma fila
+            data.photos = (0..40).filter(|n| n % 3 != 1).map(|n| (format!("https://a.test/{n}"), None)).collect();
             let mut ui = Ui { selected: Some("https://a.test/3".into()), ..ui() };
-            let scene = laid(&mut ui, &data, &Scene::default(), true, (font, scale));
-            let (w, h) = (px(WIDTH_DIP, scale), px(900, scale));
+            let theme = Theme { font_size: font, ..crate::theme::shipped("gruvbox") };
+            let (w, h) = (px(width, scale), px(900, scale));
+            let scene = build(&mut ui, &data, &Scene::default(), &Look { size: (w, h), theme: &theme, scale }, &mut HashMap::new(), true);
+            assert_eq!(scene.columns, if width >= 900 { 3 } else if width >= 600 { 2 } else { 1 });
             let inside = |r: R, to: R| r.x >= to.x && r.y >= to.y && r.x + r.w <= to.x + to.w && r.y + r.h <= to.y + to.h;
             let apart = |a: R, b: R| a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
             let mut fixed: Vec<R> = scene.controls.iter().map(|(_, _, r)| *r).collect();
@@ -41,12 +45,12 @@ fn nothing_overlaps_or_leaves_the_panel_at_any_size() {
                 assert!(inside(*a, R { x: 0, y: 0, w, h }) && a.w > 0 && a.h > 0, "{font} {scale}: {a:?}");
                 assert!(fixed[n + 1..].iter().all(|b| apart(*a, *b)), "{font} {scale}: {a:?}");
             }
-            for pair in scene.rows.windows(2) {
-                assert!(pair[0].rect.y + pair[0].rect.h < pair[1].rect.y);
+            for (n, a) in scene.rows.iter().enumerate() {
+                assert!(a.rect.x >= 0 && a.rect.x + a.rect.w <= w && scene.rows[n + 1..].iter().all(|b| apart(a.rect, b.rect)), "{font} {scale} {width}: {n}");
             }
             for row in &scene.rows {
                 let (open, mark) = row.buttons.unwrap_or_default();
-                let parts = [row.dot, row.meta, row.title, row.summary, open, mark];
+                let parts = [row.dot, row.meta, row.title, row.summary, open, mark, row.image];
                 for (n, a) in parts.iter().enumerate().filter(|(_, r)| r.h > 0) {
                     assert!(inside(*a, row.rect), "{font} {scale}: {a:?} en {:?}", row.rect);
                     assert!(parts[n + 1..].iter().filter(|b| b.h > 0).all(|b| apart(*a, *b)));
@@ -131,7 +135,7 @@ fn the_window_opens_filters_marks_and_closes() {
         let now = unix_now();
         let feeds = model::catalog(&serde_json::Value::Null).into_iter().map(|s| {
             let n = s.id.len();
-            let item = Item { title: s.id.clone(), url: format!("https://a.test/{}", s.id), summary: "algo".into(), published: now - n as i64 };
+            let item = Item { title: s.id.clone(), url: format!("https://a.test/{}", s.id), summary: "algo".into(), published: now - n as i64, image: None };
             (s.id, Feed { url: s.url, tried: now, updated: now, items: vec![item], ..Feed::default() })
         });
         *store::STORE.lock().unwrap() = Some(store::Store { feeds: feeds.collect(), read: Vec::new() });
@@ -213,7 +217,7 @@ fn render_preview() {
     let many = || data((0..30).map(|n| entry(n, n % 4 == 2)).collect());
     let chosen = || Ui { selected: Some("https://a.test/3".into()), focus: Some(Hit::Mark("https://a.test/3".into())), ..ui() };
     for (scale, tag) in [(1.0f32, "100"), (1.5, "150")] {
-        for (name, mut ui, data, palette, font) in [
+        for (name, ui, data, palette, font) in [
             ("list", ui(), many(), "gruvbox", 13),
             ("chosen", chosen(), many(), "tokyo-night", 13),
             ("light", Ui { hover: Some(Hit::Row("https://a.test/1".into())), topic: Some(Topic::Tech), ..chosen() }, Data { failed: 2, ..many() }, "flexoki-light", 13),
@@ -223,12 +227,43 @@ fn render_preview() {
             ("caught-up", Ui { unread: true, ..ui() }, data(Vec::new()), "catppuccin-latte", 13),
         ] {
             let theme = Theme { font_size: font, ..crate::theme::shipped(palette) };
-            let size = (px(WIDTH_DIP, scale), px(700, scale));
+            for width in [WIDTH_DIP, 700, MAX_WIDTH_DIP] {
+            let mut data = Data { entries: data.entries.clone(), scopes: data.scopes.clone(), topics: data.topics.clone(), photos: HashMap::new(), ..data };
+            data.photos = data.entries.iter().map(|e| (e.item.url.clone(), None)).collect();
+            let mut ui = Ui { scope: ui.scope.clone(), selected: ui.selected.clone(), focus: ui.focus.clone(), hover: ui.hover.clone(), ..ui };
+            let size = (px(width, scale), px(700, scale));
             let look = Look { size, theme: &theme, scale };
             let scene = build(&mut ui, &data, &Scene::default(), &look, &mut HashMap::new(), true);
             let mut buf = vec![0u32; (size.0 * size.1) as usize];
             render(&mut buf, &scene, &data, &ui, &Motion::default(), &look);
-            crate::surface::write_bmp(&dir.join(format!("{name}-{tag}.bmp")), &buf, size, 0x0050_4945);
+            crate::surface::write_bmp(&dir.join(format!("{name}-{width}-{tag}.bmp")), &buf, size, 0x0050_4945);
+            }
         }
     }
+}
+
+#[test]
+fn choosing_a_card_never_moves_another_one_to_a_different_column() {
+    let mut data = data((0..30).map(|n| entry(n, false)).collect());
+    data.photos = (0..30).filter(|n| n % 3 != 1).map(|n| (format!("https://a.test/{n}"), None)).collect();
+    let theme = crate::theme::shipped("gruvbox");
+    let look = Look { size: (MAX_WIDTH_DIP, 900), theme: &theme, scale: 1.0 };
+    let columns = |n: usize| {
+        let mut ui = Ui { selected: Some(format!("https://a.test/{n}")), ..ui() };
+        let scene = build(&mut ui, &data, &Scene::default(), &look, &mut HashMap::new(), false);
+        scene.rows.iter().map(|r| r.rect.x).collect::<Vec<_>>()
+    };
+    assert!((1..30).all(|n| columns(n) == columns(0)));
+}
+
+#[test]
+fn up_and_down_stay_in_their_column() {
+    let data = data((0..12).map(|n| entry(n, false)).collect());
+    let theme = crate::theme::shipped("gruvbox");
+    let look = Look { size: (MAX_WIDTH_DIP, 900), theme: &theme, scale: 1.0 };
+    let scene = build(&mut ui(), &data, &Scene::default(), &look, &mut HashMap::new(), false);
+    let second = scene.keys[2].clone();
+    let column = scene.column(Some(&second));
+    assert!(column.len() > 1 && column.len() < scene.keys.len() && column[0] == scene.keys[0] && column.contains(&second));
+    assert!(column[1..].iter().all(|url| scene.row(url).unwrap().rect.x == scene.row(&second).unwrap().rect.x));
 }
