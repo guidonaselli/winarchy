@@ -167,7 +167,11 @@ impl Look<'_> {
     }
 
     pub fn paragraph_height(&self, text: &str, width: i32) -> i32 {
-        unsafe { paragraph_height(text, &self.theme.font_family, self.scale, self.base() - 1, width) }
+        self.paragraph_height_at(text, width, self.base() - 1)
+    }
+
+    pub fn paragraph_height_at(&self, text: &str, width: i32, size: i32) -> i32 {
+        unsafe { paragraph_height(text, &self.theme.font_family, self.scale, size, width) }
     }
 }
 

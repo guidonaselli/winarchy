@@ -37,75 +37,103 @@ struct Cache {
     ready: Option<fn()>,
 }
 
-static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Default::default);
-static PENDING: AtomicBool = AtomicBool::new(false);
+pub struct Images {
+    cache: LazyLock<Mutex<Cache>>,
+    pending: AtomicBool,
+}
+
+impl Images {
+    const fn new() -> Images {
+        Images { cache: LazyLock::new(Default::default), pending: AtomicBool::new(false) }
+    }
+
+    pub fn cached(&self, source: &Source, w: i32, h: i32) -> Option<Arc<Vec<u32>>> {
+        match self.cache.lock().unwrap().slots.get(&(source.clone(), w, h))? {
+            Slot::Ready(pixels) => Some(pixels.clone()),
+            _ => None,
+        }
+    }
+
+    // El panel ya repintó: el próximo aviso vuelve a hacer falta.
+    pub fn seen(&self) {
+        self.pending.store(false, Ordering::Release);
+    }
+
+    // Al reabrir se vuelve a probar lo que falló: la foto podía estar a medio escribir o el shell sin terminar de arrancar.
+    pub fn retry_failed(&self) {
+        self.cache.lock().unwrap().slots.retain(|_, slot| !matches!(slot, Slot::Failed));
+    }
+
+    // Carga lo que falte y olvida lo que ya no se pide; `ready` avisa una vez por cada repintado pendiente.
+    pub fn want(&'static self, wanted: HashSet<Request>, ready: fn()) {
+        let mut cache = self.cache.lock().unwrap();
+        cache.slots.retain(|request, _| wanted.contains(request));
+        cache.queue.retain(|request| wanted.contains(request));
+        for request in wanted {
+            if !cache.slots.contains_key(&request) {
+                cache.slots.insert(request.clone(), Slot::Loading);
+                cache.queue.push(request);
+            }
+        }
+        cache.ready = Some(ready);
+        // un solo hilo, que termina cuando no queda nada pendiente
+        if !cache.queue.is_empty() && !std::mem::replace(&mut cache.loading, true) {
+            std::thread::spawn(move || unsafe { self.load_queued() });
+        }
+    }
+
+    unsafe fn load_queued(&self) {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        loop {
+            let request = {
+                let mut cache = self.cache.lock().unwrap();
+                let next = cache.queue.pop();
+                cache.loading = next.is_some();
+                next
+            };
+            let Some(request) = request else { break };
+            let (source, w, h) = &request;
+            let found = match source {
+                Source::File(path) => load_file(path, *w, *h),
+                Source::App(app) if app.is_empty() => None,
+                Source::App(app) => crate::dock::fetch_icon(&crate::wpn::open_target(app), *w).map(|icon| crate::start::scale_icon(&icon, *w)),
+            };
+            let loaded = found.is_some();
+            let ready = {
+                let mut cache = self.cache.lock().unwrap();
+                if let Some(slot) = cache.slots.get_mut(&request) {
+                    *slot = found.map_or(Slot::Failed, |pixels| Slot::Ready(Arc::new(pixels)));
+                }
+                cache.ready
+            };
+            if loaded && !self.pending.swap(true, Ordering::AcqRel) {
+                if let Some(ready) = ready {
+                    ready();
+                }
+            }
+        }
+        CoUninitialize();
+    }
+}
+
+// Los paneles que no conviven comparten una; las noticias llevan la suya para no descartar la ajena.
+static PANELS: Images = Images::new();
+pub static NEWS: Images = Images::new();
 
 pub fn cached(source: &Source, w: i32, h: i32) -> Option<Arc<Vec<u32>>> {
-    match CACHE.lock().unwrap().slots.get(&(source.clone(), w, h))? {
-        Slot::Ready(pixels) => Some(pixels.clone()),
-        _ => None,
-    }
+    PANELS.cached(source, w, h)
 }
 
-// El panel ya repintó: el próximo aviso vuelve a hacer falta.
 pub fn seen() {
-    PENDING.store(false, Ordering::Release);
+    PANELS.seen();
 }
 
-// Al reabrir se vuelve a probar lo que falló: la foto podía estar a medio escribir o el shell sin terminar de arrancar.
 pub fn retry_failed() {
-    CACHE.lock().unwrap().slots.retain(|_, slot| !matches!(slot, Slot::Failed));
+    PANELS.retry_failed();
 }
 
-// Carga lo que falte y olvida lo que ya no se pide; `ready` avisa una vez por cada repintado pendiente.
 pub fn want(wanted: HashSet<Request>, ready: fn()) {
-    let mut cache = CACHE.lock().unwrap();
-    cache.slots.retain(|request, _| wanted.contains(request));
-    cache.queue.retain(|request| wanted.contains(request));
-    for request in wanted {
-        if !cache.slots.contains_key(&request) {
-            cache.slots.insert(request.clone(), Slot::Loading);
-            cache.queue.push(request);
-        }
-    }
-    cache.ready = Some(ready);
-    // un solo hilo, que termina cuando no queda nada pendiente
-    if !cache.queue.is_empty() && !std::mem::replace(&mut cache.loading, true) {
-        std::thread::spawn(|| unsafe { load_queued() });
-    }
-}
-
-unsafe fn load_queued() {
-    let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-    loop {
-        let request = {
-            let mut cache = CACHE.lock().unwrap();
-            let next = cache.queue.pop();
-            cache.loading = next.is_some();
-            next
-        };
-        let Some(request) = request else { break };
-        let (source, w, h) = &request;
-        let found = match source {
-            Source::File(path) => load_file(path, *w, *h),
-            Source::App(app) if app.is_empty() => None,
-            Source::App(app) => crate::dock::fetch_icon(&crate::wpn::open_target(app), *w).map(|icon| crate::start::scale_icon(&icon, *w)),
-        };
-        let loaded = found.is_some();
-        let ready = {
-            let mut cache = CACHE.lock().unwrap();
-            if let Some(slot) = cache.slots.get_mut(&request) {
-                *slot = found.map_or(Slot::Failed, |pixels| Slot::Ready(Arc::new(pixels)));
-            }
-            cache.ready
-        };
-        if loaded && !PENDING.swap(true, Ordering::AcqRel) {
-            if let Some(ready) = ready {
-                ready();
-            }
-        }
-    }
-    CoUninitialize();
+    PANELS.want(wanted, ready);
 }
 
 // El decodificador se elige por los primeros bytes: así un archivo ajeno nunca llega a un códec de terceros.

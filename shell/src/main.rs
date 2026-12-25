@@ -26,6 +26,7 @@ mod text;
 mod center_view;
 mod news;
 mod news_fetch;
+mod news_images;
 mod news_model;
 mod news_view;
 mod file_search;

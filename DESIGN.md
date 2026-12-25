@@ -11,9 +11,10 @@ Winarchy tiene que sentirse **otra cosa** que Windows de fábrica: una sola supe
 
 ## Tokens
 - **Color** (`shell/src/theme.rs`): `background`, `foreground`, `accent`, `urgent`, `muted`, más `opacity`. `warning` es opcional (sale de `color3`); un `theme.json` sin esa clave usa ámbar. Derivados en el motor de themes: `accent_ui`, `urgent_ui`, `on_accent`, y para texto `ui.muted` y `ui.accent` (4.5:1 sobre `background` y `color0`), que usan AHK, Flow y las demás plantillas. El resaltado de una fila sale de `theme::highlight`: acento hasta el 30 %, menos si el texto dejaría de llegar a 4.5:1. 24 themes en `themes/`. Al cargar el theme, la shell acerca `muted` a blanco o negro hasta 4.5:1 sobre `background`; un `muted` puesto en `user.json` queda tal cual.
-- **Fuente:** `font_family` del theme (por defecto `JetBrainsMono NF`) para todo el texto, peso `text::BOLD` en etiquetas del dock y menús, `text::REGULAR` en texto corrido. Íconos: `Segoe MDL2 Assets`.
+- **Fuente:** `font_family` del theme (por defecto `JetBrainsMono NF`) para todo el texto, peso `text::BOLD` en etiquetas del dock y menús, `text::REGULAR` en texto corrido. Íconos: `Segoe Fluent Icons` en el dock, el cluster y los paneles de notificaciones (el del reloj) y de noticias; la bandeja, Inicio, el menú general, la isla y los toasts siguen en `Segoe MDL2 Assets`.
 - **Radios (DIP):** isla 14, menús y paneles 12, celdas y filas 8–10, riel de deslizador 3. El dock usa `dock_radius` (16, rango 0–24).
-- **Espaciado (DIP):** relleno de panel 6, relleno horizontal de fila 14, fila de menú 32, ancho de menú 150 a 360 (lo que no entra termina en «…»), celda de dock 40, separación de dock 4 (0–12), ancho de panel de la isla 300. Constantes en `layout.rs`, `dock.rs`, `start.rs`, `tray_flyout.rs`, `weather_flyout.rs`, `menu.rs`.
+- **Espaciado (DIP):** relleno de panel 6, relleno horizontal de fila 14, fila de menú 32, ancho de menú 150 a 360 (lo que no entra termina en «…»), celda de dock 42 (ícono por defecto 28), separación de dock 4 (0–12), ancho de panel de la isla 300. Constantes en `layout.rs`, `dock.rs`, `start.rs`, `tray_flyout.rs`, `weather_flyout.rs`, `menu.rs`.
+- **Borde del dock y del cluster:** hairline `mix(foreground, background, 0.14)`, sin sombra. Es decorativo y queda exento del 3:1 de contornos: la superficie se identifica por su relleno.
 - **Escala:** todo pasa por `layout::px(dip, scale)`; nada de píxeles sueltos.
 - **Ajustes del usuario** (`config/shell/user.json`, `shell/src/tune.rs`): `ui_density`, `ui_radius` y `ui_motion` son factores sobre las medidas de arriba. Una fila o separación nueva pasa por `tune::space`, un radio por `fill_round_a`, `tune::corner` o, si la forma no es una pastilla, `tune::radius`, y una duración por `dock::approach` o `tune::ms`.
 
@@ -22,15 +23,15 @@ Winarchy tiene que sentirse **otra cosa** que Windows de fábrica: una sola supe
 |---|---|---|
 | Isla | Píldora superior con hora, workspaces, medios y OSD; se expande en panel (calendario, agenda, medios, clima en una fila, volumen y brillo; sin CPU/RAM/GPU, eso vive en el administrador de tareas) | `main.rs`, `layout.rs` |
 | Clima | Clic en la temperatura o en la fila de la isla: ahora, veredicto de lluvia, seis bloques de 4 horas y 7 días con barra de rango; pliega la isla y no toma el foco. Lluvia y veredicto en `accent`, lo demás en `text`/`dim`. Íconos: glifos monocromos de `Segoe UI Symbol` | `weather_flyout.rs` |
-| Dock | Barra 48 con celdas de 40, hover escala 1.14, miniatura DWM, lugares anclables | `dock.rs`, `dock_menu.rs` |
-| Cluster | Píldora derecha del dock: red/volumen/batería, reloj, escritorio, bandeja | `cluster.rs` |
+| Dock | Barra 48 con celdas de 42, hover escala 1.14, miniatura DWM, lugares anclables | `dock.rs`, `dock_menu.rs` |
+| Cluster | Píldora derecha del dock: Noticias (periódico, sin contador) y chevron de bandeja en celdas de 36, pines de bandeja de 28, red/volumen/batería en un bloque relleno, reloj con fecha corta («vie 25 dic», según la región de Windows), escritorio | `cluster.rs` |
 | Panel de estado | Clic izquierdo en red/volumen/batería: estado o deslizador sobre los ajustes | `cluster.rs`, `menu.rs` |
 | Menú propio | Modal, tematizado, teclado y mouse; reemplaza todo `TrackPopupMenu` | `menu.rs` |
 | Inicio | Búsqueda, pines, grilla, lugares, energía | `start.rs`, `start_model.rs` |
 | Bandeja | Flyout de 6 columnas con íconos reales | `tray_flyout.rs` |
 | Toast | Aviso con franja de acento, clic abre la app; con el panel de notificaciones abierto no aparece (un globo de bandeja espera) | `tray_notifications.rs` |
 | Panel de notificaciones | Lateral derecho flotante: secciones por momento, chips por app, pilas (más de 3 por app y sección), fila elegida con texto completo y acciones | `center.rs`, `center_model.rs`, `center_view.rs`, `center_paint.rs` |
-| Noticias | `SUPER+Shift+N`: lateral derecho como el de notificaciones, ancho 400. Chips de lugar y tema, filas con punto de no leída, fila elegida con resumen y acciones | `news.rs`, `news_model.rs`, `news_view.rs`, `news_fetch.rs` |
+| Noticias | `SUPER+Shift+N`: lateral derecho como el de notificaciones, ancho 400 a 960. Chips de lugar y tema, nota destacada, filas o tarjetas con foto y punto de no leída, elegida con resumen y acciones | `news.rs`, `news_model.rs`, `news_view.rs`, `news_fetch.rs`, `news_images.rs` |
 | Menú general | `SUPER+Space`: columna con búsqueda, carpetas que se abren en el lugar y doble Enter para lo peligroso; velo del 40 % sobre el monitor. Ancho 360, o 600 si una fila no entra; fila 40, cabecera 44, hasta 12 filas. Aparece de una, sin animar: solo se anima el cambio de ancho. Un submenú con vistas previas (temas, fondos) parte el ancho: lista de 268 e imagen de 304×171 a la derecha | `launcher.rs`, `launcher_model.rs` |
 | Switcher | Alt+Tab con miniaturas | `switcher.rs` |
 
@@ -66,7 +67,10 @@ Winarchy tiene que sentirse **otra cosa** que Windows de fábrica: una sola supe
 
 ### Panel de noticias
 - Comparte paleta, pisos de contraste, radios, foco, lista y movimiento con el de notificaciones (`center_view.rs`); solo cambia lo que sigue.
-- Fila: punto `accent` si no se leyó, fuente y edad en `dim`, título de hasta 2 líneas. Leída: sin punto y título en `dim`. Elegida: título y resumen completos, Abrir (acento) y Marcar leída. Sin imágenes: bajarlas le avisaría a cada sitio qué se está mirando.
+- Fila: punto `accent` si no se leyó, fuente y edad en `dim`, título de hasta 2 líneas. Leída: sin punto y título en `dim`. Elegida: título y resumen completos, Abrir (acento) y Marcar leída.
+- Ancho 400 a 960 DIP, recordado: se arrastra el borde izquierdo (asa a media altura, `accent` al pasar el puntero), Ctrl+←/→ o la acción accesible «Cambiar el ancho del panel».
+- Menos de 600: destacada y lista con miniaturas de 88. Desde 600: destacada con foto a la izquierda y tarjetas en 2 columnas (3 desde 900), cada una en la más corta; ↑/↓ se mueven dentro de la columna. En columnas la lista no interpola: cada tarjeta aparece donde va.
+- Fotos 16:9, radio 8, `raised` mientras no están. Se bajan junto con los titulares, nunca al mirar, y solo las del filtro elegido: HTTPS, solo JPEG o PNG y con tope de tamaño. Se guardan achicadas en `state/news-images` (las 200 más nuevas); en memoria quedan solo las que están a la vista o por asomar, se sueltan al cerrar y se decodifican fuera del hilo de interfaz.
 - Las noticias que llegan no mueven lo que se está leyendo: se conserva la fila elegida o, sin elegida, la primera visible; arriba de todo se ve lo nuevo.
 - Estados: primera carga con filas fantasma quietas, «Sin conexión» con R para reintentar, «Todo leído» con U para ver todas; un fallo parcial se cuenta en el encabezado.
 

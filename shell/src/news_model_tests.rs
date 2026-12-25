@@ -170,3 +170,15 @@ fn a_source_waits_its_turn_and_longer_after_each_failure() {
     assert!(!feed(9, NOW - 29).due(NOW, true) && feed(9, NOW - 30).due(NOW, true));
     assert!(feed(0, NOW + 5000).due(NOW, false), "un reloj que se atrasó no la frena");
 }
+
+#[test]
+fn each_note_takes_the_picture_that_covers_the_thumbnail() {
+    let feed = |body: &str| format!("<rss><channel><item><title>t</title><link>https://a.test/1</link>{body}</item></channel></rss>");
+    let image = |body: &str| parse(&feed(body), &[], 0).unwrap()[0].image.clone().unwrap();
+    assert_eq!(image(r#"<media:content width="140" url="https://i.test/s.jpg"/><media:content width="700" url="https://i.test/l.jpg?a=1&amp;b=2"><media:credit>x</media:credit></media:content><media:content width="460" url="https://i.test/m.jpg"/>"#), "https://i.test/l.jpg?a=1&b=2");
+    assert_eq!(image(r#"<media:thumbnail width="240" url="https://ichef.bbci.co.uk/ace/standard/240/x/y.jpg"/>"#), "https://ichef.bbci.co.uk/ace/standard/624/x/y.jpg");
+    assert_eq!(image(r#"<enclosure type="audio/mpeg" url="https://i.test/a.mp3"/><enclosure type="image/jpeg" url="https://i.test/e.jpg"/>"#), "https://i.test/e.jpg");
+    assert_eq!(image(r#"<description><![CDATA[<img src="https://t.test/p.gif" width="1" height="1"><img src="https://i.test/d.jpg">]]></description>"#), "https://i.test/d.jpg");
+    assert_eq!(image(r#"<content:encoded>&lt;img src="https://i.test/c.png"&gt;</content:encoded>"#), "https://i.test/c.png");
+    assert_eq!(image(r#"<enclosure type="image/jpeg" url="http://i.test/plain.jpg"/>"#), "", "sin HTTPS no se baja");
+}

@@ -1,5 +1,6 @@
 // Ventana del panel de noticias: se crea la primera vez que se pide, se cierra al perder el foco y cerrada no trabaja.
 use crate::center::{place, point_of};
+use crate::center_images::{self, NEWS};
 use crate::center_model::{clamp_scroll, step};
 use crate::center_view::{next_focus, transition, Look};
 use crate::dock::{approach, ease};
@@ -7,14 +8,15 @@ use crate::extras::unix_now;
 use crate::i18n::{t, K};
 use crate::layout::{px, R};
 use crate::news_fetch as store;
+use crate::news_images as images;
 use crate::news_model::{self as model, Source, Topic};
-use crate::news_view::{build, controls, render, tab_order, Data, Hit, Motion, Scene, Ui, WIDTH_DIP};
+use crate::news_view::{build, controls, photos, render, tab_order, Data, Hit, Motion, Scene, Ui, MAX_WIDTH_DIP, WIDTH_DIP};
 use crate::surface::Surface;
 use crate::theme::Theme;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Globalization::{GetGeoInfoEx, GetUserDefaultGeoName, GEO_FRIENDLYNAME};
@@ -32,6 +34,11 @@ const T_WATCH: usize = 2;
 const WM_SYNC: u32 = WM_APP + 44;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const PAGE: i32 = 5;
+const EDGE_DIP: i32 = 8;
+const STEP_DIP: i32 = 16;
+const KEY_STEP_DIP: i32 = 100;
+const WIDTHS: [i32; 4] = [WIDTH_DIP, 600, 900, MAX_WIDTH_DIP];
+const WM_PHOTOS: u32 = WM_APP + 45;
 
 struct Panel {
     hwnd: HWND,
@@ -52,6 +59,11 @@ struct Panel {
     scene: Scene,
     heights: HashMap<String, i32>,
     surface: Option<Surface>,
+    mon: (i32, i32, i32, i32),
+    bottom: bool,
+    // ancho elegido, en DIP, y si se está arrastrando el borde
+    width: i32,
+    resizing: bool,
 }
 
 impl Panel {
@@ -88,8 +100,15 @@ impl Panel {
         self.data = store::with_store(&self.state, |s| {
             let read: HashSet<String> = s.read.iter().cloned().collect();
             let known = || scoped.iter().filter_map(|src| s.feeds.get(&src.id));
+            let entries = model::select(&s.feeds, &self.sources, &ui.scope, ui.topic, ui.unread, &read, now);
+            let photos = entries.iter().filter_map(|e| {
+                let from = e.item.image.as_deref().filter(|u| !u.is_empty() && !images::failed(u))?;
+                let file = images::path(&self.state, from);
+                Some((e.item.url.clone(), file.exists().then(|| file.to_string_lossy().into_owned())))
+            }).collect();
             Data {
-                entries: model::select(&s.feeds, &self.sources, &ui.scope, ui.topic, ui.unread, &read, now),
+                photos,
+                entries,
                 scopes: codes.into_iter().map(|code| (code.clone(), scope_name(&code))).collect(),
                 topics,
                 busy: store::busy(),
@@ -108,7 +127,8 @@ impl Panel {
         let selected = self.ui.selected.clone();
         let look = Look { size: (self.rect.w, self.rect.h), theme: &self.theme, scale: self.scale };
         self.scene = build(&mut self.ui, &self.data, &before, &look, &mut self.heights, reveal);
-        let moved = transition(&seen, &self.scene.slots(self.ui.scroll));
+        // en columnas las tarjetas cambian de lugar en los dos ejes: aparecen donde van
+        let moved = if self.scene.columns > 1 { None } else { transition(&seen, &self.scene.slots(self.ui.scroll)) };
         let fresh = self.ui.selected.clone().filter(|url| !seen.is_empty() && Some(url) != selected.as_ref());
         if moved.is_some() || fresh.is_some() {
             self.motion.from = moved.unwrap_or_default();
@@ -131,6 +151,8 @@ impl Panel {
             self.surface = unsafe { Surface::new(size) };
         }
         let Some(surface) = self.surface.as_mut() else { return };
+        let wanted = photos(&self.scene, &self.data, self.ui.scroll).into_iter().map(|(_, file, at)| (center_images::Source::File(file), at.w, at.h));
+        NEWS.want(wanted.collect(), decoded);
         render(surface.pixels(), &self.scene, &self.data, &self.ui, &self.motion, &Look { size, theme: &self.theme, scale: self.scale });
     }
 
@@ -150,6 +172,7 @@ thread_local! {
 }
 
 static HWND_ATOMIC: AtomicIsize = AtomicIsize::new(0);
+static SYNC: AtomicBool = AtomicBool::new(false);
 
 fn with<R>(f: impl FnOnce(&mut Panel) -> R) -> Option<R> {
     PANEL.with(|c| c.try_borrow_mut().ok().and_then(|mut c| c.as_mut().map(f)))
@@ -192,7 +215,8 @@ fn create(theme: &Theme, state: &Path) -> Option<()> {
         let hwnd = CreateWindowExW(ex, class.lpszClassName, w!("Winarchy news"), WS_POPUP, 0, 0, 1, 1, None, None, inst, None).ok()?;
         crate::accessibility::create(hwnd, t(K::News), accesskit::Role::Dialog);
         HWND_ATOMIC.store(hwnd.0 as isize, Ordering::Relaxed);
-        let panel = Panel { hwnd, theme: theme.clone(), state: state.to_path_buf(), sources: Vec::new(), scale: 1.0, rect: R::default(), open: false, opened_at: std::time::Instant::now(), vis: 0.0, last: None, anim_on: false, pressed: None, data: Data::default(), ui: Ui::default(), motion: Motion::default(), scene: Scene::default(), heights: HashMap::new(), surface: None };
+        SYNC.store(false, Ordering::Release);
+        let panel = Panel { hwnd, theme: theme.clone(), state: state.to_path_buf(), sources: Vec::new(), scale: 1.0, rect: R::default(), open: false, opened_at: std::time::Instant::now(), vis: 0.0, last: None, anim_on: false, pressed: None, data: Data::default(), ui: Ui::default(), motion: Motion::default(), scene: Scene::default(), heights: HashMap::new(), surface: None, mon: (0, 0, 0, 0), bottom: true, width: WIDTH_DIP, resizing: false };
         PANEL.with(|c| *c.borrow_mut() = Some(panel));
         Some(())
     }
@@ -205,10 +229,71 @@ fn is_open() -> bool {
 // Desde los hilos que bajan las fuentes: hay algo nuevo guardado.
 fn arrived() {
     let h = HWND_ATOMIC.load(Ordering::Relaxed);
-    if h != 0 {
+    // una ráfaga de fotos se relee una sola vez
+    if h != 0 && !SYNC.swap(true, Ordering::AcqRel) {
         unsafe {
             let _ = PostMessageW(HWND(h as *mut _), WM_SYNC, WPARAM(0), LPARAM(0));
         }
+    }
+}
+
+// Desde el hilo que decodifica: solo hay que volver a pintar.
+fn decoded() {
+    let h = HWND_ATOMIC.load(Ordering::Relaxed);
+    if h != 0 {
+        unsafe {
+            let _ = PostMessageW(HWND(h as *mut _), WM_PHOTOS, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+fn clamp_width(dip: i32) -> i32 {
+    dip.clamp(WIDTH_DIP, MAX_WIDTH_DIP)
+}
+
+fn width_file(state: &Path) -> PathBuf {
+    state.join("news-width")
+}
+
+// El borde derecho no se mueve; la lista conserva lo que se estaba leyendo.
+fn set_width(width: i32) {
+    if with(|p| {
+        let rect = place(p.mon, p.bottom, p.theme.dock, p.scale, clamp_width(width));
+        let width = (rect.w as f32 / p.scale).round() as i32;
+        let changed = rect != p.rect;
+        if changed {
+            (p.width, p.rect) = (width, rect);
+            p.heights.clear();
+        }
+        changed
+    }) == Some(true)
+    {
+        update(false);
+        with(|p| p.motion = Motion::default());
+        repaint();
+        present();
+    }
+}
+
+fn resize_to(x: i32) {
+    if let Some(width) = with(|p| ((p.rect.x + p.rect.w - x) as f32 / p.scale).round() as i32) {
+        // de a pasos: cada ancho vuelve a medir y a decodificar
+        set_width((width + STEP_DIP / 2) / STEP_DIP * STEP_DIP);
+    }
+}
+
+fn save_width() {
+    if with(|p| (width_file(&p.state), p.width)).is_some_and(|(file, width)| std::fs::write(file, width.to_string()).is_err()) {
+        eprintln!("news: no se guardó el ancho");
+    }
+}
+
+fn resized() {
+    if with(|p| std::mem::take(&mut p.resizing)) == Some(true) {
+        save_width();
+        with(|p| p.ui.edge = false);
+        repaint();
+        present();
     }
 }
 
@@ -239,7 +324,11 @@ pub fn toggle(mon: (i32, i32, i32, i32), bottom: bool, scale: f32, theme: &Theme
         p.theme = theme.clone();
         p.sources = model::catalog(&theme.news);
         p.scale = scale;
-        p.rect = place(mon, bottom, theme.dock, scale, WIDTH_DIP);
+        (p.mon, p.bottom, p.resizing) = (mon, bottom, false);
+        p.width = clamp_width(std::fs::read_to_string(width_file(state)).ok().and_then(|w| w.trim().parse().ok()).unwrap_or(WIDTH_DIP));
+        p.rect = place(mon, bottom, theme.dock, scale, p.width);
+        // lo que entra en este monitor, para que ensanchar y angostar partan de lo que se ve
+        p.width = (p.rect.w as f32 / scale).round() as i32;
         p.open = true;
         p.opened_at = std::time::Instant::now();
         // el alcance y el tema siguen siendo los de la última vez
@@ -252,6 +341,8 @@ pub fn toggle(mon: (i32, i32, i32, i32), bottom: bool, scale: f32, theme: &Theme
     }) else {
         return;
     };
+    NEWS.retry_failed();
+    images::forget_failures();
     refresh(false);
     fetch(false);
     unsafe {
@@ -274,11 +365,16 @@ pub fn close() {
 
 // Pide a la red las fuentes del alcance a la vista que ya vencieron.
 fn fetch(forced: bool) {
-    let Some((state, sources, scope)) = with(|p| (p.state.clone(), p.sources.clone(), p.ui.scope.clone())) else { return };
+    let Some((state, sources, scope, topic)) = with(|p| (p.state.clone(), p.sources.clone(), p.ui.scope.clone(), p.ui.topic)) else { return };
     let was = store::busy();
     store::refresh(&state, &sources, &scope, forced, "=https", arrived);
     if store::busy() != was {
         refresh(false);
+    }
+    if !store::busy() {
+        let Some((unread, marked)) = with(|p| (p.ui.unread, store::with_store(&p.state, |s| s.read.iter().cloned().collect::<HashSet<_>>()))) else { return };
+        let shown = store::with_store(&state, |s| model::select(&s.feeds, &sources, &scope, topic, unread, &marked, unix_now()));
+        images::fetch(&state, shown.into_iter().filter_map(|e| e.item.image).filter(|u| !u.is_empty()).collect(), "=https", arrived);
     }
 }
 
@@ -317,6 +413,7 @@ fn present() {
                 p.scene = Scene::default();
                 p.heights = HashMap::new();
             });
+            NEWS.want(HashSet::new(), decoded);
             return;
         }
         let slide = ((1.0 - ease(vis)) * px(SLIDE_DIP, scale) as f32) as i32;
@@ -386,6 +483,7 @@ fn mark(urls: Vec<String>, read: bool) {
     if let Some(state) = with(|p| p.state.clone()) {
         store::mark(&state, &urls, read);
         refresh(false);
+        fetch(false);
     }
 }
 
@@ -407,7 +505,23 @@ fn activate(hit: Hit) {
         return;
     }
     match hit {
-        Hit::Refresh => fetch(true),
+        Hit::Refresh => {
+            images::forget_failures();
+            fetch(true);
+        }
+        // sin arrastrar: del ancho actual al siguiente, y del último al primero
+        Hit::Resize => {
+            let next = with(|p| WIDTHS.into_iter().find(|w| *w > p.width).unwrap_or(WIDTH_DIP));
+            if let Some(width) = next {
+                let before = with(|p| p.width);
+                set_width(width);
+                // el monitor ya no da para más: la vuelta empieza de nuevo
+                if with(|p| p.width) == before {
+                    set_width(WIDTH_DIP);
+                }
+                save_width();
+            }
+        }
         Hit::ReadAll => mark(with(|p| p.data.entries.iter().filter(|e| !e.read).map(|e| e.item.url.clone()).collect()).unwrap_or_default(), true),
         Hit::Unread => filter(|ui| ui.unread = !ui.unread),
         Hit::Scope(code) => filter(|ui| (ui.scope, ui.topic) = (code, None)),
@@ -440,7 +554,7 @@ fn activate(hit: Hit) {
 
 fn select(delta: i32) {
     with(|p| {
-        p.ui.selected = step(&p.scene.keys, p.ui.selected.take(), delta);
+        p.ui.selected = step(&p.scene.column(p.ui.selected.as_deref()), p.ui.selected.take(), delta);
         p.ui.focus = None;
     });
     update(true);
@@ -461,9 +575,16 @@ fn topic_at(n: usize) -> Option<Option<Topic>> {
     with(|p| if n == 0 { Some(None) } else { p.data.topics.get(n - 1).map(|t| Some(*t)) }).flatten()
 }
 
-fn key_down(key: VIRTUAL_KEY, shift: bool, repeated: bool) {
+fn key_down(key: VIRTUAL_KEY, shift: bool, ctrl: bool, repeated: bool) {
     match key {
         VK_ESCAPE => close(),
+        // Ctrl+←/→ mueve el borde, como el arrastre
+        VK_LEFT | VK_RIGHT if ctrl => {
+            if let Some(width) = with(|p| p.width) {
+                set_width(width + if key == VK_LEFT { KEY_STEP_DIP } else { -KEY_STEP_DIP });
+                save_width();
+            }
+        }
         VK_UP => select(-1),
         VK_DOWN => select(1),
         VK_PRIOR => select(-PAGE),
@@ -515,13 +636,21 @@ fn publish() {
 unsafe fn pointer_at(h: HWND, at: Option<(i32, i32)>) {
     if with(|p| {
         p.ui.pointer = at;
+        let edge = at.is_some_and(|(x, _)| x < px(EDGE_DIP, p.scale));
+        let grip = std::mem::replace(&mut p.ui.edge, edge) != edge;
         let under = p.under_pointer();
-        p.point(under)
+        p.point(under) | grip
     }) == Some(true)
     {
         repaint();
         animate(h);
     }
+}
+
+unsafe fn on_edge(h: HWND) -> bool {
+    let mut at = POINT::default();
+    let inside = GetCursorPos(&mut at).is_ok() && ScreenToClient(h, &mut at).as_bool();
+    inside && with(|p| at.x < px(EDGE_DIP, p.scale)) == Some(true)
 }
 
 fn scroll(delta: i32) {
@@ -555,14 +684,31 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         WM_TIMER if wp.0 == T_ANIM => anim_tick(h),
         WM_TIMER if wp.0 == T_WATCH => watch(h),
         WM_SYNC => {
+            SYNC.store(false, Ordering::Release);
             refresh(false);
             // el alcance pudo cambiar mientras bajaba el anterior
             if is_open() && !store::busy() {
                 fetch(false);
             }
         }
+        WM_PHOTOS => {
+            NEWS.seen();
+            if is_open() {
+                repaint();
+            }
+        }
+        WM_SETCURSOR if (lp.0 & 0xFFFF) as u32 == HTCLIENT && on_edge(h) => {
+            SetCursor(LoadCursorW(None, IDC_SIZEWE).unwrap_or_default());
+        }
+        WM_CAPTURECHANGED => resized(),
         WM_SETFOCUS => crate::accessibility::focus(h, true),
         WM_KILLFOCUS => crate::accessibility::focus(h, false),
+        WM_MOUSEMOVE if with(|p| p.resizing) == Some(true) => {
+            let mut at = POINT::default();
+            if GetCursorPos(&mut at).is_ok() {
+                resize_to(at.x);
+            }
+        }
         WM_MOUSEMOVE => {
             let mut track = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
             let _ = TrackMouseEvent(&mut track);
@@ -573,6 +719,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             pointer_at(h, None);
         }
         WM_MOUSEWHEEL => scroll(((wp.0 >> 16) & 0xFFFF) as i16 as i32),
+        WM_LBUTTONDOWN if on_edge(h) => {
+            with(|p| (p.resizing, p.pressed) = (true, None));
+            SetCapture(h);
+        }
+        WM_LBUTTONUP if with(|p| p.resizing) == Some(true) => {
+            resized();
+            let _ = ReleaseCapture();
+        }
         WM_LBUTTONDOWN => {
             with(|p| p.pressed = p.scene.hit(p.ui.scroll, point_of(lp)));
         }
@@ -582,7 +736,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 activate(hit);
             }
         }
-        WM_KEYDOWN => key_down(VIRTUAL_KEY(wp.0 as u16), GetKeyState(VK_SHIFT.0 as i32) < 0, lp.0 & (1 << 30) != 0),
+        WM_KEYDOWN => key_down(VIRTUAL_KEY(wp.0 as u16), GetKeyState(VK_SHIFT.0 as i32) < 0, GetKeyState(VK_CONTROL.0 as i32) < 0, lp.0 & (1 << 30) != 0),
         m if m == crate::accessibility::WM_ACTION => {
             for (key, action) in crate::accessibility::actions(h, wp.0) {
                 let hit = with(|p| controls(&p.scene, &p.data, &p.ui).into_iter().find(|(k, _, _)| *k == key).and_then(|(_, hit, _)| hit)).flatten();
