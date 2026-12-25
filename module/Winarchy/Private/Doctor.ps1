@@ -126,11 +126,7 @@ function Invoke-WinarchyDoctor {
         Add-Check 'fast CLI running' (Test-WinarchyCliServer) 'answers winarchy commands without starting PowerShell' 'winarchy reload'
     }
 
-    # Opt-in: sin `assistant.enabled` el asistente no se espera.
-    if (Test-Path (Join-Path $root 'state\assistant.enabled')) {
-        Add-Check 'voice assistant running' (Test-WinarchyAssistantRunning) `
-            'push-to-talk: hold SUPER+CapsLock' 'winarchy assistant on'
-    }
+
 
     # --- Estado de sesión stale ------------------------------------------------
     # komorebi.sock es AF_UNIX: si komorebi crasheó, el archivo queda y el próximo

@@ -87,7 +87,7 @@ the whole stack holds about 160 MB against 360 MB. The method, the commands and 
 - **SUPER keybindings**, owned by AutoHotkey v2: [reference](docs/keybindings.md), or `SUPER+K` in session.
 - **A themed terminal**: WezTerm with starship, fzf, zoxide, eza and bat on PowerShell 7.
 - **Game mode**: games are never tiled and the menu stays closed over a fullscreen one.
-- **An optional voice assistant**, and **one update channel** for all of it.
+- **One update channel** for all of it.
 
 ## Two ways to run it
 
@@ -163,7 +163,6 @@ winarchy bar dock <on|float|hide|auto|off>
 winarchy bar cluster <primary|off|N>   # dock that carries the clock, notifications and Quick Settings
 winarchy bar use <native|yasb>
 winarchy files [folder]                 # Rust file manager
-winarchy assistant on|off|status       # voice assistant
 winarchy shell status | activate --yes | deactivate   # Winarchy as the Windows shell (opt-in)
 winarchy taskbar hide|autohide|show
 winarchy lang [auto|es|en]             # language of every surface

@@ -19,7 +19,6 @@ OnError(LogAhkError)
 sessionId := 0
 ShellStatusFile := DllCall('ProcessIdToSessionId', 'uint', DllCall('GetCurrentProcessId'), 'uint*', &sessionId, 'int') ? StateDir "\shell-session-" sessionId : ""
 ShellSessionMarker := sessionId ? StateDir "\session-shell-" sessionId : ""
-AssistantPidFile := sessionId ? StateDir "\assistant-session-" sessionId : ""
 ShellLogonIdentity := ''
 try ShellLogonIdentity := GetShellLogonIdentity()   ; un fallo acá no puede dejar sin registrar timers y menús
 catch as identityError
@@ -43,27 +42,6 @@ for flag in [PickerFlag, MenuFlag, WindowFlag]   ; un pedido hecho con AHK caíd
     try FileDelete(flag)
 try if Trim(FileRead(GameFlag), ' `t`r`n') = 'auto'
     FileDelete(GameFlag)
-
-; Asistente de voz: opt-in (`winarchy assistant on`); este script, que arranca con la sesión, lo levanta.
-if FileExist(StateDir "\assistant.enabled") && !GetAssistantPid() {
-    legacyPid := !FileExist(AssistantPidFile) ? FindSessionProcessPid('winarchy-assistant.exe', [RepoRoot '\state\bin\winarchy-assistant.exe', RepoRoot '\assistant\target\release\winarchy-assistant.exe'], 'serve') : 0
-    if legacyPid > 0 {
-        try {
-            ProcessClose(legacyPid)
-            ProcessWaitClose(legacyPid, 1)
-        }
-    }
-    assistantCandidate := !GetAssistantPid() ? FindSessionProcessPid('winarchy-assistant.exe', [RepoRoot '\state\bin\winarchy-assistant.exe', RepoRoot '\assistant\target\release\winarchy-assistant.exe'], 'serve') : 0
-    if (assistantCandidate = 0) {
-        for exe in [StateDir "\bin\winarchy-assistant.exe", RepoRoot "\assistant\target\release\winarchy-assistant.exe"] {
-            if FileExist(exe) {
-                EnvSet("WINARCHY_ROOT", RepoRoot)
-                SetTimer(Run.Bind('"' exe '" serve', , 'Hide'), SignInAge() < 60 ? -12000 : -1)   ; carga modelos: recién iniciada la sesión le saca disco a la shell
-                break
-            }
-        }
-    }
-}
 
 ; Define WinarchyUserMenu con entradas propias del menu y del tray.
 #Include *i %A_ScriptDir%\user-menu.ahk
@@ -1716,7 +1694,7 @@ RetryShellRecovery() {
     ShellRecoveryAttempted := false
 }
 
-FindSessionProcessPid(exeName, paths, commandArg := '') {
+FindSessionProcessPid(exeName, paths) {
     global sessionId
     capacity := 1024
     loop {
@@ -1747,22 +1725,6 @@ FindSessionProcessPid(exeName, paths, commandArg := '') {
                 }
             if !matchesPath
                 continue
-            if commandArg {
-                try {
-                    commandLine := ''
-                    for process in ComObjGet('winmgmts:').ExecQuery('SELECT CommandLine FROM Win32_Process WHERE ProcessId = ' pid)
-                        commandLine := StrLower(process.CommandLine)
-                } catch {
-                    return -1
-                }
-                if (commandLine = '')
-                    return -1
-                commandKind := GetAssistantCommandKind(path, commandLine)
-                if (commandKind = 'unknown')
-                    return -1
-                if (commandKind != commandArg)
-                    continue
-            }
             return pid
         } catch {
             continue
@@ -1771,28 +1733,6 @@ FindSessionProcessPid(exeName, paths, commandArg := '') {
     return 0
 }
 
-GetAssistantCommandKind(path, commandLine) {
-    commandLine := StrLower(commandLine)
-    if (commandLine = '')
-        return 'unknown'
-    quotedPath := '"' path '"'
-    if SubStr(commandLine, 1, StrLen(quotedPath)) = quotedPath
-        offset := StrLen(quotedPath)
-    else if SubStr(commandLine, 1, StrLen(path)) = path
-        offset := StrLen(path)
-    else
-        return 'unknown'
-    if (StrLen(commandLine) > offset && !InStr(' `t', SubStr(commandLine, offset + 1, 1)))
-        return 'unknown'
-    if !RegExMatch(Trim(SubStr(commandLine, offset + 1)), '^([^\s]+)', &match)
-        return 'unknown'
-    argument := match[1]
-    if (argument = 'serve')
-        return 'serve'
-    if (argument = 'ask' || argument = 'login' || argument = 'logout' || argument = 'status' || argument = 'levels' || argument = 'listen')
-        return 'cli'
-    return 'unknown'
-}
 GetShellPid() {
     global ShellStatusFile, ShellLogonIdentity, sessionId, RepoRoot
     if !ShellStatusFile || !FileExist(ShellStatusFile)
@@ -1935,7 +1875,6 @@ WinarchyText(text) {
         'system / power menu', 'Menú del sistema y energía', 'this keybindings list', 'Esta lista de atajos de teclado',
         'native shell: expand the island', 'Expandir la isla nativa',
         'focus the dock', 'Enfocar el dock',
-        'hold to talk to the voice assistant (needs `winarchy assistant on`)', 'Mantener para hablar con el asistente (requiere `winarchy assistant on`)',
         'ChatGPT', 'ChatGPT', 'Claude', 'Claude', 'YouTube', 'YouTube', 'X', 'X', 'Google Calendar', 'Google Calendar', 'WhatsApp', 'WhatsApp',
         'select all', 'Seleccionar todo', 'copy', 'Copiar', 'cut', 'Cortar', 'clipboard history', 'Historial del portapapeles',
         'close window', 'Cerrar ventana', 'monocle (fill the workspace)', 'Monocle (ocupar el espacio de trabajo)',
@@ -2820,53 +2759,6 @@ FocusDock() {
     }
 }
 
-; Push-to-talk del asistente de voz. Se suelta con el reloj de pulsaciones físicas: no depende del orden
-; en que se sueltan Win y CapsLock, ni de que el hotkey "up" sobreviva a un cambio de modificadores.
-GetAssistantPid() {
-    global AssistantPidFile, sessionId
-    if !AssistantPidFile || !FileExist(AssistantPidFile)
-        return 0
-    try pid := Integer(Trim(FileRead(AssistantPidFile)))
-    catch
-        return 0
-    candidateSession := 0
-    if pid < 1 || pid > 4294967295 || !ProcessExist(pid) || !DllCall('ProcessIdToSessionId', 'uint', pid, 'uint*', &candidateSession, 'int') || candidateSession != sessionId
-        return 0
-    try if StrLower(ProcessGetName(pid)) = 'winarchy-assistant.exe'
-        return pid
-    return 0
-}
-
-AssistantSend(cmd) {
-    global sessionId
-    try {
-        pipe := FileOpen('\\.\pipe\winarchy-assistant-' sessionId, 'w')
-        pipe.Write(cmd '`n')
-        pipe.Close()
-    }
-}
-
-AssistantReady() {
-    global GameFlag
-    return !FileExist(GameFlag) && GetAssistantPid()
-}
-
-AssistantPtt() {
-    static held := false
-    if held
-        return
-    held := true
-    AssistantSend('ptt.down')
-    SetTimer(Watch, 40)
-    Watch() {
-        if GetKeyState('CapsLock', 'P')
-            return
-        SetTimer(Watch, 0)
-        held := false
-        AssistantSend('ptt.up')
-    }
-}
-
 ToggleKeyOverlay(*) {
     if PalClosed('keys')
         return
@@ -3609,10 +3501,6 @@ AccentWatch() {
 #k::ToggleKeyOverlay()                           ; this keybindings list
 #i::ShellIsland('island.expand')                 ; native shell: expand the island
 #!t::FocusDock()                                 ; focus the dock
-#HotIf AssistantReady()
-#CapsLock::AssistantPtt()                        ; hold to talk to the voice assistant (needs `winarchy assistant on`)
-#HotIf
-
 ; --- Webapps --------------------------------------------------------------------
 #+a::WebApp('https://chatgpt.com')               ; ChatGPT
 #+!a::WebApp('https://claude.ai')                ; Claude

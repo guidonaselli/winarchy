@@ -3988,14 +3988,6 @@ Describe 'Menu font from the theme' {
     }
 }
 
-Describe 'Assistant doctor check' {
-    It 'checks the assistant process only when it is enabled' {
-        $src = Get-Content (Join-Path $script:Root 'module\Winarchy\Private\Doctor.ps1') -Raw
-        $src | Should -Match "(?s)assistant\.enabled'\)\) \{\s+Add-Check 'voice assistant running' \(Test-WinarchyAssistantRunning\)"
-    }
-}
-
-
 Describe 'First install on a clean machine' {
     It 'takes a snapshot when none of the paths exist yet' {
         InModuleScope Winarchy {
@@ -4950,29 +4942,6 @@ Describe 'UWP host' {
     }
 }
 
-Describe 'Install-WinarchyAssistantBinary' {
-    It 'installs only a binary whose SHA256 matches the pin' {
-        $repo = Join-Path $TestDrive 'repo'
-        New-Item -ItemType Directory -Path $repo -Force | Out-Null
-        $exe = Join-Path $TestDrive 'winarchy-assistant.exe'
-        Set-Content $exe 'fake binary' -NoNewline
-        InModuleScope Winarchy -Parameters @{ Repo = $repo; Exe = $exe } {
-            param($Repo, $Exe)
-            Mock Get-WinarchyRoot { $Repo }
-            $dest = Join-Path $Repo 'state\bin\winarchy-assistant.exe'
-            Set-Content (Join-Path $Repo 'versions.lock.toml') "[core]`nkomorebi = `"1`""
-            { Install-WinarchyAssistantBinary -Source $Exe } | Should -Throw '*no [[]assistant[]] sha256*'
-            Set-Content (Join-Path $Repo 'versions.lock.toml') "[assistant]`nsha256 = `"$('0' * 64)`""
-            { Install-WinarchyAssistantBinary -Source $Exe } | Should -Throw '*mismatch*'
-            Test-Path $dest | Should -BeFalse
-            $hash = (Get-FileHash $Exe -Algorithm SHA256).Hash.ToLowerInvariant()
-            Set-Content (Join-Path $Repo 'versions.lock.toml') "[assistant]`nsha256 = `"$hash`""
-            Install-WinarchyAssistantBinary -Source $Exe
-            Test-Path $dest | Should -BeTrue
-        }
-    }
-}
-
 Describe 'Install-WinarchyFilesBinary' {
     It 'installs only a binary whose SHA256 matches the pin and keeps the previous one' {
         $repo = Join-Path $TestDrive 'repo'
@@ -5029,28 +4998,6 @@ Describe 'Start-WinarchyFiles' {
             { Start-WinarchyFiles } | Should -Throw '*release download failed (offline)*cargo build*'
             Should -Invoke Install-WinarchyFilesRelease -Times 1 -Exactly
         }
-    }
-}
-
-Describe 'Invoke-WinarchyAssistant' {
-    It 'rejects unknown subcommands and reports status without a binary' {
-        InModuleScope Winarchy {
-            Mock Get-WinarchyAssistantExe { $null }
-            { Invoke-WinarchyAssistant -Sub 'dance' } | Should -Throw '*Unknown subcommand*'
-            $s = Get-WinarchyAssistantStatus
-            $s.Binary | Should -BeFalse
-            $s.Login | Should -Be 'n/a'
-        }
-    }
-
-    It 'only enables push-to-talk while the assistant runs and game mode is off' {
-        $ahk = Get-Content (Join-Path (Split-Path $PSScriptRoot -Parent) 'config\ahk\winarchy.ahk') -Raw
-        $ready = [regex]::Match($ahk, '(?ms)^AssistantReady\(\) \{.*?^\}').Value
-        $ready | Should -Match 'return !FileExist\(GameFlag\) && GetAssistantPid\(\)'
-        $pidLookup = [regex]::Match($ahk, '(?ms)^GetAssistantPid\(\) \{.*?^\}').Value
-        $pidLookup | Should -Match 'candidateSession != sessionId'
-        $pidLookup | Should -Match "StrLower\(ProcessGetName\(pid\)\) = 'winarchy-assistant\.exe'"
-        $ahk | Should -Match '(?s)#HotIf AssistantReady\(\)\s*\r?\n#CapsLock::AssistantPtt\(\)'
     }
 }
 
@@ -5151,149 +5098,30 @@ Describe 'Copy-WinarchyRunningBinary' {
     }
 }
 
-Describe 'Sync-WinarchyAssistantBinary' {
-    BeforeEach {
-        $repo = Join-Path $TestDrive ('sync-' + [guid]::NewGuid())
-        New-Item -ItemType Directory -Path (Join-Path $repo 'state\bin') -Force | Out-Null
+Describe 'Remove-WinarchyAssistant' {
+    It 'deletes what the assistant left and nothing else, and is silent the second time' {
+        $repo = Join-Path $TestDrive ('removed-' + [guid]::NewGuid())
         InModuleScope Winarchy -Parameters @{ Repo = $repo } {
             param($Repo)
             $script:repo = $Repo
-            $script:exe = Join-Path $Repo 'state\bin\winarchy-assistant.exe'
-            $script:running = $true
-            $script:calls = [System.Collections.Generic.List[string]]::new()
-            Set-Content (Join-Path $Repo 'versions.lock.toml') "[assistant]`nsha256 = `"$('0' * 64)`""
             Mock Get-WinarchyRoot { $script:repo }
             Mock Get-WinarchyStateDir { Join-Path $script:repo 'state' }
-            Mock Test-WinarchyAssistantRunning { $script:running }
-            Mock Stop-WinarchyAssistant { $script:calls.Add('stop') }
-            Mock Start-WinarchyAssistant { $script:calls.Add('start') }
-            Mock Install-WinarchyAssistantRelease { $script:calls.Add('install') }
-            Mock Test-WinarchyElevated { $false }
+            Mock Write-WinarchyInfo { }
             Mock Write-WinarchyWarn { }
-        }
-    }
-
-    It 'leaves everything alone when a local build exists' {
-        InModuleScope Winarchy {
-            $local = Join-Path $script:repo 'assistant\target\release'
-            New-Item -ItemType Directory -Path $local -Force | Out-Null
-            Set-Content (Join-Path $local 'winarchy-assistant.exe') 'local build'
-            Sync-WinarchyAssistantBinary
-            $script:calls | Should -HaveCount 0
-        }
-    }
-
-    It 'updates an installed binary even with a local build, because the installed one is launched' {
-        InModuleScope Winarchy {
-            $local = Join-Path $script:repo 'assistant\target\release'
-            New-Item -ItemType Directory -Path $local -Force | Out-Null
-            Set-Content (Join-Path $local 'winarchy-assistant.exe') 'local build'
-            Set-Content $script:exe 'stale'
-            Sync-WinarchyAssistantBinary
-            $script:calls -join ',' | Should -Be 'install,stop,start'
-        }
-    }
-
-    It 'skips an installed binary that matches the pin' {
-        InModuleScope Winarchy {
-            Set-Content $script:exe 'current' -NoNewline
-            $hash = (Get-FileHash $script:exe -Algorithm SHA256).Hash.ToLowerInvariant()
-            Set-Content (Join-Path $script:repo 'versions.lock.toml') "[assistant]`nsha256 = `"$hash`""
-            Sync-WinarchyAssistantBinary
-            $script:calls | Should -HaveCount 0
-        }
-    }
-
-    It 'keeps an installed binary when nothing is pinned' {
-        InModuleScope Winarchy {
-            Set-Content $script:exe 'whatever'
-            Set-Content (Join-Path $script:repo 'versions.lock.toml') "[core]`nkomorebi = `"1`""
-            Sync-WinarchyAssistantBinary
-            $script:calls | Should -HaveCount 0
-        }
-    }
-
-    It 'installs a missing binary without stopping or starting a stopped assistant' {
-        InModuleScope Winarchy {
-            $script:running = $false
-            Sync-WinarchyAssistantBinary
-            $script:calls -join ',' | Should -Be 'install'
-        }
-    }
-
-    It 'replaces a stale binary without starting a stopped assistant' {
-        InModuleScope Winarchy {
-            $script:running = $false
-            Set-Content $script:exe 'stale'
-            Sync-WinarchyAssistantBinary
-            $script:calls -join ',' | Should -Be 'install'
-        }
-    }
-
-    It 'replaces a running assistant by installing first and restarting it' {
-        InModuleScope Winarchy {
-            Set-Content $script:exe 'stale'
-            Sync-WinarchyAssistantBinary
-            $script:calls -join ',' | Should -Be 'install,stop,start'
-        }
-    }
-
-    It 'never starts the assistant from an elevated session' {
-        InModuleScope Winarchy {
-            Mock Test-WinarchyElevated { $true }
-            Set-Content $script:exe 'stale'
-            Sync-WinarchyAssistantBinary
-            $script:calls -join ',' | Should -Be 'install,stop'
-            Should -Invoke Write-WinarchyWarn -Times 1 -Exactly
-        }
-    }
-
-    It 'leaves the running assistant alone when the download fails' {
-        InModuleScope Winarchy {
-            Set-Content $script:exe 'stale'
-            Mock Install-WinarchyAssistantRelease { $script:calls.Add('install'); throw [System.Net.Http.HttpRequestException]::new('offline') }
-            { Sync-WinarchyAssistantBinary } | Should -Throw -ExceptionType ([System.Net.Http.HttpRequestException])
-            $script:calls -join ',' | Should -Be 'install'
-        }
-    }
-}
-
-Describe 'Update-WinarchyAssistant' {
-    BeforeEach {
-        $repo = Join-Path $TestDrive ('update-assistant-' + [guid]::NewGuid())
-        New-Item -ItemType Directory -Path (Join-Path $repo 'state') -Force | Out-Null
-        InModuleScope Winarchy -Parameters @{ Repo = $repo } {
-            param($Repo)
-            $script:repo = $Repo
-            Set-Content (Join-Path $Repo 'versions.lock.toml') "[assistant]`nsha256 = `"$('0' * 64)`""
-            Mock Get-WinarchyRoot { $script:repo }
-            Mock Get-WinarchyStateDir { Join-Path $script:repo 'state' }
-            Mock Test-WinarchyAssistantRunning { $false }
-            Mock Stop-WinarchyAssistant { }
-            Mock Start-WinarchyAssistant { }
-            Mock Install-WinarchyAssistantRelease { }
-            Mock Write-WinarchyWarn { }
-        }
-    }
-
-    It 'installs only once the assistant is enabled' {
-        InModuleScope Winarchy {
-            Update-WinarchyAssistant
-            Should -Invoke Install-WinarchyAssistantRelease -Times 0 -Exactly
-            Set-Content (Join-Path $script:repo 'state\assistant.enabled') '1'
-            Update-WinarchyAssistant
-            Should -Invoke Install-WinarchyAssistantRelease -Times 1 -Exactly
-            Should -Invoke Write-WinarchyWarn -Times 0 -Exactly
-        }
-    }
-
-    It 'only warns when the sync fails' {
-        InModuleScope Winarchy {
-            Set-Content (Join-Path $script:repo 'state\assistant.enabled') '1'
-            Mock Install-WinarchyAssistantRelease { throw 'offline' }
-            { Update-WinarchyAssistant } | Should -Not -Throw
-            Should -Invoke Install-WinarchyAssistantRelease -Times 1 -Exactly
-            Should -Invoke Write-WinarchyWarn -Times 1 -Exactly
+            $gone = 'state\assistant\venv', 'state\bin\winarchy-assistant.exe', 'state\assistant.enabled', 'state\assistant-session-1'
+            foreach ($path in $gone + 'state\bin\winarchy-shell.exe', 'state\lang') { New-Item -ItemType File -Path (Join-Path $Repo $path) -Force | Out-Null }
+            $local = $env:LOCALAPPDATA
+            try {
+                $env:LOCALAPPDATA = Join-Path $Repo 'local'
+                New-Item -ItemType File -Path (Join-Path $env:LOCALAPPDATA 'Winarchy\assistant-session.bin') -Force | Out-Null
+                Remove-WinarchyAssistant
+                foreach ($path in $gone + 'state\assistant', 'local\Winarchy\assistant-session.bin') { Join-Path $Repo $path | Should -Not -Exist }
+                foreach ($path in 'state\bin\winarchy-shell.exe', 'state\lang') { Join-Path $Repo $path | Should -Exist }
+                Should -Invoke Write-WinarchyInfo -ParameterFilter { "$Message$args" -match 'Revoke' }
+                Remove-WinarchyAssistant
+                Should -Invoke Write-WinarchyWarn -Times 0 -Exactly
+            }
+            finally { $env:LOCALAPPDATA = $local }
         }
     }
 }
@@ -5805,7 +5633,7 @@ Describe 'Floating apps already open' {
 
 Describe 'Session process isolation' {
     It '<Subject> resolves only its recorded process with <Case>' -ForEach @(
-        foreach ($subject in 'shell', 'assistant') {
+        foreach ($subject in 'shell') {
             foreach ($case in 'valid', 'missing-file', 'malformed', 'missing-process', 'wrong-name', 'wrong-session') {
                 @{ Subject = $subject; Case = $case }
             }
@@ -5819,14 +5647,14 @@ Describe 'Session process isolation' {
             Mock Get-WinarchyCurrentLogonIdentity { '00000000000000ab-01dc000000000001' }
             $path = Join-Path $state "$Subject-session-$sessionId"
             if ($Case -ne 'missing-file') {
-                $content = if ($Subject -eq 'shell') { '4242|0|00000000000000ab-01dc000000000001' } else { '4242' }
+                $content = '4242|0|00000000000000ab-01dc000000000001'
                 if ($Case -eq 'malformed') { $content = 'not a PID' }
                 Set-Content $path -Value $content -NoNewline
             }
-            Mock Get-Process {} -ParameterFilter { $Name -in 'winarchy-shell', 'winarchy-assistant' }
+            Mock Get-Process {} -ParameterFilter { $Name -eq 'winarchy-shell' }
             Mock Get-Process {
                 if ($Case -ne 'missing-process') {
-                    $name = if ($Subject -eq 'shell') { 'winarchy-shell' } else { 'winarchy-assistant' }
+                    $name = 'winarchy-shell'
                     if ($Case -eq 'wrong-name') { $name = 'unrelated' }
                     $processSession = [Diagnostics.Process]::GetCurrentProcess().SessionId
                     if ($Case -eq 'wrong-session') { $processSession++ }
@@ -5834,7 +5662,7 @@ Describe 'Session process isolation' {
                 }
             } -ParameterFilter { $Id -eq 4242 }
 
-            $process = if ($Subject -eq 'shell') { Get-WinarchyShellProcess } else { Get-WinarchyAssistantProcess }
+            $process = Get-WinarchyShellProcess
 
             if ($Case -eq 'valid') { $process.Id | Should -Be 4242 }
             else { $process | Should -BeNullOrEmpty }
@@ -5842,7 +5670,7 @@ Describe 'Session process isolation' {
     }
 
     It '<Subject> migration lookup accepts only matching repo paths in its session with <Case>' -ForEach @(
-        foreach ($subject in 'shell', 'assistant') {
+        foreach ($subject in 'shell') {
             foreach ($case in 'installed', 'development', 'wrong-session', 'wrong-path', 'missing-path') {
                 @{ Subject = $subject; Case = $case }
             }
@@ -5852,11 +5680,6 @@ Describe 'Session process isolation' {
             param($Root, $Subject, $Case)
             Mock Resolve-Path { [pscustomobject]@{ Path = $Root } } -ParameterFilter { $Path -like '*\..\..\..' }
             $null = Get-WinarchyStateDir
-            Mock Get-CimInstance {
-                $binary = Join-Path $Root 'state\bin\winarchy-assistant.exe'
-                if ($Case -eq 'development') { $binary = Join-Path $Root 'assistant\target\release\winarchy-assistant.exe' }
-                [pscustomobject]@{ CommandLine = '"{0}" serve' -f $binary }
-            } -ParameterFilter { $ClassName -eq 'Win32_Process' -and $Filter -eq 'ProcessId = 4343' }
             Mock Get-Process {
                 $processSession = [Diagnostics.Process]::GetCurrentProcess().SessionId
                 if ($Case -eq 'wrong-session') { $processSession++ }
@@ -5865,129 +5688,18 @@ Describe 'Session process isolation' {
                 if ($Case -eq 'wrong-path') { $binary = Join-Path $Root "other\winarchy-$Subject.exe" }
                 if ($Case -eq 'missing-path') { $binary = $null }
                 [pscustomobject]@{ Id = 4343; ProcessName = "winarchy-$Subject"; SessionId = $processSession; Path = $binary }
-            } -ParameterFilter { $Name -in 'winarchy-shell', 'winarchy-assistant' }
+            } -ParameterFilter { $Name -eq 'winarchy-shell' }
 
-            $process = if ($Subject -eq 'shell') { Get-WinarchyShellProcess } else { Get-WinarchyAssistantProcess }
+            $process = Get-WinarchyShellProcess
 
             if ($Case -in 'installed', 'development') { $process.Id | Should -Be 4343 }
             else { $process | Should -BeNullOrEmpty }
         }
     }
 
-    It 'assistant migration requires an initial serve command with <Case>' -ForEach @(
-        @{ Case = 'serve'; Command = 'serve'; Expected = $true }
-        @{ Case = 'serve-with-options'; Command = 'serve --verbose'; Expected = $true }
-        @{ Case = 'login'; Command = 'login'; Expected = $false }
-        @{ Case = 'ask'; Command = 'ask serve'; Expected = $false }
-        @{ Case = 'ask-with-quoted-serve-text'; Command = 'ask --prompt "{exe}" serve'; Expected = $false }
-        @{ Case = 'serve-prefix'; Command = 'server'; Expected = $false }
-        @{ Case = 'missing-command-line'; Command = $null; Expected = $false }
-        @{ Case = 'unavailable-cim'; Command = 'serve'; Expected = $false }
-    ) {
-        InModuleScope Winarchy -Parameters @{ Root = (Join-Path $TestDrive "assistant-command-$Case"); Case = $Case; Command = $Command; Expected = $Expected } {
-            param($Root, $Case, $Command, $Expected)
-            Mock Resolve-Path { [pscustomobject]@{ Path = $Root } } -ParameterFilter { $Path -like '*\..\..\..' }
-            $null = Get-WinarchyStateDir
-            Mock Get-Process {
-                [pscustomobject]@{ Id = 4343; ProcessName = 'winarchy-assistant'; SessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId; Path = (Join-Path $Root 'state\bin\winarchy-assistant.exe') }
-            } -ParameterFilter { $Name -eq 'winarchy-assistant' }
-            Mock Get-CimInstance {
-                if ($Case -eq 'unavailable-cim') { throw 'CIM unavailable' }
-                $binary = Join-Path $Root 'state\bin\winarchy-assistant.exe'
-                $line = if ($null -ne $Command) { '"{0}" {1}' -f $binary, $Command.Replace('{exe}', $binary) } else { $null }
-                [pscustomobject]@{ CommandLine = $line }
-            } -ParameterFilter { $ClassName -eq 'Win32_Process' -and $Filter -eq 'ProcessId = 4343' }
-
-            $process = Get-WinarchyAssistantProcess
-
-            if ($Expected) { $process.Id | Should -Be 4343 }
-            else { $process | Should -BeNullOrEmpty }
-        }
-    }
-
-    It 'assistant startup handles a legacy candidate classified as <Case>' -ForEach @(
-        @{ Case = 'unavailable-cim'; Command = $null; Reject = $true; Launch = $false }
-        @{ Case = 'null-command'; Command = $null; Reject = $true; Launch = $false }
-        @{ Case = 'empty-command'; Command = ''; Reject = $true; Launch = $false }
-        @{ Case = 'whitespace-command'; Command = '   '; Reject = $true; Launch = $false }
-        @{ Case = 'serve-quoted'; Command = '"{exe}" serve'; Reject = $false; Launch = $false }
-        @{ Case = 'ask-quoted'; Command = '"{exe}" ask'; Reject = $false; Launch = $true }
-        @{ Case = 'login-quoted'; Command = '"{exe}" login'; Reject = $false; Launch = $true }
-        @{ Case = 'logout-quoted'; Command = '"{exe}" logout'; Reject = $false; Launch = $true }
-        @{ Case = 'status-quoted'; Command = '"{exe}" status'; Reject = $false; Launch = $true }
-        @{ Case = 'levels-quoted'; Command = '"{exe}" levels'; Reject = $false; Launch = $true }
-        @{ Case = 'listen-quoted'; Command = '"{exe}" listen'; Reject = $false; Launch = $true }
-        @{ Case = 'serve-unquoted'; Command = '{exe} serve'; Reject = $false; Launch = $false }
-        @{ Case = 'ask-unquoted'; Command = '{exe} ask'; Reject = $false; Launch = $true }
-        @{ Case = 'login-unquoted'; Command = '{exe} login'; Reject = $false; Launch = $true }
-        @{ Case = 'logout-unquoted'; Command = '{exe} logout'; Reject = $false; Launch = $true }
-        @{ Case = 'status-unquoted'; Command = '{exe} status'; Reject = $false; Launch = $true }
-        @{ Case = 'levels-unquoted'; Command = '{exe} levels'; Reject = $false; Launch = $true }
-        @{ Case = 'listen-unquoted'; Command = '{exe} listen'; Reject = $false; Launch = $true }
-        @{ Case = 'unknown-command'; Command = '"{exe}" dance'; Reject = $true; Launch = $false }
-        @{ Case = 'malformed-path'; Command = '"{exe} serve'; Reject = $true; Launch = $false }
-        @{ Case = 'path-suffix'; Command = '"{exe}extra" serve'; Reject = $true; Launch = $false }
-        @{ Case = 'missing-argument'; Command = '"{exe}"'; Reject = $true; Launch = $false }
-        @{ Case = 'serve-prefix'; Command = '"{exe}" server'; Reject = $true; Launch = $false }
-    ) {
-        InModuleScope Winarchy -Parameters @{ Root = (Join-Path $TestDrive "assistant-start-$Case"); Case = $Case; Command = $Command; Reject = $Reject; Launch = $Launch } {
-            param($Root, $Case, $Command, $Reject, $Launch)
-            Mock Resolve-Path { [pscustomobject]@{ Path = $Root } } -ParameterFilter { $Path -like '*\..\..\..' }
-            $state = Get-WinarchyStateDir
-            New-Item -ItemType Directory -Path (Join-Path $state 'bin') -Force | Out-Null
-            $binary = Join-Path $state 'bin\winarchy-assistant.exe'
-            Set-Content $binary -Value 'fixture' -NoNewline
-            Mock Get-Process {
-                [pscustomobject]@{ Id = 4343; ProcessName = 'winarchy-assistant'; SessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId; Path = $binary }
-            } -ParameterFilter { $Name -eq 'winarchy-assistant' }
-            Mock Get-CimInstance {
-                if ($Case -eq 'unavailable-cim') { throw 'CIM unavailable' }
-                $line = if ($null -eq $Command) { $null } else { $Command.Replace('{exe}', $binary) }
-                [pscustomobject]@{ CommandLine = $line }
-            } -ParameterFilter { $ClassName -eq 'Win32_Process' -and $Filter -eq 'ProcessId = 4343' }
-            Mock Start-Process {}
-            Mock Stop-Process {}
-            $previousRoot = $env:WINARCHY_ROOT
-            try {
-                if ($Reject) {
-                    { Start-WinarchyAssistant } | Should -Throw 'Cannot safely start the assistant while a same-session process cannot be classified; retry after Windows process query access is restored.'
-                } else { Start-WinarchyAssistant }
-                if ($Launch) {
-                    Should -Invoke Start-Process -Exactly -Times 1 -ParameterFilter { $FilePath -eq $binary -and $ArgumentList -eq 'serve' -and $WindowStyle -eq 'Hidden' }
-                } else { Should -Invoke Start-Process -Times 0 }
-                Should -Invoke Stop-Process -Times 0
-            } finally { $env:WINARCHY_ROOT = $previousRoot }
-        }
-    }
-
-    It 'assistant does not use migration fallback when its PID file has <_>' -ForEach 'malformed', 'missing-process', 'wrong-name', 'wrong-session' {
-        InModuleScope Winarchy -Parameters @{ Root = (Join-Path $TestDrive "assistant-no-fallback-$_"); Case = $_ } {
-            param($Root, $Case)
-            Mock Resolve-Path { [pscustomobject]@{ Path = $Root } } -ParameterFilter { $Path -like '*\..\..\..' }
-            $state = Get-WinarchyStateDir
-            $sessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId
-            $content = if ($Case -eq 'malformed') { 'invalid' } else { '4242' }
-            Set-Content (Join-Path $state "assistant-session-$sessionId") -Value $content -NoNewline
-            Mock Get-Process {
-                if ($Case -ne 'missing-process') {
-                    $name = if ($Case -eq 'wrong-name') { 'unrelated' } else { 'winarchy-assistant' }
-                    $processSession = [Diagnostics.Process]::GetCurrentProcess().SessionId
-                    if ($Case -eq 'wrong-session') { $processSession++ }
-                    [pscustomobject]@{ Id = 4242; ProcessName = $name; SessionId = $processSession }
-                }
-            } -ParameterFilter { $Id -eq 4242 }
-            Mock Get-Process {
-                [pscustomobject]@{ Id = 4343; ProcessName = 'winarchy-assistant'; SessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId; Path = (Join-Path $Root 'state\bin\winarchy-assistant.exe') }
-            } -ParameterFilter { $Name -eq 'winarchy-assistant' }
-
-            Get-WinarchyAssistantProcess | Should -BeNullOrEmpty
-            Should -Invoke Get-Process -ParameterFilter { $Name -eq 'winarchy-assistant' } -Times 0
-        }
-    }
-
     It 'AHK migration discovery enumerates PIDs and checks session name and executable path' {
         $ahk = Get-Content (Join-Path $script:Root 'config\ahk\winarchy.ahk') -Raw
-        $lookup = [regex]::Match($ahk, '(?ms)^FindSessionProcessPid\(exeName, paths, commandArg := ''''\) \{.*?^\}').Value
+        $lookup = [regex]::Match($ahk, '(?ms)^FindSessionProcessPid\(exeName, paths\) \{.*?^\}').Value
         $lookup | Should -Match ([regex]::Escape("DllCall('Psapi.dll\EnumProcesses'"))
         $lookup | Should -Match ([regex]::Escape("pid := NumGet(pids, (A_Index - 1) * 4, 'uint')"))
         $lookup | Should -Match "ProcessIdToSessionId[^\r\n]*candidateSession != sessionId"
@@ -5995,35 +5707,6 @@ Describe 'Session process isolation' {
         $lookup | Should -Match ([regex]::Escape('path := StrLower(ProcessGetPath(pid))'))
         $lookup | Should -Match '(?s)for candidatePath in paths\s+if path = StrLower\(candidatePath\) \{\s+matchesPath := true'
         $lookup | Should -Match '(?s)if !matchesPath\s+continue'
-    }
-
-    It 'AHK command filtering requires the initial command argument and its boundary' {
-        $ahk = Get-Content (Join-Path $script:Root 'config\ahk\winarchy.ahk') -Raw
-        $lookup = [regex]::Match($ahk, '(?ms)^FindSessionProcessPid\(.*?^\}').Value
-        $lookup | Should -Match ([regex]::Escape('if commandArg {'))
-        $lookup | Should -Match ([regex]::Escape('commandKind := GetAssistantCommandKind(path, commandLine)'))
-        $lookup | Should -Match '(?s)if \(commandKind = ''unknown''\)\s+return -1'
-        $lookup | Should -Match '(?s)if \(commandKind != commandArg\)\s+continue'
-        $classifier = [regex]::Match($ahk, '(?ms)^GetAssistantCommandKind\(path, commandLine\) \{.*?^\}').Value
-        $classifier | Should -Match ([regex]::Escape('SubStr(commandLine, 1, StrLen(quotedPath)) = quotedPath'))
-        $classifier | Should -Match ([regex]::Escape('SubStr(commandLine, 1, StrLen(path)) = path'))
-        $classifier | Should -Match ([regex]::Escape("SubStr(commandLine, offset + 1, 1)"))
-        $classifier | Should -Match '(?s)if \(argument = ''serve''\)\s+return ''serve'''
-        foreach ($command in 'ask', 'login', 'logout', 'status', 'levels', 'listen') {
-            $classifier | Should -Match ([regex]::Escape("argument = '$command'"))
-        }
-        $classifier | Should -Match "return 'cli'"
-        $classifier | Should -Match "return 'unknown'"
-    }
-
-    It 'AHK leaves an unclassifiable assistant alive and suppresses daemon startup' {
-        $ahk = Get-Content (Join-Path $script:Root 'config\ahk\winarchy.ahk') -Raw
-        $lookup = [regex]::Match($ahk, '(?ms)^FindSessionProcessPid\(.*?^\}').Value
-        $lookup | Should -Match '(?s)catch \{\s+return -1'
-        $lookup | Should -Match '(?s)if \(commandLine = ''''\)\s+return -1'
-        $startup = [regex]::Match($ahk, '(?ms)^if FileExist[^\r\n]*assistant\.enabled[^\r\n]*\{.*?^\}').Value
-        $startup | Should -Match '(?s)if legacyPid > 0 \{\s+try \{\s+ProcessClose\(legacyPid\)'
-        $startup | Should -Match '(?s)if \(assistantCandidate = 0\) \{\s+for exe.*?Run\.Bind\('
     }
 
     It 'AHK shell migration discovery is limited to an absent session status file' {
@@ -6034,28 +5717,15 @@ Describe 'Session process isolation' {
         [regex]::Matches($lookup, 'FindSessionProcessPid\(').Count | Should -Be 1
     }
 
-    It 'AHK assistant startup stops a repo legacy process before launching its replacement' {
+    It 'AHK never falls back to an unsuffixed shell pipe' {
         $ahk = Get-Content (Join-Path $script:Root 'config\ahk\winarchy.ahk') -Raw
-        $startup = [regex]::Match($ahk, '(?ms)^if FileExist[^\r\n]*assistant\.enabled[^\r\n]*\{.*?^\}').Value
-        $startup | Should -Match ([regex]::Escape("legacyPid := !FileExist(AssistantPidFile) ? FindSessionProcessPid('winarchy-assistant.exe', [RepoRoot '\state\bin\winarchy-assistant.exe', RepoRoot '\assistant\target\release\winarchy-assistant.exe'], 'serve') : 0"))
-        $startup | Should -Match '(?s)if legacyPid > 0 \{.*?ProcessClose\(legacyPid\).*?ProcessWaitClose\(legacyPid, 1\).*?assistantCandidate := !GetAssistantPid\(\) \? FindSessionProcessPid\(.*?if \(assistantCandidate = 0\) \{.*?Run\.Bind\('
-        [regex]::Matches($startup, "FindSessionProcessPid\('winarchy-assistant\.exe', [^\r\n]*?\], 'serve'\)").Count | Should -Be 2
-        $startup | Should -Not -Match ([regex]::Escape('\\.\pipe\winarchy-assistant'))
+        $ahk | Should -Not -Match (([regex]::Escape('\\.\pipe\winarchy-shell')) + '[''"]')
     }
 
-    It 'AHK never falls back to unsuffixed shell or assistant pipes' {
-        $ahk = Get-Content (Join-Path $script:Root 'config\ahk\winarchy.ahk') -Raw
-        foreach ($name in 'shell', 'assistant') {
-            $ahk | Should -Not -Match (([regex]::Escape("\\.\pipe\winarchy-$name")) + '[''"]')
-        }
-        $ahk | Should -Match ([regex]::Escape('if FileExist(StateDir "\assistant.enabled") && !GetAssistantPid()'))
-    }
-
-    It 'AHK routes both command pipes through the current session' {
+    It 'AHK routes the shell pipe through the current session' {
         $ahk = Get-Content (Join-Path $script:Root 'config\ahk\winarchy.ahk') -Raw
         $ahk | Should -Match ([regex]::Escape("DllCall('ProcessIdToSessionId', 'uint', DllCall('GetCurrentProcessId'), 'uint*', &sessionId"))
         $ahk | Should -Match ([regex]::Escape("pipeName := '\\.\pipe\winarchy-shell-' sessionId"))
-        $ahk | Should -Match ([regex]::Escape("FileOpen('\\.\pipe\winarchy-assistant-' sessionId, 'w')"))
     }
 
     It 'AHK CustomShell bridge finishes before services stop' {
@@ -7259,7 +6929,7 @@ Describe 'Get-WinarchyNoticeText' {
 
     It 'has the Spanish of every warning the menu can raise' {
         $env:WINARCHY_LANG = 'es'
-        $missing = foreach ($name in 'AppRules', 'Assistant', 'Backgrounds', 'Bar', 'CodingAgent', 'GameMode', 'I18n', 'LockScreen', 'MonitorHealth', 'Shell', 'ThemeEngine', 'WindowPlacement', 'WindowSlots') {
+        $missing = foreach ($name in 'AppRules', 'Backgrounds', 'Bar', 'CodingAgent', 'GameMode', 'I18n', 'LockScreen', 'MonitorHealth', 'Shell', 'ThemeEngine', 'WindowPlacement', 'WindowSlots') {
             $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $script:Root "module\Winarchy\Private\$name.ps1"), [ref]$null, [ref]$null)
             $calls = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -in 'Write-WinarchyWarn', 'Write-WinarchyErr', 'Send-WinarchyNotice' }, $true)
             foreach ($call in $calls) {
@@ -7287,7 +6957,6 @@ Describe 'winarchy lang' {
         Mock -ModuleName Winarchy Get-WinarchyStateDir { $state }.GetNewClosure()
         Mock -ModuleName Winarchy Get-UICulture { [cultureinfo]'en-US' }
         Mock -ModuleName Winarchy Sync-WinarchyPalette { }
-        Mock -ModuleName Winarchy Update-WinarchyAssistantLanguage { }
         Mock -ModuleName Winarchy Write-WinarchyWarn { }
     }
     AfterEach { $env:WINARCHY_LANG = $script:PriorLang }
@@ -7300,12 +6969,6 @@ Describe 'winarchy lang' {
         Join-Path $script:LangState 'lang' | Should -Not -Exist
         InModuleScope Winarchy { Get-WinarchyUiLanguage } | Should -Be 'en'
         Should -Invoke -ModuleName Winarchy Sync-WinarchyPalette -Times 2 -Exactly
-        Should -Invoke -ModuleName Winarchy Update-WinarchyAssistantLanguage -Times 2 -Exactly
-    }
-
-    It 'leaves the assistant alone when the language shown does not change' {
-        Invoke-Winarchy lang en 6> $null
-        Should -Invoke -ModuleName Winarchy Update-WinarchyAssistantLanguage -Times 0 -Exactly
     }
 
     It 'rejects any other language without touching the saved one' {
@@ -7323,41 +6986,6 @@ Describe 'winarchy lang' {
     It 'treats a damaged file as automatic' {
         Set-Content (Join-Path $script:LangState 'lang') 'xx'
         InModuleScope Winarchy { Get-WinarchyLanguageSetting } | Should -Be 'auto'
-    }
-}
-
-Describe 'the assistant follows the language' {
-    BeforeEach {
-        $state = $script:VoiceState = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
-        $null = New-Item -ItemType Directory -Path $script:VoiceState
-        Set-Content (Join-Path $script:VoiceState 'assistant.enabled') '1'
-        Mock -ModuleName Winarchy Get-WinarchyStateDir { $state }.GetNewClosure()
-        Mock -ModuleName Winarchy Test-WinarchyAssistantRunning { $true }
-        Mock -ModuleName Winarchy Test-WinarchyElevated { $false }
-        Mock -ModuleName Winarchy Stop-WinarchyAssistant { }
-        Mock -ModuleName Winarchy Start-WinarchyAssistant { }
-        Mock -ModuleName Winarchy Write-WinarchyWarn { }
-    }
-
-    It 'gets the voice and then restarts it' {
-        Mock -ModuleName Winarchy Install-WinarchyAssistantVoice { }
-        InModuleScope Winarchy { Update-WinarchyAssistantLanguage }
-        Should -Invoke -ModuleName Winarchy Install-WinarchyAssistantVoice -Times 1 -Exactly
-        Should -Invoke -ModuleName Winarchy Start-WinarchyAssistant -Times 1 -Exactly
-    }
-
-    It 'keeps the running one when the voice cannot be downloaded' {
-        Mock -ModuleName Winarchy Install-WinarchyAssistantVoice { throw 'offline' }
-        InModuleScope Winarchy { Update-WinarchyAssistantLanguage }
-        Should -Invoke -ModuleName Winarchy Stop-WinarchyAssistant -Times 0 -Exactly
-        Should -Invoke -ModuleName Winarchy Write-WinarchyWarn -Times 1 -Exactly
-    }
-
-    It 'does nothing when the assistant is not enabled' {
-        Remove-Item (Join-Path $script:VoiceState 'assistant.enabled')
-        Mock -ModuleName Winarchy Install-WinarchyAssistantVoice { }
-        InModuleScope Winarchy { Update-WinarchyAssistantLanguage }
-        Should -Invoke -ModuleName Winarchy Install-WinarchyAssistantVoice -Times 0 -Exactly
     }
 }
 

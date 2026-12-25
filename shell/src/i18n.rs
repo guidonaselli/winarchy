@@ -28,10 +28,6 @@ macro_rules! messages {
 }
 
 messages! {
-    Listening => ("Listening", "Escuchando"),
-    Thinking => ("Thinking", "Pensando"),
-    Speaking => ("Speaking", "Hablando"),
-    Error => ("Error", "Error"),
     Vol => ("VOL", "VOL"),
     Bri => ("BRI", "BRI"),
     MuteOsd => ("MUTE", "SILENCIO"),
@@ -334,7 +330,5 @@ mod tests {
         for k in K::ALL {
             assert!(!t_in(*k, Lang::En).is_empty() && !t_in(*k, Lang::Es).is_empty(), "{k:?}");
         }
-        assert_eq!(t_in(K::Speaking, Lang::Es), "Hablando");
-        assert_eq!(t_in(K::Speaking, Lang::En), "Speaking");
     }
 }

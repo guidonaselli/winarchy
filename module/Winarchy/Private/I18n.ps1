@@ -23,18 +23,19 @@ function Set-WinarchyLanguage {
     else { Set-WinarchyFileAtomic -Path $path -Value $Language }
     if ($env:WINARCHY_LANG) { Write-WinarchyWarn "The WINARCHY_LANG environment variable ($env:WINARCHY_LANG) wins over this setting; remove it to use this one." }
     Sync-WinarchyPalette
-    if ((Get-WinarchyUiLanguage) -ne $before) { Update-WinarchyAssistantLanguage }
 }
 
 # Los avisos que el CLI manda a la isla; la terminal queda en inglés. `*` es lo variable, `$1`, `$2`… en el mismo orden.
 $script:WinarchyNoticesEs = [ordered]@{
     'komorebi keeps ignoring removed rules until it restarts (details: winarchy logs).' = 'komorebi sigue ignorando las reglas quitadas hasta que se reinicie (detalle: winarchy logs).'
     'No [[*]] * = "*" in rules.toml.' = 'No hay [[$1]] $2 = "$3" en rules.toml.'
+    'Could not stop the old voice assistant (*).' = 'No se pudo detener el asistente de voz anterior ($1).'
+    'Could not delete *. Delete it by hand.' = 'No se pudo borrar $1. Borralo a mano.'
+    'The voice assistant is no longer part of Winarchy: its files were removed.' = 'El asistente de voz ya no es parte de Winarchy: sus archivos se borraron.'
+    'Revoke its access in ChatGPT Settings.' = 'Revocá su acceso en la configuración de ChatGPT.'
+    'Its speech model (1.6 GB) is in a cache other apps share; delete it if nothing else uses it: *' = 'Su modelo de voz (1,6 GB) está en una caché que comparten otras aplicaciones; borralo si ninguna más lo usa: $1'
     'Could not write the placement index: *' = 'No se pudo escribir el índice de ubicaciones: $1'
     'Could not fetch ASC: *' = 'No se pudieron descargar las reglas de la comunidad: $1'
-    'The assistant was updated and stopped. Start it from a non-admin terminal: winarchy assistant on' = 'El asistente se actualizó y quedó detenido. Inicialo desde una terminal sin administrador: winarchy assistant on'
-    'Could not update the assistant (*). Retry later with: winarchy assistant on' = 'No se pudo actualizar el asistente ($1). Reintentá con: winarchy assistant on'
-    'The assistant keeps its previous language (*). Retry with: winarchy assistant on' = 'El asistente sigue en el idioma anterior ($1). Reintentá con: winarchy assistant on'
     'No preview for ''*'': *' = 'Sin vista previa de «$1»: $2'
     'Theme ''*'' ships no backgrounds.' = 'El tema «$1» no incluye fondos.'
     'No theme applied yet.' = 'Todavía no hay un tema aplicado.'

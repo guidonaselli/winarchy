@@ -156,7 +156,7 @@ if ($WithYasb -and -not (Test-Path (Join-Path (Get-WinarchyStateDir) 'bar'))) {
 }
 Initialize-WinarchyBar
 Update-WinarchyUwphost
-Update-WinarchyAssistant
+Remove-WinarchyAssistant
 Update-WinarchyFiles
 Update-WinarchyIndex
 Update-WinarchyCli

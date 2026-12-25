@@ -40,7 +40,7 @@ function global:komorebic { Write-Leak "komorebic $args" }
 Import-Module C:\pester\Pester.psd1
 # señuelos con los nombres de procesos del escritorio: alguno muerto delata un test que mata de verdad
 New-Item -ItemType Directory -Path C:\decoy -Force | Out-Null
-$decoys = foreach ($name in 'wezterm-gui', 'komorebi', 'winarchy-shell', 'Flow.Launcher', 'yasb', 'AutoHotkey64', 'ShareX', 'PowerToys', 'winarchy-assistant', 'pwsh') {
+$decoys = foreach ($name in 'wezterm-gui', 'komorebi', 'winarchy-shell', 'Flow.Launcher', 'yasb', 'AutoHotkey64', 'ShareX', 'PowerToys', 'pwsh') {
     Copy-Item "$env:SystemRoot\System32\PING.EXE" "C:\decoy\$name.exe"
     $p = Start-Process "C:\decoy\$name.exe" -ArgumentList '-t', '127.0.0.1' -WindowStyle Hidden -PassThru
     $null = $p.Handle

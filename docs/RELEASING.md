@@ -19,12 +19,12 @@ El orden importa: `install.ps1`, `boot.ps1` y los comandos de cada componente ba
 `releases/download/vX.Y.Z/<exe>` (X.Y.Z = `ModuleVersion`), así que los assets tienen que
 estar publicados antes de probar la instalación y antes de mover `release`.
 
-1. **Binarios**: bajar los artefactos `winarchy-shell`, `winarchy-assistant`, `winarchy-uwphost`,
-   `winarchy-files`, `winarchy-index` y `winarchy-cli` (`winarchy.exe`) de una corrida verde del CI. Cada release adjunta los seis, cambien o no.
+1. **Binarios**: bajar los artefactos `winarchy-shell`, `winarchy-uwphost`,
+   `winarchy-files`, `winarchy-index` y `winarchy-cli` (`winarchy.exe`) de una corrida verde del CI. Cada release adjunta los cinco, cambien o no.
    Los builds no son reproducibles: se suben exactamente los archivos cuyo hash se fijó, y sus
    fuentes no pueden haber cambiado entre esa corrida y el commit que se taggea.
 2. **Bump** de `ModuleVersion` en `Winarchy.psd1` (semver: MAJOR.MINOR.PATCH) y
-   `Get-FileHash -Algorithm SHA256` de cada binario en `[shell]`, `[assistant]`, `[uwphost]`,
+   `Get-FileHash -Algorithm SHA256` de cada binario en `[shell]`, `[uwphost]`,
    `[files]`, `[index]` y `[cli]` de `versions.lock.toml`. Commit en `main`.
 3. **Checks en verde**: `.\tests\Invoke-WinarchyChecks.ps1` (parseo + Pester + clippy y tests de cada crate). Es lo mismo
    que corre CI; una release no sale con el gate en rojo.
@@ -50,7 +50,7 @@ estar publicados antes de probar la instalación y antes de mover `release`.
    versión que `update --self` todavía no trae.
 9. **Verificar lo publicado**: `-Scenario published` corre el one-liner real contra GitHub.
 
-`winarchy assistant on`, `winarchy uwphost on`, `winarchy index on` y `winarchy files` bajan su binario del Release
+`winarchy uwphost on`, `winarchy index on` y `winarchy files` bajan su binario del Release
 y lo verifican contra el hash. El de Files deja el anterior como `winarchy-files.exe.prev`;
 `winarchy files --rollback` los intercambia. `winarchy.exe` lo baja `install.ps1` a `bin\`; si falta o no coincide, atiende `winarchy.cmd`.
 

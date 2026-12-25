@@ -82,7 +82,7 @@ $first = foreach ($log in 'shell-boot.log.1', 'shell-boot.log') {
         ForEach-Object { [DateTimeOffset]::FromUnixTimeSeconds([long]$matches[1]).LocalDateTime }
 }
 Add-Mark 'shell' ($first | Where-Object { $_ -ge $logon.AddSeconds(-1) } | Select-Object -First 1)
-foreach ($name in 'AutoHotkey64', 'winarchy-assistant', 'komorebi') { Add-Mark $name ($all | Where-Object ProcessName -eq $name | Sort-Object StartTime | Select-Object -First 1).StartTime }
+foreach ($name in 'AutoHotkey64', 'komorebi') { Add-Mark $name ($all | Where-Object ProcessName -eq $name | Sort-Object StartTime | Select-Object -First 1).StartTime }
 $started = Get-Content (Join-Path $root 'state\session-autostart.log') -ErrorAction SilentlyContinue | Where-Object { $_ -match '^(\S+) started:' } | ForEach-Object { [datetime]$matches[1] } | Where-Object { $_ -ge $logon -and $_ -lt $logon.AddMinutes(5) }
 Add-Mark 'first startup app' ($started | Select-Object -First 1)
 Add-Mark 'last startup app' ($started | Select-Object -Last 1)
