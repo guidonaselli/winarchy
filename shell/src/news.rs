@@ -327,6 +327,8 @@ pub fn toggle(mon: (i32, i32, i32, i32), bottom: bool, scale: f32, theme: &Theme
         (p.mon, p.bottom, p.resizing) = (mon, bottom, false);
         p.width = clamp_width(std::fs::read_to_string(width_file(state)).ok().and_then(|w| w.trim().parse().ok()).unwrap_or(WIDTH_DIP));
         p.rect = place(mon, bottom, theme.dock, scale, p.width);
+        // lo que entra en este monitor, para que ensanchar y angostar partan de lo que se ve
+        p.width = (p.rect.w as f32 / scale).round() as i32;
         p.open = true;
         p.opened_at = std::time::Instant::now();
         // el alcance y el tema siguen siendo los de la última vez
