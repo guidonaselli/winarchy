@@ -95,12 +95,26 @@ Same machine, in normal use:
 | | Median |
 |---|---|
 | `winarchy theme set`, end to end | 1.36 s (1.16-1.90) |
-| `winarchy doctor` | 263 ms (242-275) |
-| `winarchy theme list` | 23 ms |
+| `winarchy doctor` | 230 ms (212-250) |
+| `winarchy theme list` | 22 ms (20-25) |
 | Menu, from the hotkey to the window | 24 ms (22-40) |
-| Terminal, from launch to the first prompt | 494 ms |
+| Terminal, from launch to the first prompt | 509 ms (496-529) |
 
-PowerShell alone, without a profile, takes 260-310 ms of the terminal time. One earlier menu run did not open it within 3 s; it did not happen again and the cause is unknown.
+PowerShell alone, without a profile, takes 213-310 ms of the terminal time, depending on the load. One earlier menu run did not open it within 3 s; it did not happen again and the cause is unknown.
+
+### Sign-in
+
+Last sign-in after a restart, session shell mode, seconds after Windows accepts the password:
+
+| | Two restarts |
+|---|---|
+| AutoHotkey (hotkeys) | under 0.1 s |
+| Shell (bar, dock, desktop) | 4.5-4.9 s |
+| komorebi (tiling) | 6.0-6.3 s |
+| First startup app | 11.5-11.9 s |
+| Last startup app | 13.5-13.9 s |
+
+In the trace, Windows launches the session shell about 5 s after sign-in; what it does before that is outside Winarchy.
 
 ## Hot-path microbenchmarks
 
@@ -128,7 +142,7 @@ tick, new window), never on an idle frame.
   match. In this session Explorer was still running for the files it hosts.
 - The shell figures come from one live session, not a controlled machine. The CPU number is the
   average over the window, so it moves with what the user is doing.
-- Sign-in time, frame time through GDI/DWM and behavior under mixed-DPI hotplug were not
+- Frame time through GDI/DWM and behavior under mixed-DPI hotplug were not
   measured. They need a harness that drives a clean session; `tests/sandbox/` is the place for it.
 
 ## Windows Sandbox: before and after installing (coexistence mode)
