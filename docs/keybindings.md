@@ -52,7 +52,7 @@ longer installs, updates or configures Flow beyond its theme.
 | `SUPER+C` | Copy |
 | `SUPER+V` | Paste |
 | `SUPER+X` | Cut |
-| `SUPER+Ctrl+V` | Clipboard history (Windows' own Win+V panel) |
+| `SUPER+Ctrl+V` | Clipboard history: Windows' own `Win+V` panel, or the shell's menu in the session shell |
 
 In WezTerm and Windows Terminal, copy and paste send `Ctrl+Shift+C` / `Ctrl+Shift+V`,
 so `Ctrl+C` still interrupts.
@@ -173,7 +173,7 @@ Magnifier, on-screen keyboard).
 | `SUPER+Ctrl+Shift+L` | Lock the container so new windows do not displace it |
 | `SUPER+Ctrl+F` | Switch between the tiling and floating layers |
 | `SUPER+Ctrl+I` | Keep the machine awake (toggle) |
-| `SUPER+Ctrl+E` | Emoji picker |
+| `SUPER+Ctrl+E` | Emoji picker: Windows' own, or the shell's menu in the session shell |
 
 ## Terminal (WezTerm, internal — not global hotkeys)
 WezTerm registers **no** global hotkeys: AHK stays the sole owner of those. Everything
@@ -217,7 +217,7 @@ the `SUPER+K` overlay under "User", or under your own `; --- Section ---` header
 
 ## Reserved by Windows (not overridden)
 - `Win+L` — lock (not interceptable; design decision).
-- `Win+V` is overridden by universal paste; the native clipboard history moved to `SUPER+Ctrl+V`.
+- `Win+V` is overridden by universal paste; the clipboard history moved to `SUPER+Ctrl+V`.
 - Game Bar keeps `Win+G`; game mode does not suspend hotkeys.
 
 ## Elevated windows (known limit)

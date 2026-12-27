@@ -20,6 +20,14 @@ What the shell draws and owns when Explorer is gone:
   toasts still reach the panel, balloons are discarded. While the panel is open no popup covers it (a tray balloon
   waits until it closes), and a notification whose app cannot be opened stays in the list.
 - **Volume keys** (`Volume_Up/Down/Mute`) through AutoHotkey, with the volume OSD in the island.
+- **Volume panel** (click the speaker in the dock): the output device when there is more than one, the general volume
+  and one slider per app (up to six, the ones playing first). `←`/`→` move the chosen one, `Enter` or a click on its
+  name mutes it. If Windows refuses to switch the output, the sound settings open instead.
+- **Emoji picker and clipboard history** (`Win+Ctrl+E`, `Win+Ctrl+V`): Windows' own panels need Explorer, so these are two
+  menus of the shell. The choice is written in the window that was in front; if another one took its place, or it runs as
+  administrator, nothing is written and a notice says why. The history is the one Windows keeps (`Settings > System >
+  Clipboard`; the menu offers to turn it on): Winarchy stores nothing, and what a password manager marks as private
+  is not in it. Emojis are searched by name in the language Winarchy uses, without skin tones.
 - **Run dialog** on `Win+Alt+R`.
 - **Files**, a native file manager in Rust (`files/`), is what `Win+E` opens when it is installed.
 

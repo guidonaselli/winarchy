@@ -266,45 +266,6 @@ pub fn spawn_weather(theme_path: PathBuf) {
     });
 }
 
-#[derive(Clone)]
-pub struct Media {
-    pub title: String,
-    pub artist: String,
-    pub playing: bool,
-}
-
-#[derive(Clone, Copy)]
-pub enum MediaCmd {
-    Prev,
-    Toggle,
-    Next,
-}
-
-fn media_session() -> Option<windows::Media::Control::GlobalSystemMediaTransportControlsSession> {
-    use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager as Mgr;
-    Mgr::RequestAsync().ok()?.get().ok()?.GetCurrentSession().ok()
-}
-
-// Sesión multimedia actual del sistema, sonando o en pausa.
-pub fn media() -> Option<Media> {
-    use windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus as St;
-    let s = media_session()?;
-    let p = s.TryGetMediaPropertiesAsync().ok()?.get().ok()?;
-    let title = p.Title().ok()?.to_string();
-    let playing = s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).is_ok_and(|st| st == St::Playing);
-    (!title.is_empty()).then(|| Media { title, artist: p.Artist().map(|a| a.to_string()).unwrap_or_default(), playing })
-}
-
-pub fn media_control(cmd: MediaCmd) {
-    let Some(s) = media_session() else { return };
-    let _ = match cmd {
-        MediaCmd::Prev => s.TrySkipPreviousAsync(),
-        MediaCmd::Toggle => s.TryTogglePlayPauseAsync(),
-        MediaCmd::Next => s.TrySkipNextAsync(),
-    }
-    .map(drop);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

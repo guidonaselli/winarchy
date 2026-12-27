@@ -1845,6 +1845,8 @@ WinarchyText(text) {
         'Stay awake', 'Mantener activo', 'On', 'Activado', 'Off', 'Desactivado', 'Doctor', 'Diagnóstico',
         'Update', 'Actualizar', 'Update Winarchy', 'Actualizar Winarchy', 'Explorer recovery did not finish; Winarchy services are still running.', 'La vuelta a Explorer no terminó; los servicios de Winarchy siguen activos.', 'Automatic Explorer recovery did not finish; retrying in 5 minutes.', 'La vuelta automática a Explorer no terminó; reintento en 5 minutos.', 'komorebi lost track of a monitor and was restarted; windows were regrouped.', 'komorebi perdió un monitor y se reinició; las ventanas se reagruparon.', 'komorebi lost track of a monitor and could not be restarted. Run: winarchy doctor', 'komorebi perdió un monitor y no se pudo reiniciar. Ejecutá: winarchy doctor', 'Files if installed, else Explorer', 'Files si está instalado; si no, el Explorador', 'move window', 'Mover ventana', 'next theme', 'Siguiente tema', 'open or focus dock app N', 'Abrir o enfocar la app N del dock', 'Run dialog (Win+R is retile)', 'Ejecutar (Win+R es reaplicar mosaico)', 'available', 'disponible', 'ShareX is not installed', 'ShareX no está instalado', 'Obsidian is not installed', 'Obsidian no está instalado', 'System', 'Sistema', 'Quit Winarchy', 'Cerrar Winarchy', 'Windows refused: another user is signed in or a shutdown is pending', 'Windows lo rechazó: hay otro usuario con sesión o un apagado pendiente',
         'Choose theme', 'Elegir tema', 'Choose wallpaper', 'Elegir fondo', 'Active', 'Activo', 'Choose a theme first', 'Primero elegí un tema', 'Set the wallpaper in your own app', 'El fondo se elige en tu app', 'This theme has no wallpapers', 'Este tema no incluye fondos', 'Preparing preview', 'Preparando la vista previa', 'No preview', 'Sin vista previa',
+        'Smileys & Emotion', 'Caras y emociones', 'People & Body', 'Personas y cuerpo', 'Animals & Nature', 'Animales y naturaleza', 'Food & Drink', 'Comida y bebida', 'Travel & Places', 'Viajes y lugares', 'Activities', 'Actividades', 'Objects', 'Objetos', 'Symbols', 'Símbolos', 'Flags', 'Banderas',
+        'Another window is in front; nothing was written', 'Hay otra ventana al frente; no se escribió nada', 'Winarchy cannot write in a window that runs as administrator', 'Winarchy no puede escribir en una ventana que corre como administrador',
         'Language', 'Idioma', 'Automatic', 'Automático', 'Español', 'Español', 'English', 'English',
         'Layout', 'Distribución', 'Stop tiling this workspace', 'Desactivar mosaico en este escritorio',
         'New windows: stack / tile', 'Nuevas ventanas: apilar / mosaico',
@@ -2287,6 +2289,7 @@ OnMessage(0x8000 + 25, MenuRun)
 
 OpenShellMenu(mode, items, path, fallback) {
     global MenuOpening
+    FrontBehindMenu()
     turn := Random(1, 0x7FFFFFFF)
     opening := {turn: turn, actions: [], late: [], make: Map(), shown: false, fallback: fallback}
     rows := MenuJson(items, opening)
@@ -2369,7 +2372,7 @@ MenuJson(items, opening, icon := 0) {
         if MenuHas(it, 'header')
             row .= ',"header":true'
         else {
-            row .= ',"ic":' ic
+            row .= ',"ic":' ic (MenuHas(it, 'emoji') ? ',"emoji":"' JsonText(it.emoji) '"' : '')
             if MenuHas(it, 'current')
                 row .= ',"current":true'
             if MenuHas(it, 'hint') && !(MenuHas(it, 'current') && it.hint = WinarchyText('Active'))
@@ -2411,6 +2414,64 @@ MenuKey(key, show) {
     KeyWait(key)
     if IsObject(MenuOpening)
         ShellIsland('menu.release')
+}
+
+; --- Emoji y portapapeles --------------------------------------------------------
+; Los de Windows no abren sin Explorer: en la shell de sesión son dos menús más.
+ShowEmoji(*) {
+    if !SessionShellActive() || !GetShellPid()
+        return Send('#;')
+    OpenShellMenu('emoji', EmojiItems(FrontBehindMenu()), [], (*) => Send('#;'))
+}
+
+; Lo copiado no pasa por acá: la shell lo lista, repone lo elegido en el portapapeles y recién ahí pide pegar.
+ShowClipboard(*) {
+    if !SessionShellActive() || !GetShellPid()
+        return Send('#v')
+    paste := (*) => Send(InTerminal() ? '^+v' : '^v')
+    OpenShellMenu('clipboard', [{text: '', action: IntoWindow.Bind(FrontBehindMenu(), paste)}], [], (*) => Send('#v'))
+}
+
+; Con un menú de la shell abierto la ventana al frente es él: la shell le devuelve el foco a la que estaba antes.
+FrontBehindMenu() {
+    static front := 0
+    if !WinActive('ahk_class WinarchyShellMenu')
+        front := WinExist('A')
+    return front
+}
+
+; Un submenú por grupo: la lista entera no entra en un solo mensaje a la shell.
+EmojiItems(into) {
+    static groups := []
+    if !groups.Length
+        loop parse FileRead(RepoRoot '\assets\emoji.tsv', 'UTF-8'), '`n', '`r' {
+            if A_LoopField = ''
+                continue
+            row := StrSplit(A_LoopField, '`t')
+            if !groups.Length || groups[-1].name != row[2]
+                groups.Push({name: row[2], rows: []})
+            groups[-1].rows.Push(row)
+        }
+    items := []
+    for group in groups
+        items.Push({text: WinarchyText(group.name), emoji: group.rows[1][1], sub: [], late: 'emoji' A_Index, build: EmojiRows.Bind(group.rows, into)})
+    return items
+}
+
+EmojiRows(group, into) {
+    items := [], name := SubStr(WinarchyLocale, 1, 2) = 'es' ? 4 : 3
+    for row in group
+        items.Push({text: row[name], emoji: row[1], action: IntoWindow.Bind(into, SendText.Bind(row[1]))})
+    return items
+}
+
+; Lo elegido va solo a la ventana que estaba al frente al abrir.
+IntoWindow(hwnd, write) {
+    if !hwnd || !WinWaitActive(hwnd, , 1)
+        return Notice(WinarchyText('Another window is in front; nothing was written'))
+    if !A_IsAdmin && WindowElevated(WinGetPID(hwnd))
+        return Notice(WinarchyText('Winarchy cannot write in a window that runs as administrator'))
+    write()
 }
 
 ; --- Menu: actions on the window in front --------------------------------------
@@ -3529,7 +3590,7 @@ AccentWatch() {
 #c::Send(InTerminal() ? '^+c' : '^c')            ; copy
 $#v::Send(InTerminal() ? '^+v' : '^v')           ; paste ($: SUPER+Ctrl+V sends Win+V and must not land here)
 #x::Send('^x')                                   ; cut
-#^v::Send('#v')                                  ; clipboard history
+#^v::MenuKey('v', ShowClipboard)                 ; clipboard history
 
 ; --- Windows -------------------------------------------------------------------
 #w::CloseWindow()                                ; close window
@@ -3557,7 +3618,7 @@ $#v::Send(InTerminal() ? '^+v' : '^v')           ; paste ($: SUPER+Ctrl+V sends 
 #Home::Komorebic('quick-load-resize')            ; restore tile sizes
 #+d::Komorebic('toggle-transparency')            ; dim unfocused windows
 #^i::ToggleStayAwake()                           ; stay awake
-#^e::Send('#;')                                  ; emoji picker (Win+. is the monitor hotkey here)
+#^e::MenuKey('e', ShowEmoji)                     ; emoji picker (Win+. is the monitor hotkey here)
 #^f::Komorebic('toggle-workspace-layer')         ; switch tiling / floating layer
 #^+l::Komorebic('toggle-lock')                   ; lock the tile in place
 #^l::DllCall('LockWorkStation')                  ; lock the session

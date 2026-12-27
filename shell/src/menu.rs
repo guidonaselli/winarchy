@@ -3,6 +3,7 @@ use crate::dock::{draw_text, ease, fill_round_a, motion_enabled};
 use crate::layout::{px, R};
 use crate::theme::{highlight, rgb, Theme};
 use std::cell::RefCell;
+use std::rc::Rc;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -17,43 +18,52 @@ pub enum Anchor {
     TopLeft,
 }
 
-// Cabecera opcional sobre las filas: una línea de estado, o un deslizador (etiqueta, valor 0..1, silenciado) cuyo cambio se informa por `on_slide`.
-#[derive(Clone)]
-pub enum Header {
-    None,
-    Text(String),
-    Slider(String, f32, bool),
-}
-
 #[derive(Clone)]
 pub struct Row {
     pub label: String,
     pub enabled: bool,
     // línea fina arriba de la fila: empieza otro grupo
     pub divider: bool,
+    // deslizador: valor 0..1 y silenciado; elegir la fila la silencia sin cerrar el menú
+    pub level: Option<(f32, bool)>,
+    // opción de un grupo donde solo una está activa
+    pub current: Option<bool>,
 }
 
 impl From<String> for Row {
     fn from(label: String) -> Row {
-        Row { label, enabled: true, divider: false }
+        Row { label, enabled: true, divider: false, level: None, current: None }
     }
 }
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Change {
+    Set(f32),
+    Mute(bool),
+}
+
+pub type OnLevel = Rc<dyn Fn(usize, Change)>;
 
 // Medidas que comparte con el menú del dock (DIP).
 pub(crate) const ROW: i32 = 32;
 pub(crate) const MIN_W: i32 = 150;
 pub(crate) const MAX_W: i32 = 360;
 
+const LEVEL_ROW: i32 = 46;
+const LEVEL_LINE: i32 = 26;
+const LEVEL_W: i32 = 260;
+const GLYPH_W: i32 = 24;
+const GLYPH_CHECK: &str = "\u{E73E}";
+
 const T_OPEN: usize = 1;
-static LAST_PCT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 
 struct St {
     hwnd: HWND,
     rows: Vec<Row>,
-    header: Header,
-    on_slide: Option<fn(f32)>,
-    dragging: bool,
+    header: Option<String>,
+    on_level: Option<OnLevel>,
+    dragging: Option<usize>,
     hover: Option<usize>,
     pressed: Option<usize>,
     done: Option<Option<usize>>,
@@ -80,12 +90,20 @@ fn pad(scale: f32) -> i32 {
     px(6, scale)
 }
 
-fn header_h(h: &Header, scale: f32) -> i32 {
-    match h {
-        Header::None => 0,
-        Header::Text(_) => px(30, scale),
-        Header::Slider(..) => px(58, scale),
-    }
+fn header_h(h: &Option<String>, scale: f32) -> i32 {
+    if h.is_some() { px(30, scale) } else { 0 }
+}
+
+fn height(row: &Row, scale: f32) -> i32 {
+    if row.level.is_some() { px(LEVEL_ROW, scale) } else { row_h(scale) }
+}
+
+// Borde superior de cada fila, relativo al fin de la cabecera, y al final el alto total.
+fn tops(rows: &[Row], scale: f32) -> Vec<i32> {
+    std::iter::once(0).chain(rows.iter().scan(0, |y, r| {
+        *y += height(r, scale);
+        Some(*y)
+    })).collect()
 }
 
 // Valor 0..1 del deslizador para una x del cliente; el riel va de `padx` a `w - padx`.
@@ -93,10 +111,9 @@ pub fn slider_value(x: i32, w: i32, padx: i32) -> f32 {
     ((x - padx) as f32 / (w - 2 * padx).max(1) as f32).clamp(0.0, 1.0)
 }
 
-// Fila bajo `y` (relativo a la ventana), o None en el relleno.
-pub fn row_at(y: i32, pad: i32, row: i32, n: usize) -> Option<usize> {
-    let r = y - pad;
-    (r >= 0 && r < row * n as i32).then_some((r / row) as usize)
+// Fila bajo `y`, relativo al borde superior de la primera, o None afuera.
+fn row_at(y: i32, tops: &[i32]) -> Option<usize> {
+    tops.windows(2).position(|t| y >= t[0] && y < t[1])
 }
 
 // Esquina superior izquierda para que el menú quede pegado a `at` según el ancla y dentro del monitor `mon` (l, t, r, b).
@@ -110,8 +127,12 @@ pub fn place(at: (i32, i32), size: (i32, i32), anchor: Anchor, mon: (i32, i32, i
 }
 
 unsafe fn measure(rows: &[Row], theme: &Theme, scale: f32) -> i32 {
-    let widths = rows.iter().map(|r| crate::dock::text_width(&r.label, &theme.font_family, scale, font_px(theme), crate::text::BOLD) + 2 * px(14, scale));
-    widths.fold(px(MIN_W, scale), i32::max)
+    let widths = rows.iter().map(|r| {
+        let extra = if r.level.is_some() { GLYPH_W + 48 } else if r.current.is_some() { GLYPH_W } else { 0 };
+        crate::dock::text_width(&r.label, &theme.font_family, scale, font_px(theme), crate::text::BOLD) + 2 * px(14, scale) + px(extra, scale)
+    });
+    let least = if rows.iter().any(|r| r.level.is_some()) { LEVEL_W } else { MIN_W };
+    widths.fold(px(least, scale), i32::max)
 }
 
 fn font_px(theme: &Theme) -> i32 {
@@ -128,16 +149,14 @@ unsafe fn window(pos: (i32, i32), size: (i32, i32)) -> Option<HWND> {
 // Abre el menú en `at` y espera la elección: devuelve el índice de la fila o None si se descartó (Esc, clic afuera, pérdida de foco).
 pub unsafe fn pick(labels: &[String], at: (i32, i32), anchor: Anchor, theme: &Theme, scale: f32) -> Option<usize> {
     let rows: Vec<Row> = labels.iter().cloned().map(Row::from).collect();
-    pick_with(Header::None, None, &rows, at, anchor, theme, scale)
+    pick_with(None, None, &rows, at, anchor, theme, scale)
 }
 
-pub unsafe fn pick_with(header: Header, on_slide: Option<fn(f32)>, rows: &[Row], at: (i32, i32), anchor: Anchor, theme: &Theme, scale: f32) -> Option<usize> {
-    if (rows.is_empty() && matches!(header, Header::None)) || ST.with(|s| s.borrow().is_some()) {
+pub unsafe fn pick_with(header: Option<String>, on_level: Option<OnLevel>, rows: &[Row], at: (i32, i32), anchor: Anchor, theme: &Theme, scale: f32) -> Option<usize> {
+    if (rows.is_empty() && header.is_none()) || ST.with(|s| s.borrow().is_some()) {
         return None;
     }
-    let (row, pad) = (row_h(scale), pad(scale));
-    let width = if matches!(header, Header::Slider(..)) { measure(rows, theme, scale).max(px(240, scale)) } else { measure(rows, theme, scale) };
-    let size = (width.min(px(MAX_W, scale)), header_h(&header, scale) + row * rows.len() as i32 + 2 * pad);
+    let size = (measure(rows, theme, scale).min(px(MAX_W, scale)), header_h(&header, scale) + tops(rows, scale)[rows.len()] + 2 * pad(scale));
     let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     let hmon = MonitorFromPoint(POINT { x: at.0, y: at.1 }, MONITOR_DEFAULTTONEAREST);
     let _ = GetMonitorInfoW(hmon, &mut mi);
@@ -147,7 +166,7 @@ pub unsafe fn pick_with(header: Header, on_slide: Option<fn(f32)>, rows: &[Row],
     crate::accessibility::create(hwnd, A11Y_LABEL, accesskit::Role::Menu);
     let animate = motion_enabled(theme);
     let cursor = cursor_pos();
-    ST.with(|s| *s.borrow_mut() = Some(St { hwnd, rows: rows.to_vec(), header, on_slide, dragging: false, hover: None, pressed: None, done: None, size, pos, theme: theme.clone(), scale, born: std::time::Instant::now(), animate, tracking: false, cursor, opened_at: cursor }));
+    ST.with(|s| *s.borrow_mut() = Some(St { hwnd, rows: rows.to_vec(), header, on_level, dragging: None, hover: None, pressed: None, done: None, size, pos, theme: theme.clone(), scale, born: std::time::Instant::now(), animate, tracking: false, cursor, opened_at: cursor }));
     paint();
     if animate {
         SetTimer(hwnd, T_OPEN, 16, None);
@@ -157,7 +176,6 @@ pub unsafe fn pick_with(header: Header, on_slide: Option<fn(f32)>, rows: &[Row],
     let _ = SetFocus(hwnd);
     crate::accessibility::focus(hwnd, true);
     SetCapture(hwnd);
-    LAST_PCT.store(-1, std::sync::atomic::Ordering::Relaxed);
     let mut msg = MSG::default();
     while ST.with(|s| s.borrow().as_ref().is_some_and(|s| s.done.is_none())) {
         match GetMessageW(&mut msg, None, 0, 0).0 {
@@ -200,74 +218,91 @@ fn progress(s: &St) -> f32 {
     if s.animate { (s.born.elapsed().as_secs_f32() * 1000.0 / crate::tune::ms(crate::tune::OPEN_MS)).min(1.0) } else { 1.0 }
 }
 
-unsafe fn compose(buf: &mut [u32], w: i32, h: i32, header: &Header, rows: &[Row], hover: Option<usize>, pressed: bool, theme: &Theme, scale: f32) {
+unsafe fn compose(buf: &mut [u32], w: i32, h: i32, header: &Option<String>, rows: &[Row], hover: Option<usize>, pressed: bool, theme: &Theme, scale: f32) {
     buf.fill(0);
     let (bg, fg, accent) = (rgb(&theme.background), rgb(&theme.foreground), rgb(&theme.accent));
     fill_round_a(buf, w, h, R { x: 0, y: 0, w, h }, px(12, scale), bg, 0.97);
-    let (row, pad, padx) = (row_h(scale), pad(scale), px(14, scale));
+    let (pad, padx) = (pad(scale), px(14, scale));
     let top = pad + header_h(header, scale);
+    let tops = tops(rows, scale);
     let muted = rgb(&theme.muted);
-    match header {
-        Header::None => {}
-        Header::Text(t) => draw_text(buf, w, h, R { x: padx, y: pad, w: w - 2 * padx, h: px(24, scale) }, t, &theme.font_family, scale, muted, font_px(theme), DT_LEFT),
-        Header::Slider(label, v, silent) => {
-            let tint = if *silent { muted } else { accent };
-            let line = R { x: padx, y: pad, w: w - 2 * padx, h: px(28, scale) };
-            draw_text(buf, w, h, R { w: line.w - px(48, scale), ..line }, label, &theme.font_family, scale, fg, font_px(theme), DT_LEFT);
-            draw_text(buf, w, h, line, &format!("{}%", (v * 100.0).round() as i32), &theme.font_family, scale, if *silent { muted } else { fg }, font_px(theme), DT_RIGHT);
-            let (track_h, knob) = (px(6, scale), px(18, scale));
-            let cy = pad + px(28, scale) + px(14, scale);
-            let rail = R { x: padx, y: cy - track_h / 2, w: w - 2 * padx, h: track_h };
-            fill_round_a(buf, w, h, rail, track_h / 2, fg, 0.30);
-            let fill_w = ((rail.w as f32) * v).round() as i32;
-            if fill_w > 0 {
-                fill_round_a(buf, w, h, R { w: fill_w.max(track_h), ..rail }, track_h / 2, tint, 1.0);
-            }
-            fill_round_a(buf, w, h, R { x: padx + fill_w - knob / 2, y: cy - knob / 2, w: knob, h: knob }, knob / 2, fg, 1.0);
-        }
+    if let Some(t) = header {
+        draw_text(buf, w, h, R { x: padx, y: pad, w: w - 2 * padx, h: px(24, scale) }, t, &theme.font_family, scale, muted, font_px(theme), DT_LEFT);
     }
     if let Some(i) = hover {
         let inset = px(5, scale);
-        fill_round_a(buf, w, h, R { x: inset, y: top + i as i32 * row, w: w - 2 * inset, h: row }, px(8, scale), accent, highlight(accent, bg, fg) * if pressed { 0.6 } else { 1.0 });
+        fill_round_a(buf, w, h, R { x: inset, y: top + tops[i], w: w - 2 * inset, h: height(&rows[i], scale) }, px(8, scale), accent, highlight(accent, bg, fg) * if pressed { 0.6 } else { 1.0 });
     }
-    for (i, r) in rows.iter().enumerate() {
-        let y = top + i as i32 * row;
+    for (r, y) in rows.iter().zip(&tops) {
+        let y = top + y;
+        let tint = if r.enabled { fg } else { muted };
+        let cell = R { x: padx, y, w: w - 2 * padx, h: height(r, scale) };
         if r.divider {
-            fill_round_a(buf, w, h, R { x: padx, y, w: w - 2 * padx, h: px(1, scale) }, 0, fg, 0.18);
+            fill_round_a(buf, w, h, R { h: px(1, scale), ..cell }, 0, fg, 0.18);
         }
-        draw_text(buf, w, h, R { x: padx, y, w: w - 2 * padx, h: row }, &r.label, &theme.font_family, scale, if r.enabled { fg } else { muted }, font_px(theme), DT_LEFT);
+        let glyph = px(GLYPH_W, scale);
+        if let Some((v, silent)) = r.level {
+            let line = R { y: y + px(2, scale), h: px(LEVEL_LINE, scale), ..cell };
+            let (icon, tint) = if silent { (crate::cluster::GLYPH_MUTE, muted) } else { (crate::cluster::GLYPH_VOLUME, fg) };
+            draw_text(buf, w, h, R { w: glyph, ..line }, icon, crate::cluster::ICONS, scale, tint, font_px(theme) + 2, DT_LEFT);
+            draw_text(buf, w, h, R { x: line.x + glyph, w: line.w - glyph - px(48, scale), ..line }, &r.label, &theme.font_family, scale, tint, font_px(theme), DT_LEFT);
+            draw_text(buf, w, h, line, &format!("{}%", percent(v)), &theme.font_family, scale, tint, font_px(theme), DT_RIGHT);
+            let (track_h, knob) = (px(6, scale), px(16, scale));
+            let cy = y + px(LEVEL_LINE + 8, scale);
+            let rail = R { y: cy - track_h / 2, h: track_h, ..cell };
+            fill_round_a(buf, w, h, rail, track_h / 2, fg, 0.30);
+            let fill_w = ((rail.w as f32) * v).round() as i32;
+            if fill_w > 0 {
+                fill_round_a(buf, w, h, R { w: fill_w.max(track_h), ..rail }, track_h / 2, if silent { muted } else { accent }, 1.0);
+            }
+            fill_round_a(buf, w, h, R { x: padx + fill_w - knob / 2, y: cy - knob / 2, w: knob, h: knob }, knob / 2, fg, 1.0);
+            continue;
+        }
+        if r.current == Some(true) {
+            draw_text(buf, w, h, cell, GLYPH_CHECK, crate::cluster::ICONS, scale, fg, font_px(theme), DT_RIGHT);
+        }
+        let mark = if r.current.is_some() { glyph } else { 0 };
+        draw_text(buf, w, h, R { w: cell.w - mark, ..cell }, &r.label, &theme.font_family, scale, tint, font_px(theme), DT_LEFT);
     }
 }
 
-// Árbol UIA: el deslizador como control propio y cada fila como elemento de menú con su índice por clave.
-fn accessible_nodes(header: &Header, rows: &[Row], width: i32, scale: f32) -> Vec<(String, accesskit::Node)> {
-    let (row, pad) = (row_h(scale), pad(scale));
-    let rect = |y: i32, h: i32| accesskit::Rect::new(0.0, y as f64, width as f64, (y + h) as f64);
-    let mut nodes = Vec::new();
-    if let Header::Slider(label, v, silent) = header {
-        let mut node = accesskit::Node::new(accesskit::Role::Slider);
-        node.set_label(if *silent { format!("{label} · {}", crate::i18n::t(crate::i18n::K::MuteValue)) } else { label.clone() });
-        node.set_numeric_value((*v as f64 * 100.0).round());
-        node.set_min_numeric_value(0.0);
-        node.set_max_numeric_value(100.0);
-        node.set_bounds(rect(pad, header_h(header, scale)));
-        node.add_action(accesskit::Action::Increment);
-        node.add_action(accesskit::Action::Decrement);
-        nodes.push(("slider".to_string(), node));
-    }
-    for (i, r) in rows.iter().enumerate() {
-        let mut node = accesskit::Node::new(accesskit::Role::MenuItem);
+fn percent(v: f32) -> i32 {
+    (v * 100.0).round() as i32
+}
+
+// Árbol UIA: cada fila con su índice por clave, como deslizador, opción o elemento de menú.
+fn accessible_nodes(header: &Option<String>, rows: &[Row], width: i32, scale: f32) -> Vec<(String, accesskit::Node)> {
+    let top = pad(scale) + header_h(header, scale);
+    rows.iter().zip(tops(rows, scale)).enumerate().map(|(i, (r, y))| {
+        let role = match r {
+            Row { level: Some(_), .. } => accesskit::Role::Slider,
+            Row { current: Some(_), .. } => accesskit::Role::MenuItemRadio,
+            _ => accesskit::Role::MenuItem,
+        };
+        let mut node = accesskit::Node::new(role);
         node.set_label(r.label.clone());
-        node.set_bounds(rect(pad + header_h(header, scale) + row * i as i32, row));
+        node.set_bounds(accesskit::Rect::new(0.0, (top + y) as f64, width as f64, (top + y + height(r, scale)) as f64));
+        if let Some((v, silent)) = r.level {
+            if silent {
+                node.set_label(format!("{} · {}", r.label, crate::i18n::t(crate::i18n::K::MuteValue)));
+            }
+            node.set_numeric_value(percent(v) as f64);
+            node.set_min_numeric_value(0.0);
+            node.set_max_numeric_value(100.0);
+            node.add_action(accesskit::Action::Increment);
+            node.add_action(accesskit::Action::Decrement);
+        }
+        if let Some(on) = r.current {
+            node.set_toggled(if on { accesskit::Toggled::True } else { accesskit::Toggled::False });
+        }
         if r.enabled {
             node.add_action(accesskit::Action::Click);
             node.add_action(accesskit::Action::Focus);
         } else {
             node.set_disabled();
         }
-        nodes.push((i.to_string(), node));
-    }
-    nodes
+        (i.to_string(), node)
+    }).collect()
 }
 
 const A11Y_LABEL: &str = "Winarchy menu";
@@ -294,21 +329,32 @@ unsafe fn present() {
 }
 
 fn row_from_y(y: i32) -> Option<usize> {
-    ST.with(|s| s.borrow().as_ref().and_then(|s| row_at(y - header_h(&s.header, s.scale), pad(s.scale), row_h(s.scale), s.rows.len()).filter(|i| s.rows[*i].enabled)))
+    ST.with(|s| s.borrow().as_ref().and_then(|s| row_at(y - pad(s.scale) - header_h(&s.header, s.scale), &tops(&s.rows, s.scale)).filter(|i| s.rows[*i].enabled)))
+}
+
+// La fila con nivel que responde al teclado y a la rueda: la elegida, o la primera si la elegida no tiene.
+fn level_row() -> Option<usize> {
+    ST.with(|s| {
+        let s = s.borrow();
+        let s = s.as_ref()?;
+        s.hover.filter(|i| s.rows[*i].level.is_some()).or_else(|| s.rows.iter().position(|r| r.level.is_some()))
+    })
+}
+
+fn level(i: usize) -> Option<(f32, bool)> {
+    ST.with(|s| s.borrow().as_ref()?.rows.get(i)?.level)
 }
 
 // ←/→ mueven 2 puntos (10 con Mayús), Inicio/Fin van a los extremos.
-fn key_slide(k: u16) {
-    let cur = ST.with(|s| s.borrow().as_ref().and_then(|s| if let Header::Slider(_, v, _) = s.header { Some(v) } else { None }));
-    let Some(v) = cur else { return };
+fn key_slide(i: usize, k: u16) {
+    let Some((v, _)) = level(i) else { return };
     let step = if unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0 { 0.10 } else { 0.02 };
-    let next = match k {
+    change(i, Change::Set(match k {
         k if k == VK_LEFT.0 => v - step,
         k if k == VK_RIGHT.0 => v + step,
         k if k == VK_HOME.0 => 0.0,
         _ => 1.0,
-    };
-    apply_slide(next.clamp(0.0, 1.0));
+    }));
 }
 
 // Con el mouse capturado, un clic fuera del menú llega acá con coordenadas negativas o mayores que el tamaño.
@@ -317,30 +363,44 @@ fn outside(lp: LPARAM, size: (i32, i32)) -> bool {
     x < 0 || y < 0 || x >= size.0 || y >= size.1
 }
 
-fn slide(x: i32) {
+fn slide(i: usize, x: i32) {
     let v = ST.with(|s| s.borrow().as_ref().map(|s| slider_value(x, s.size.0, px(14, s.scale))));
     if let Some(v) = v {
-        apply_slide(v);
+        change(i, Change::Set(v));
     }
 }
 
-fn apply_slide(v: f32) {
-    let cb = ST.with(|s| {
+fn change(i: usize, change: Change) {
+    let notify = ST.with(|s| {
         let mut s = s.borrow_mut();
         let s = s.as_mut()?;
-        if let Header::Slider(label, ..) = &s.header {
+        let level = s.rows.get_mut(i)?.level.as_mut()?;
+        let before = (percent(level.0), level.1);
+        let change = match change {
             // mover el nivel saca el silencio
-            s.header = Header::Slider(label.clone(), v, false);
-        }
-        s.on_slide
+            Change::Set(v) => {
+                *level = (v.clamp(0.0, 1.0), false);
+                Change::Set(level.0)
+            }
+            Change::Mute(on) => {
+                level.1 = on;
+                change
+            }
+        };
+        (before != (percent(level.0), level.1)).then(|| s.on_level.clone().map(|f| (f, change))).flatten()
     });
-    let pct = (v * 100.0).round() as i32;
-    if let Some(f) = cb {
-        if LAST_PCT.swap(pct, std::sync::atomic::Ordering::Relaxed) != pct {
-            f(v);
-        }
+    if let Some((f, change)) = notify {
+        f(i, change);
     }
     unsafe { paint() };
+}
+
+// Una fila con nivel se silencia y el menú sigue abierto; otra cierra el menú con la elección.
+fn choose(i: usize) {
+    match level(i) {
+        Some((_, silent)) => change(i, Change::Mute(!silent)),
+        None => finish(Some(i)),
+    }
 }
 
 // Windows manda WM_MOUSEMOVE con el puntero quieto (captura, repintado de la ventana): sin esto borra lo elegido con el teclado.
@@ -376,8 +436,15 @@ fn next_row(rows: &[Row], from: Option<usize>, delta: i32) -> Option<usize> {
     (1..=n).map(|k| (start + delta * k).rem_euclid(n) as usize).find(|i| rows[*i].enabled)
 }
 
-fn has_slider() -> bool {
-    ST.with(|s| s.borrow().as_ref().is_some_and(|s| matches!(s.header, Header::Slider(..))))
+// Fila cuyo riel está bajo el puntero: la línea de texto de arriba no arrastra.
+fn rail_under(lp: LPARAM) -> Option<usize> {
+    let i = row_under(lp).filter(|i| level(*i).is_some())?;
+    ST.with(|s| {
+        let s = s.borrow();
+        let s = s.as_ref()?;
+        let top = pad(s.scale) + header_h(&s.header, s.scale) + tops(&s.rows, s.scale)[i];
+        ((lp.0 >> 16) as i16 as i32 >= top + px(LEVEL_LINE - 2, s.scale)).then_some(i)
+    })
 }
 
 // El segundo clic del doble clic que abrió el menú cae sobre él con el puntero quieto: no elige nada.
@@ -405,7 +472,6 @@ fn step(delta: i32) {
 }
 
 unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    let y = (lp.0 >> 16) as i16 as i32;
     if m == WM_GETOBJECT {
         if let Some(r) = crate::accessibility::get_object(h, wp, lp) {
             return r;
@@ -419,18 +485,23 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         crate::accessibility::WM_ACTION => {
             for (key, action) in crate::accessibility::actions(h, wp.0) {
                 match (key.parse::<usize>(), action) {
-                    (Ok(i), accesskit::Action::Click) if enabled(i) => finish(Some(i)),
+                    (Ok(i), accesskit::Action::Click) if enabled(i) => choose(i),
                     (Ok(i), accesskit::Action::Focus) if enabled(i) => set_hover(Some(i)),
-                    (Err(_), accesskit::Action::Increment) => key_slide(VK_RIGHT.0),
-                    (Err(_), accesskit::Action::Decrement) => key_slide(VK_LEFT.0),
+                    (Ok(i), accesskit::Action::Increment) => key_slide(i, VK_RIGHT.0),
+                    (Ok(i), accesskit::Action::Decrement) => key_slide(i, VK_LEFT.0),
                     _ => {}
                 }
             }
             LRESULT(0)
         }
-        WM_MOUSEMOVE if ST.with(|s| s.borrow().as_ref().is_some_and(|s| s.dragging)) => {
-            ST.with(|s| s.borrow_mut().as_mut().map(|s| s.cursor = message_pos()));
-            slide((lp.0 & 0xFFFF) as i16 as i32);
+        WM_MOUSEMOVE if ST.with(|s| s.borrow().as_ref().is_some_and(|s| s.dragging.is_some())) => {
+            let row = ST.with(|s| s.borrow_mut().as_mut().and_then(|s| {
+                s.cursor = message_pos();
+                s.dragging
+            }));
+            if let Some(i) = row {
+                slide(i, (lp.0 & 0xFFFF) as i16 as i32);
+            }
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
@@ -459,21 +530,20 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
-            let on_slider = ST.with(|s| s.borrow().as_ref().is_some_and(|s| matches!(s.header, Header::Slider(..)) && y >= pad(s.scale) + px(20, s.scale) && y < header_h(&s.header, s.scale) + pad(s.scale)));
-            if on_slider {
-                ST.with(|s| s.borrow_mut().as_mut().map(|s| s.dragging = true));
+            if let Some(i) = rail_under(lp) {
+                ST.with(|s| s.borrow_mut().as_mut().map(|s| s.dragging = Some(i)));
                 SetCapture(h);
-                slide((lp.0 & 0xFFFF) as i16 as i32);
+                slide(i, (lp.0 & 0xFFFF) as i16 as i32);
             } else {
                 press(row_under(lp));
             }
             LRESULT(0)
         }
         WM_LBUTTONUP | WM_RBUTTONUP => {
-            if !ST.with(|s| s.borrow_mut().as_mut().is_some_and(|s| std::mem::replace(&mut s.dragging, false))) {
+            if ST.with(|s| s.borrow_mut().as_mut().and_then(|s| s.dragging.take())).is_none() {
                 let pressed = ST.with(|s| s.borrow_mut().as_mut().and_then(|s| s.pressed.take()));
                 match row_under(lp) {
-                    Some(row) if pressed == Some(row) => finish(Some(row)),
+                    Some(row) if pressed == Some(row) => choose(row),
                     _ if pressed.is_some() => paint(),
                     _ => {}
                 }
@@ -482,9 +552,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         }
         WM_MOUSEWHEEL => {
             let delta = (wp.0 >> 16) as i16 as i32;
-            let cur = ST.with(|s| s.borrow().as_ref().and_then(|s| if let Header::Slider(_, v, _) = s.header { Some(v) } else { None }));
-            if let Some(v) = cur {
-                apply_slide((v + delta.signum() as f32 * 0.02).clamp(0.0, 1.0));
+            if let Some((i, (v, _))) = level_row().and_then(|i| Some((i, level(i)?))) {
+                change(i, Change::Set(v + delta.signum() as f32 * 0.02));
             }
             LRESULT(0)
         }
@@ -493,14 +562,18 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 k if k == VK_ESCAPE.0 => finish(None),
                 k if k == VK_DOWN.0 => step(1),
                 k if k == VK_UP.0 => step(-1),
-                k if (k == VK_HOME.0 || k == VK_END.0) && !has_slider() => {
+                k if (k == VK_HOME.0 || k == VK_END.0) && level_row().is_none() => {
                     set_hover(None);
                     step(if k == VK_HOME.0 { 1 } else { -1 });
                 }
-                k if k == VK_LEFT.0 || k == VK_RIGHT.0 || k == VK_HOME.0 || k == VK_END.0 => key_slide(k),
+                k if k == VK_LEFT.0 || k == VK_RIGHT.0 || k == VK_HOME.0 || k == VK_END.0 => {
+                    if let Some(i) = level_row() {
+                        key_slide(i, k);
+                    }
+                }
                 k if k == VK_RETURN.0 || k == VK_SPACE.0 => {
                     if let Some(i) = ST.with(|s| s.borrow().as_ref().and_then(|s| s.hover)) {
-                        finish(Some(i));
+                        choose(i);
                     }
                 }
                 _ => {}
@@ -540,10 +613,8 @@ mod tests {
 
     #[test]
     fn rows_map_from_the_pointer_and_skip_the_padding() {
-        assert_eq!(row_at(5, 6, 30, 3), None);
-        assert_eq!(row_at(6, 6, 30, 3), Some(0));
-        assert_eq!(row_at(6 + 59, 6, 30, 3), Some(1));
-        assert_eq!(row_at(6 + 90, 6, 30, 3), None);
+        let tops = [0, 46, 76, 106];
+        assert_eq!([-1, 0, 45, 46, 105, 106].map(|y| row_at(y, &tops)), [None, Some(0), Some(0), Some(1), Some(2), None]);
     }
 
     // Con dos dueños para un nombre, Windows se queda con el primero y la otra ventana corre el código equivocado.
@@ -564,11 +635,11 @@ mod tests {
     }
 
     // Menú sobre una ventana que nunca se muestra, con el puntero lejos de donde se abrió.
-    unsafe fn hidden(rows: Vec<Row>, header: Header) -> HWND {
-        let size = (200, header_h(&header, 1.0) + row_h(1.0) * rows.len() as i32 + 2 * pad(1.0));
+    unsafe fn hidden(rows: Vec<Row>) -> HWND {
+        let size = (200, tops(&rows, 1.0)[rows.len()] + 2 * pad(1.0));
         let hwnd = window((0, 0), size).unwrap();
         let at = message_pos();
-        let state = St { hwnd, rows, header, on_slide: None, dragging: false, hover: None, pressed: None, done: None, size, pos: (0, 0), theme: Theme::default(), scale: 1.0, born: std::time::Instant::now(), animate: false, tracking: false, cursor: at, opened_at: (i32::MAX / 2, 0) };
+        let state = St { hwnd, rows, header: None, on_level: None, dragging: None, hover: None, pressed: None, done: None, size, pos: (0, 0), theme: Theme::default(), scale: 1.0, born: std::time::Instant::now(), animate: false, tracking: false, cursor: at, opened_at: (i32::MAX / 2, 0) };
         ST.with(|s| *s.borrow_mut() = Some(state));
         paint();
         hwnd
@@ -594,7 +665,7 @@ mod tests {
         unsafe {
             let mut list = rows(3);
             list[1].enabled = false;
-            let h = hidden(list, Header::None);
+            let h = hidden(list);
             let y = |i: i32| pad(1.0) + i * row_h(1.0) + 5;
             assert_eq!(send(h, WM_LBUTTONUP, y(0)), None);
             send(h, WM_LBUTTONDOWN, y(0));
@@ -623,7 +694,7 @@ mod tests {
     #[test]
     fn an_opening_frame_presents_what_was_drawn_without_drawing_again() {
         unsafe {
-            let h = hidden(rows(2), Header::None);
+            let h = hidden(rows(2));
             crate::surface::poke(h, 0x1234_5678);
             SendMessageW(h, WM_TIMER, WPARAM(T_OPEN), LPARAM(0));
             assert_eq!(crate::surface::painted(h).unwrap().0[0], 0x1234_5678);
@@ -633,13 +704,71 @@ mod tests {
         }
     }
 
+    fn slider(label: &str, v: f32, muted: bool) -> Row {
+        Row { level: Some((v, muted)), ..label.to_string().into() }
+    }
+
+    unsafe fn with_levels(rows: Vec<Row>) -> (HWND, Rc<RefCell<Vec<(usize, Change)>>>) {
+        let (h, seen) = (hidden(rows), Rc::new(RefCell::new(Vec::new())));
+        let log = seen.clone();
+        ST.with(|s| s.borrow_mut().as_mut().unwrap().on_level = Some(Rc::new(move |i, c| log.borrow_mut().push((i, c)))));
+        (h, seen)
+    }
+
     #[test]
-    fn moving_the_slider_clears_the_muted_look() {
+    fn moving_a_level_clears_its_mute_and_leaves_the_other_rows_alone() {
         unsafe {
-            let h = hidden(Vec::new(), Header::Slider("Volume".into(), 0.4, true));
-            key_slide(VK_RIGHT.0);
-            let header = ST.with(|s| s.borrow().as_ref().unwrap().header.clone());
-            assert!(matches!(header, Header::Slider(_, v, false) if (v - 0.42).abs() < 0.001));
+            let (h, _) = with_levels(vec![slider("Volume", 0.4, true), slider("Player", 0.4, true)]);
+            key_slide(0, VK_RIGHT.0);
+            assert!(matches!(level(0), Some((v, false)) if (v - 0.42).abs() < 0.001));
+            assert_eq!(level(1), Some((0.4, true)));
+            close(h);
+        }
+    }
+
+    #[test]
+    fn two_rows_taken_to_the_same_value_are_both_reported() {
+        unsafe {
+            let (h, seen) = with_levels(vec![slider("Volume", 0.4, false), slider("Player", 0.6, false)]);
+            change(0, Change::Set(0.5));
+            change(1, Change::Set(0.5));
+            change(1, Change::Set(0.501));
+            assert_eq!(*seen.borrow(), [(0, Change::Set(0.5)), (1, Change::Set(0.5))]);
+            close(h);
+        }
+    }
+
+    #[test]
+    fn arrows_and_enter_act_on_the_chosen_level_and_on_the_first_one_by_default() {
+        unsafe {
+            let (h, seen) = with_levels(vec![slider("Volume", 0.4, false), slider("Player", 0.6, false), "Settings".to_string().into()]);
+            let key = |k: u16| SendMessageW(h, WM_KEYDOWN, WPARAM(k as usize), LPARAM(0));
+            key(VK_END.0);
+            set_hover(Some(1));
+            key(VK_HOME.0);
+            key(VK_RETURN.0);
+            set_hover(Some(2));
+            key(VK_HOME.0);
+            assert_eq!(*seen.borrow(), [(0, Change::Set(1.0)), (1, Change::Set(0.0)), (1, Change::Mute(true)), (0, Change::Set(0.0))]);
+            assert_eq!(ST.with(|s| s.borrow().as_ref().unwrap().done), None);
+            key(VK_RETURN.0);
+            assert_eq!(ST.with(|s| s.borrow().as_ref().unwrap().done), Some(Some(2)));
+            close(h);
+        }
+    }
+
+    #[test]
+    fn the_rail_drags_its_own_row_and_the_text_above_it_mutes() {
+        unsafe {
+            let (h, seen) = with_levels(vec![slider("Volume", 0.4, false), slider("Player", 0.6, false)]);
+            let top = pad(1.0) + height(&slider("", 0.0, false), 1.0);
+            send(h, WM_LBUTTONDOWN, top + 6);
+            send(h, WM_LBUTTONUP, top + 6);
+            send(h, WM_LBUTTONDOWN, top + LEVEL_LINE + 6);
+            assert_eq!(ST.with(|s| s.borrow().as_ref().unwrap().dragging), Some(1));
+            assert_eq!(send(h, WM_LBUTTONUP, top + LEVEL_LINE + 6), None);
+            let expected = slider_value(40, 200, 14);
+            assert_eq!(*seen.borrow(), [(1, Change::Mute(true)), (1, Change::Set(expected))]);
             close(h);
         }
     }
@@ -649,13 +778,14 @@ mod tests {
     #[ignore]
     fn render_preview() {
         let theme = Theme::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/shell/theme.json")).unwrap_or_default();
-        let mut rows = ["Sound settings", "Volume mixer", "Mute", "Display settings"].map(|l| Row::from(l.to_string())).to_vec();
-        rows[2].enabled = false;
-        rows[3].divider = true;
+        let mut rows = ["Speakers (Realtek Audio)", "HDMI (Monitor)"].map(|l| Row { current: Some(l.starts_with('S')), ..l.to_string().into() }).to_vec();
+        rows.push(Row { divider: true, ..slider("Volume", 0.42, false) });
+        rows.extend([Row { divider: true, ..slider("Spotify", 0.8, true) }, slider("Google Chrome", 1.0, false)]);
+        rows.extend(["Sound settings", "Volume mixer", "Mute", "Display settings"].map(|l| Row { divider: l == "Sound settings", enabled: l != "Mute", ..l.to_string().into() }));
         rows.push("A very long window title ".repeat(8).into());
-        let header = Header::Slider("Volume".into(), 0.42, true);
+        let header = None;
         let scale = 2.0;
-        let (w, h) = (px(240, scale), header_h(&header, scale) + row_h(scale) * rows.len() as i32 + 2 * pad(scale));
+        let (w, h) = (px(300, scale), tops(&rows, scale)[rows.len()] + 2 * pad(scale));
         let mut buf = vec![0u32; (w * h) as usize];
         unsafe { compose(&mut buf, w, h, &header, &rows, Some(1), false, &theme, scale) };
         let mut bmp = Vec::new();
@@ -679,17 +809,18 @@ mod tests {
 
     #[test]
     fn screen_readers_see_the_slider_and_one_item_per_row() {
-        let mut rows = [Row::from("Mute".to_string()), Row::from("Mixer".to_string())];
-        let nodes = accessible_nodes(&Header::Slider("Volume".into(), 0.42, false), &rows, 200, 1.0);
-        assert_eq!(nodes.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["slider", "0", "1"]);
+        let mut rows = [slider("Volume", 0.42, true), Row { current: Some(true), ..Row::from("Speakers".to_string()) }, Row::from("Mixer".to_string())];
+        let nodes = accessible_nodes(&None, &rows, 200, 1.0);
+        assert_eq!(nodes.iter().map(|(_, n)| n.role()).collect::<Vec<_>>(), [accesskit::Role::Slider, accesskit::Role::MenuItemRadio, accesskit::Role::MenuItem]);
         assert_eq!(nodes[0].1.numeric_value(), Some(42.0));
-        assert_eq!(nodes[2].1.label(), Some("Mixer"));
+        assert!(nodes[0].1.label().unwrap().starts_with("Volume · "));
+        assert_eq!(nodes[1].1.toggled(), Some(accesskit::Toggled::True));
         // los límites coinciden con el hit-test del mouse
         let b = nodes[2].1.bounds().unwrap();
-        assert_eq!(row_at(b.y0 as i32 - header_h(&Header::Slider(String::new(), 0.0, false), 1.0), pad(1.0), row_h(1.0), 2), Some(1));
-        rows[1].enabled = false;
-        let nodes = accessible_nodes(&Header::None, &rows, 200, 1.0);
-        assert_eq!(nodes.iter().map(|(_, n)| n.is_disabled()).collect::<Vec<_>>(), [false, true]);
+        assert_eq!(row_at(b.y0 as i32 - pad(1.0), &tops(&rows, 1.0)), Some(2));
+        rows[2].enabled = false;
+        let nodes = accessible_nodes(&None, &rows, 200, 1.0);
+        assert_eq!(nodes.iter().map(|(_, n)| n.is_disabled()).collect::<Vec<_>>(), [false, false, true]);
     }
 
     #[test]

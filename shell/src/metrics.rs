@@ -80,7 +80,7 @@ pub fn battery() -> Option<(u8, bool)> {
     (p.BatteryFlag & 128 == 0 && p.BatteryLifePercent <= 100).then_some((p.BatteryLifePercent, p.ACLineStatus == 1))
 }
 
-unsafe fn default_device() -> Option<windows::Win32::Media::Audio::IMMDevice> {
+pub(crate) unsafe fn default_device() -> Option<windows::Win32::Media::Audio::IMMDevice> {
     let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
     en.GetDefaultAudioEndpoint(eRender, eConsole).ok()
 }
@@ -179,5 +179,5 @@ pub fn notification_count() -> Option<usize> {
     if l.GetAccessStatus().ok() != Some(UserNotificationListenerAccessStatus::Allowed) {
         return crate::wpn::toast_count();
     }
-    Some(l.GetNotificationsAsync(NotificationKinds::Toast).ok()?.get().ok()?.Size().ok()? as usize)
+    Some(crate::system::finished(&l.GetNotificationsAsync(NotificationKinds::Toast).ok()?).ok()?.Size().ok()? as usize)
 }

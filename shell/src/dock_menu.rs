@@ -369,7 +369,7 @@ fn location(path: &str) -> Option<String> {
 
 // un acceso directo a un destino de red caído no puede colgar el hilo de interfaz
 // shortcut: si resolver tarda más de 300 ms las opciones no aparecen y cada intento deja un hilo esperando; cachear por ruta si se nota
-fn in_time<T: Default + Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+pub(crate) fn in_time<T: Default + Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
     let (sender, found) = std::sync::mpsc::sync_channel(1);
     std::thread::spawn(move || sender.send(work()));
     found.recv_timeout(std::time::Duration::from_millis(300)).unwrap_or_default()

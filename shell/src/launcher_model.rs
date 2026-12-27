@@ -13,6 +13,8 @@ pub enum Verb {
     Copy,
     Elevate,
     Extract,
+    // `open` es el id del elemento: repone el portapapeles y AHK lo pega
+    Paste,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -34,6 +36,8 @@ pub struct Entry {
     pub file: bool,
     // clave del ícono, si no es la de `open`
     pub icon: String,
+    // se dibuja en el lugar del ícono
+    pub emoji: String,
     // imagen que se muestra al lado mientras está elegida
     pub pic: String,
     // qué hacer con `open` en vez de abrirlo
@@ -261,8 +265,10 @@ impl Launcher {
         (from + 1..=path.len()).filter_map(|n| node(&self.root, &path[..n])).map(|e| e.text.as_str()).collect()
     }
 
+    // La raíz solo tiene nombre en un menú de una sola cosa (emojis, portapapeles).
     pub fn crumb(&self) -> String {
-        self.names(&self.path, 0).join(" › ")
+        let root = Some(self.root.text.as_str()).filter(|t| !t.is_empty());
+        root.into_iter().chain(self.names(&self.path, 0)).collect::<Vec<_>>().join(" › ")
     }
 
     // Submenú del que sale un resultado, respecto de donde se busca.
