@@ -1,9 +1,9 @@
 // Estado del sistema que muestran la isla y el cluster del dock, muestreado fuera del hilo de UI:
 // las llamadas a COM y a WinRT pueden bloquear y la UI solo lee la última foto.
 use crate::i18n::{t, K};
-use crate::metrics;
+use crate::{metrics, mixer};
 use std::sync::mpsc::{RecvTimeoutError, Sender};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl};
 use windows::Win32::Media::Audio::AUDIO_VOLUME_NOTIFICATION_DATA;
@@ -25,11 +25,15 @@ pub fn snapshot() -> Snapshot {
     *CURRENT.lock().unwrap()
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub enum Audio {
     Adjust(i32),
     Set(u32),
     ToggleMute,
+    // una app, por su ejecutable
+    SetApp(Arc<str>, u32),
+    MuteApp(Arc<str>, bool),
+    Output(Arc<str>),
     // el nivel cambió por fuera: solo despierta al hilo para leerlo
     Refresh,
 }
@@ -70,12 +74,12 @@ impl Drop for VolumeWatch {
 static AUDIO: OnceLock<Sender<Audio>> = OnceLock::new();
 
 // lo que va a quedar, para que la interfaz lo pinte sin esperar al servicio de audio
-fn expected(volume: Option<(u32, bool)>, command: Audio) -> Option<(u32, bool)> {
+fn expected(volume: Option<(u32, bool)>, command: &Audio) -> Option<(u32, bool)> {
     volume.map(|(level, muted)| match command {
         Audio::Adjust(delta) => ((level as i32 + delta).clamp(0, 100) as u32, false),
-        Audio::Set(percent) => (percent.min(100), false),
+        Audio::Set(percent) => (*percent.min(&100), false),
         Audio::ToggleMute => (level, !muted),
-        Audio::Refresh => (level, muted),
+        _ => (level, muted),
     })
 }
 
@@ -87,9 +91,10 @@ fn coalesce(commands: impl IntoIterator<Item = Audio>) -> Vec<Audio> {
             // intercalado entre dos Set impediría juntarlos
             (_, Audio::Refresh) => {}
             (Some(Audio::Set(last)), Audio::Set(percent)) => *last = percent,
+            (Some(Audio::SetApp(app, last)), Audio::SetApp(exe, percent)) if *app == exe => *last = percent,
             // en sentidos opuestos el tope de 0 o 100 cambiaría el resultado
             (Some(Audio::Adjust(last)), Audio::Adjust(delta)) if last.signum() == delta.signum() => *last += delta,
-            _ => merged.push(command),
+            (_, command) => merged.push(command),
         }
     }
     merged
@@ -98,7 +103,7 @@ fn coalesce(commands: impl IntoIterator<Item = Audio>) -> Vec<Audio> {
 // las llamadas de audio son RPC al servicio: van a su propio hilo para no frenar la interfaz
 pub fn audio(command: Audio) {
     let mut current = CURRENT.lock().unwrap();
-    current.volume = expected(current.volume, command);
+    current.volume = expected(current.volume, &command);
     drop(current);
     if let Some(sender) = AUDIO.get() {
         let _ = sender.send(command);
@@ -151,12 +156,20 @@ pub fn spawn(on_change: impl Fn() + Send + Copy + 'static) {
                     }
                     if let Some(device) = &endpoint {
                         for command in batch {
-                            let _ = match command {
-                                Audio::Adjust(delta) => metrics::adjust_volume(device, delta),
-                                Audio::Set(percent) => metrics::set_volume(device, percent),
-                                Audio::ToggleMute => metrics::toggle_mute(device),
-                                Audio::Refresh => None,
-                            };
+                            match command {
+                                Audio::Adjust(delta) => drop(metrics::adjust_volume(device, delta)),
+                                Audio::Set(percent) => drop(metrics::set_volume(device, percent)),
+                                Audio::ToggleMute => drop(metrics::toggle_mute(device)),
+                                Audio::SetApp(exe, percent) => mixer::set_app(&exe, percent),
+                                Audio::MuteApp(exe, on) => mixer::mute_app(&exe, on),
+                                Audio::Output(id) => {
+                                    if !mixer::switch_output(&id) {
+                                        crate::dock_menu::launch("ms-settings:sound", "");
+                                    }
+                                    checked = None;
+                                }
+                                Audio::Refresh => {}
+                            }
                         }
                     }
                 }
@@ -232,15 +245,18 @@ mod tests {
         assert_eq!(coalesce([Adjust(5), Adjust(-5)]), [Adjust(5), Adjust(-5)]);
         assert_eq!(coalesce([Set(10), Audio::Refresh, Set(20)]), [Set(20)]);
         assert_eq!(coalesce([Audio::Refresh]), []);
+        let app = |exe: &str, percent| Audio::SetApp(exe.into(), percent);
+        assert_eq!(coalesce([app("a", 1), app("a", 2), app("b", 3), app("a", 4)]), [app("a", 2), app("b", 3), app("a", 4)]);
     }
 
     #[test]
     fn an_audio_command_shows_its_result_before_the_service_answers() {
-        assert_eq!(expected(Some((50, true)), Audio::Adjust(2)), Some((52, false)));
-        assert_eq!(expected(Some((1, false)), Audio::Adjust(-5)), Some((0, false)));
-        assert_eq!(expected(Some((10, true)), Audio::Set(130)), Some((100, false)));
-        assert_eq!(expected(Some((10, false)), Audio::ToggleMute), Some((10, true)));
-        assert_eq!(expected(None, Audio::ToggleMute), None);
+        assert_eq!(expected(Some((50, true)), &Audio::Adjust(2)), Some((52, false)));
+        assert_eq!(expected(Some((1, false)), &Audio::Adjust(-5)), Some((0, false)));
+        assert_eq!(expected(Some((10, true)), &Audio::Set(130)), Some((100, false)));
+        assert_eq!(expected(Some((10, false)), &Audio::ToggleMute), Some((10, true)));
+        assert_eq!(expected(None, &Audio::ToggleMute), None);
+        assert_eq!(expected(Some((10, true)), &Audio::SetApp("a".into(), 90)), Some((10, true)));
     }
 
     #[test]

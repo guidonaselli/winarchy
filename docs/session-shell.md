@@ -20,6 +20,9 @@ What the shell draws and owns when Explorer is gone:
   toasts still reach the panel, balloons are discarded. While the panel is open no popup covers it (a tray balloon
   waits until it closes), and a notification whose app cannot be opened stays in the list.
 - **Volume keys** (`Volume_Up/Down/Mute`) through AutoHotkey, with the volume OSD in the island.
+- **Volume panel** (click the speaker in the dock): the output device when there is more than one, the general volume
+  and one slider per app (up to six, the ones playing first). `←`/`→` move the chosen one, `Enter` or a click on its
+  name mutes it. If Windows refuses to switch the output, the sound settings open instead.
 - **Run dialog** on `Win+Alt+R`.
 - **Files**, a native file manager in Rust (`files/`), is what `Win+E` opens when it is installed.
 

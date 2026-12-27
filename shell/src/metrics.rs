@@ -80,7 +80,7 @@ pub fn battery() -> Option<(u8, bool)> {
     (p.BatteryFlag & 128 == 0 && p.BatteryLifePercent <= 100).then_some((p.BatteryLifePercent, p.ACLineStatus == 1))
 }
 
-unsafe fn default_device() -> Option<windows::Win32::Media::Audio::IMMDevice> {
+pub(crate) unsafe fn default_device() -> Option<windows::Win32::Media::Audio::IMMDevice> {
     let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
     en.GetDefaultAudioEndpoint(eRender, eConsole).ok()
 }

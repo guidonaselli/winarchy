@@ -7,7 +7,9 @@ use crate::layout::{px, R};
 use crate::system::{self, Snapshot};
 use crate::theme::{rgb, Theme};
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::Arc;
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::UI::Controls::*;
 use windows::Win32::Foundation::*;
@@ -19,12 +21,12 @@ use windows::Win32::Foundation::SYSTEMTIME;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-const ICONS: &str = "Segoe Fluent Icons";
+pub(crate) const ICONS: &str = "Segoe Fluent Icons";
 const GLYPH_NEWS: &str = "\u{E8A1}";
 const GLYPH_CHEVRON: &str = "\u{E70E}";
 const GLYPH_NET: &str = "\u{E701}";
-const GLYPH_VOLUME: &str = "\u{E767}";
-const GLYPH_MUTE: &str = "\u{E74F}";
+pub(crate) const GLYPH_VOLUME: &str = "\u{E767}";
+pub(crate) const GLYPH_MUTE: &str = "\u{E74F}";
 const GLYPH_BATTERY: &str = "\u{E83F}";
 const GLYPH_CHARGING: &str = "\u{E83E}";
 
@@ -528,63 +530,105 @@ fn publish(snap: &Snapshot, shape: &Shape, height: i32) {
 
 // Menú contextual nativo, como el de la taskbar de Windows: los ajustes del glifo bajo el cursor.
 unsafe fn context_menu(h: HWND, entries: &[(K, MenuEntry)]) {
-    menu_with(h, entries, crate::menu::Header::None, None)
+    let mut at = POINT::default();
+    let _ = GetCursorPos(&mut at);
+    menu_with(h, entries, None, Vec::new(), None, at)
 }
 
-// Clic izquierdo en el estado: un panel con el estado y el control del glifo (deslizador de volumen) sobre sus ajustes.
-unsafe fn status_panel(h: HWND, x: i32) {
-    use crate::menu::Header;
-    let status = with(|c| status_part(&c.shape, c.scale, x)).unwrap_or(StatusPart::Volume);
-    let (header, on_slide): (Header, Option<fn(f32)>) = match status {
-        StatusPart::Volume => {
-            let (v, muted) = system::snapshot().volume.map_or((0.0, false), |(p, muted)| (p as f32 / 100.0, muted));
-            (Header::Slider(t(K::VolumeTitle).to_string(), v, muted), Some(|v| {
-                system::audio(system::Audio::Set((v * 100.0).round() as u32));
-            }))
-        }
-        StatusPart::Network => (Header::Text(if system::snapshot().online.unwrap_or(false) { t(K::Online) } else { t(K::Offline) }.to_string()), None),
-        StatusPart::Input => return,
-        StatusPart::Battery => (crate::metrics::battery().map_or(Header::None, |(p, charging)| Header::Text(format!("{p}%{}", if charging { format!(" · {}", t(K::Charging)) } else { String::new() }))), None),
-    };
-    menu_with(h, &context_entries(Part::Status, status), header, on_slide)
+// Lo que hace una fila que va antes de los ajustes.
+#[derive(Clone, Debug)]
+enum Lead {
+    Nothing,
+    Wifi(crate::wifi::Network),
+    Output(Arc<str>),
+    Master,
+    App(Arc<str>),
 }
 
-unsafe fn menu_with(h: HWND, entries: &[(K, MenuEntry)], header: crate::menu::Header, on_slide: Option<fn(f32)>) {
+// Salidas (solo si hay para elegir), volumen general y uno por app.
+fn volume_rows((percent, muted): (u32, bool), mixer: crate::mixer::Mixer) -> Vec<(crate::menu::Row, Lead)> {
     use crate::menu::Row;
-    if entries.is_empty() && matches!(header, crate::menu::Header::None) {
+    let outputs = if mixer.outputs.len() > 1 { mixer.outputs } else { Vec::new() };
+    let divided = !outputs.is_empty();
+    let mut rows: Vec<_> = outputs.into_iter().map(|o| (Row { current: Some(o.current), ..o.name.into() }, Lead::Output(o.id))).collect();
+    rows.push((Row { divider: divided, level: Some((percent as f32 / 100.0, muted)), ..t(K::VolumeTitle).to_string().into() }, Lead::Master));
+    rows.extend(mixer.apps.into_iter().enumerate().map(|(i, a)| (Row { divider: i == 0, level: Some((a.level, a.muted)), ..a.name.into() }, Lead::App(a.exe))));
+    rows
+}
+
+fn level_command(lead: &Lead, change: crate::menu::Change) -> Option<system::Audio> {
+    use crate::menu::Change::{Mute, Set};
+    let percent = |v: f32| (v * 100.0).round() as u32;
+    Some(match (lead, change) {
+        (Lead::Master, Set(v)) => system::Audio::Set(percent(v)),
+        (Lead::Master, Mute(_)) => system::Audio::ToggleMute,
+        (Lead::App(exe), Set(v)) => system::Audio::SetApp(exe.clone(), percent(v)),
+        (Lead::App(exe), Mute(on)) => system::Audio::MuteApp(exe.clone(), on),
+        _ => return None,
+    })
+}
+
+// Clic izquierdo en el estado: un panel con el estado y el control del glifo (volumen por app y salidas) sobre sus ajustes.
+unsafe fn status_panel(h: HWND, status: StatusPart, at: POINT) {
+    let entries = context_entries(Part::Status, status);
+    match status {
+        StatusPart::Volume => {
+            let mixer = crate::dock_menu::in_time(|| {
+                system::com_init();
+                crate::mixer::read()
+            });
+            let rows = volume_rows(system::snapshot().volume.unwrap_or_default(), mixer);
+            let leads: Vec<Lead> = rows.iter().map(|(_, lead)| lead.clone()).collect();
+            let on_level: crate::menu::OnLevel = Rc::new(move |i, change| {
+                if let Some(command) = leads.get(i).and_then(|lead| level_command(lead, change)) {
+                    system::audio(command);
+                }
+            });
+            menu_with(h, &entries, None, rows, Some(on_level), at)
+        }
+        StatusPart::Network => {
+            let online = system::snapshot().online.unwrap_or(false);
+            menu_with(h, &entries, Some(t(if online { K::Online } else { K::Offline }).to_string()), Vec::new(), None, at)
+        }
+        StatusPart::Battery => {
+            let header = crate::metrics::battery().map(|(p, charging)| format!("{p}%{}", if charging { format!(" · {}", t(K::Charging)) } else { String::new() }));
+            menu_with(h, &entries, header, Vec::new(), None, at)
+        }
+        StatusPart::Input => {}
+    }
+}
+
+unsafe fn menu_with(h: HWND, entries: &[(K, MenuEntry)], header: Option<String>, mut lead: Vec<(crate::menu::Row, Lead)>, on_level: Option<crate::menu::OnLevel>, at: POINT) {
+    use crate::menu::Row;
+    if entries.is_empty() && header.is_none() {
         return;
     }
     // sin Explorer no hay panel de Wi-Fi: las redes van arriba del menú de red
-    let (networks, denied) = match entries.first() {
-        Some((K::MenuNetworkSettings, _)) if crate::session_shell_active() => match crate::wifi::scan() {
-            crate::wifi::Scan::Networks(list) => (list, false),
-            crate::wifi::Scan::Denied => (Vec::new(), true),
-            crate::wifi::Scan::Unavailable => (Vec::new(), false),
-        },
-        _ => (Vec::new(), false),
-    };
-    let mut rows: Vec<Row> = networks.iter().map(|n| n.label().into()).collect();
-    if denied {
-        rows.push(Row { enabled: false, ..t(K::WifiDenied).to_string().into() });
+    if matches!(entries.first(), Some((K::MenuNetworkSettings, _))) && crate::session_shell_active() {
+        match crate::wifi::scan() {
+            crate::wifi::Scan::Networks(list) => lead.extend(list.into_iter().map(|n| (n.label().into(), Lead::Wifi(n)))),
+            crate::wifi::Scan::Denied => lead.push((Row { enabled: false, ..t(K::WifiDenied).to_string().into() }, Lead::Nothing)),
+            crate::wifi::Scan::Unavailable => {}
+        }
     }
-    let extra = rows.len();
-    rows.extend(entries.iter().enumerate().map(|(i, (key, _))| Row { divider: i == 0 && extra > 0, ..t(*key).to_string().into() }));
-    let mut p = POINT::default();
-    let _ = GetCursorPos(&mut p);
+    let (mut rows, lead): (Vec<Row>, Vec<Lead>) = lead.into_iter().unzip();
+    rows.extend(entries.iter().enumerate().map(|(i, (key, _))| Row { divider: i == 0 && !lead.is_empty(), ..t(*key).to_string().into() }));
     let previous = GetForegroundWindow();
     let Some((theme, scale)) = with(|c| (c.theme.clone(), c.scale)) else { return };
-    let chosen = crate::menu::pick_with(header, on_slide, &rows, (p.x, p.y), crate::menu::Anchor::BottomLeft, &theme, scale);
+    let chosen = crate::menu::pick_with(header, on_level, &rows, (at.x, at.y), crate::menu::Anchor::BottomLeft, &theme, scale);
     // sin esto la app del usuario queda desactivada y el teclado no llega a ningún lado hasta el próximo clic
     if previous != h && IsWindow(previous).as_bool() {
         let _ = SetForegroundWindow(previous);
     }
-    if let Some(network) = chosen.and_then(|i| networks.get(i)) {
-        crate::wifi::connect(network.clone());
-    }
-    match chosen.and_then(|i| i.checked_sub(extra)).and_then(|i| entries.get(i)) {
-        Some((_, MenuEntry::Open(target))) => crate::dock_menu::launch(target, ""),
-        Some((_, MenuEntry::Mute)) => system::audio(system::Audio::ToggleMute),
-        None => {}
+    let Some(i) = chosen else { return };
+    match lead.get(i) {
+        Some(Lead::Wifi(network)) => crate::wifi::connect(network.clone()),
+        Some(Lead::Output(id)) => system::audio(system::Audio::Output(id.clone())),
+        Some(_) => {}
+        None => match entries[i - lead.len()].1 {
+            MenuEntry::Open(target) => crate::dock_menu::launch(target, ""),
+            MenuEntry::Mute => system::audio(system::Audio::ToggleMute),
+        },
     }
 }
 
@@ -657,6 +701,13 @@ fn activate(part: Part) {
         Part::Clock if crate::center::available() => {
             if let Some((mon, bottom, scale, theme)) = with(|c| (c.mon, c.bottom, c.scale, c.theme.clone())) {
                 crate::center::toggle(mon, bottom, scale, &theme);
+            }
+            return;
+        }
+        // sin Explorer nadie atiende Win+A: el panel propio, sobre la píldora
+        Part::Status if crate::session_shell_active() => {
+            if let Some((h, r, Some((x, y)))) = with(|c| (c.hwnd, c.shape.status, c.pos)) {
+                unsafe { status_panel(h, StatusPart::Volume, POINT { x: x + r.x, y }) };
             }
             return;
         }
@@ -823,11 +874,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             let down = with(|c| c.pressed.take()).flatten();
             if let (Some(d), Some(u)) = (down, hit_at(x, y)) {
                 if d == u {
-                    let on_input = u == Part::Status && with(|c| status_part(&c.shape, c.scale, x)) == Some(StatusPart::Input);
-                    if on_input {
+                    let status = with(|c| status_part(&c.shape, c.scale, x)).unwrap_or(StatusPart::Volume);
+                    if u == Part::Status && status == StatusPart::Input {
                         crate::metrics::next_input_language();
                     } else if u == Part::Status && crate::session_shell_active() {
-                        status_panel(h, x);
+                        let mut at = POINT::default();
+                        let _ = GetCursorPos(&mut at);
+                        status_panel(h, status, at);
                     } else {
                         activate(u);
                     }

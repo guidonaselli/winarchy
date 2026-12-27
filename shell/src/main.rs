@@ -39,6 +39,7 @@ mod layout;
 mod menu;
 mod media;
 mod metrics;
+mod mixer;
 mod komorebi;
 mod launcher;
 mod launcher_model;

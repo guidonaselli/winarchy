@@ -25,7 +25,7 @@ Winarchy tiene que sentirse **otra cosa** que Windows de fábrica: una sola supe
 | Clima | Clic en la temperatura o en la fila de la isla: ahora, veredicto de lluvia, seis bloques de 4 horas y 7 días con barra de rango; pliega la isla y no toma el foco. Lluvia y veredicto en `accent`, lo demás en `text`/`dim`. Íconos: glifos monocromos de `Segoe UI Symbol` | `weather_flyout.rs` |
 | Dock | Barra 48 con celdas de 42, hover escala 1.14, miniatura DWM, lugares anclables | `dock.rs`, `dock_menu.rs` |
 | Cluster | Píldora derecha del dock: Noticias (periódico, sin contador) y chevron de bandeja en celdas de 36, pines de bandeja de 28, red/volumen/batería en un bloque relleno, reloj con fecha corta («vie 25 dic», según la región de Windows), escritorio | `cluster.rs` |
-| Panel de estado | Clic izquierdo en red/volumen/batería: estado o deslizador sobre los ajustes | `cluster.rs`, `menu.rs` |
+| Panel de estado | Clic izquierdo en red/volumen/batería: estado, o salidas de audio y un deslizador general y por app, sobre los ajustes. Una fila con nivel mide 46: glifo y nombre arriba, riel abajo; silenciada va en `muted` y con el glifo tachado | `cluster.rs`, `menu.rs` |
 | Menú propio | Modal, tematizado, teclado y mouse; reemplaza todo `TrackPopupMenu` | `menu.rs` |
 | Inicio | Búsqueda, pines, grilla, lugares, energía | `start.rs`, `start_model.rs` |
 | Bandeja | Flyout de 6 columnas con íconos reales | `tray_flyout.rs` |
@@ -52,7 +52,7 @@ Winarchy tiene que sentirse **otra cosa** que Windows de fábrica: una sola supe
 - Un solo componente (`menu::pick` / `pick_with`): fila de 32, ↑/↓/Inicio/Fin, Enter o Espacio, Esc, cierra al perder foco o clic afuera. El del dock (`dock_menu.rs`) tiene filas con botón de cierre propio y comparte medidas y resaltado.
 - Una fila deshabilitada va en `muted`, no se elige con mouse ni teclado y se publica así en accesibilidad. Una línea separa grupos. Apretada, la fila baja su resaltado al 60 %.
 - Un clic cuenta si se aprieta y se suelta sobre lo mismo. `press::genuine` descarta en el bucle de mensajes un botón soltado que no se apretó en esa ventana, y el segundo clic del doble clic que abrió un menú no elige nada.
-- Cabecera opcional: línea de estado o deslizador (clic, arrastre, rueda de ±2 %); en silencio el nivel queda visible en `muted`.
+- Cabecera opcional: línea de estado. Cualquier fila puede llevar deslizador (clic, arrastre, rueda de ±2 %, ←/→; Enter silencia); en silencio el nivel queda visible en `muted`.
 - Los menús del shell de Windows (menú de ícono de escritorio, ícono de bandeja de terceros) son del sistema por diseño y no se tematizan.
 
 ### Panel de notificaciones
