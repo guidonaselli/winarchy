@@ -19,6 +19,7 @@ pub struct Window {
 pub struct Frame {
     pub window: Window,
     pub app_id: String,
+    pub minimized: bool,
 }
 
 #[derive(Clone)]
@@ -91,7 +92,7 @@ fn unique_core(app_id: &str, frames: &[Frame], cores: &[Core], resolved: &HashSe
     if open.next().is_some() {
         return None;
     }
-    let free = |core: &&Core| core.parent.is_none() && core.app_id == app_id;
+    let free = |core: &&Core| core.parent.is_none() && core.app_id == app_id && !resolved.contains(&core.window);
     let mut new = cores.iter().filter(free).filter(|c| !preexisting.contains(&c.window));
     if let Some(core) = new.next() {
         return new.next().is_none().then_some(core.window);
@@ -115,9 +116,14 @@ impl Presenter {
         Self { preexisting, ..Self::default() }
     }
 
-    /// Presented frame and CoreWindow pairs, for repositioning.
+    /// Frame and CoreWindow pairs presented at least once.
     pub fn presented(&self) -> impl Iterator<Item = (&Window, &Window)> {
         self.complete.iter()
+    }
+
+    /// The presented pairs that are not being presented again, for repositioning.
+    pub fn settled(&self) -> impl Iterator<Item = (&Window, &Window)> {
+        self.complete.iter().filter(|(frame, _)| !self.pending.contains_key(frame))
     }
 
     /// A window appeared: frames that ran out of time get another chance.
@@ -138,20 +144,31 @@ impl Presenter {
             .iter()
             .map(|f| f.window)
             .filter(|f| self.complete.contains_key(f) || cores.iter().any(|c| c.parent == Some(f.hwnd)))
+            .chain(self.complete.values().copied())
             .collect();
         for entry in frames {
-            let Frame { window: frame, app_id } = entry;
-            if self.complete.contains_key(frame) || self.failed.contains(frame) {
+            let Frame { window: frame, app_id, .. } = entry;
+            if self.failed.contains(frame) {
                 continue;
+            }
+            let known = self.complete.get(frame).copied();
+            if let Some(core) = known {
+                // minimizing detaches the CoreWindow and nothing attaches it again: a restored frame is presented anew
+                let loose = cores.iter().any(|c| c.window == core && c.parent.is_none());
+                if entry.minimized || !(loose || self.pending.contains_key(frame)) {
+                    self.pending.remove(frame);
+                    continue;
+                }
             }
             // a closing frame outlives its CoreWindow: nothing to do until there is another one
             if self.lost.contains(frame) {
                 if !cores.iter().any(|c| c.app_id == *app_id && c.parent.is_none_or(|p| p == frame.hwnd)) {
+                    self.pending.remove(frame);
                     continue;
                 }
                 self.lost.remove(frame);
             }
-            let pending = self.pending.entry(*frame).or_insert_with(|| Pending::new(now));
+            let pending = self.pending.entry(*frame).or_insert_with(|| Pending { core: known, ..Pending::new(now) });
             if pending.core.is_some_and(|core| !live.contains(&core)) {
                 *pending = Pending::new(now);
             }
@@ -199,7 +216,7 @@ mod tests {
     }
 
     fn frame(hwnd: usize) -> Frame {
-        Frame { window: window(hwnd), app_id: "app".into() }
+        Frame { window: window(hwnd), app_id: "app".into(), minimized: false }
     }
 
     fn core(hwnd: usize, parent: Option<usize>) -> Core {
@@ -318,6 +335,33 @@ mod tests {
     }
 
     #[test]
+    fn a_restored_frame_whose_core_came_loose_is_presented_again() {
+        let mut run = Run::new();
+        run.platform.result = Ok(true);
+        run.tick(0, &[core(2, Some(1))]);
+        run.tick(1000, &[core(2, Some(1))]);
+        let attempts = run.platform.attempts.len();
+        let minimized = Snapshot { frames: vec![Frame { minimized: true, ..frame(1) }], cores: vec![core(2, None)] };
+        assert!(!run.presenter.reconcile(run.start + Duration::from_secs(2), &minimized, &mut run.platform, &|_| {}));
+        assert_eq!(run.platform.attempts.len(), attempts, "left alone while minimized");
+        assert!(run.tick(3000, &[core(2, None)]));
+        assert_eq!(run.platform.attempts.last(), Some(&window(2)));
+        run.platform.result = Ok(false);
+        assert!(run.tick(3500, &[core(2, None)]));
+        assert_eq!((run.presenter.presented().count(), run.presenter.settled().count()), (1, 0));
+        let attempts = run.platform.attempts.len();
+        assert!(!run.presenter.reconcile(run.start + Duration::from_secs(30), &minimized, &mut run.platform, &|_| {}), "no deadline while minimized");
+        assert_eq!(run.platform.attempts.len(), attempts);
+        run.platform.result = Ok(true);
+        assert!(run.tick(40_000, &[core(2, None)]), "restored again");
+        assert!(run.tick(40_250, &[core(2, Some(1))]), "attached, not confirmed yet");
+        assert!(!run.tick(41_000, &[core(2, Some(1))]));
+        assert_eq!(run.presenter.settled().collect::<Vec<_>>(), vec![(&window(1), &window(2))]);
+        assert!(run.tick(42_000, &[core(2, None)]));
+        assert!(!run.tick(43_000, &[]), "closed while it was presented again: the timer stops");
+    }
+
+    #[test]
     fn ownership_beats_identity() {
         assert_eq!(select_core(window(1), "app", 2, None, &[core(2, None), core(3, None)]), Ok(Some(window(2))));
         assert!(select_core(window(1), "app", 2, None, &[core(2, Some(3))]).is_err());
@@ -337,5 +381,7 @@ mod tests {
         assert_eq!(unique_core("app", &one, &[core(2, None)], &none, &HashSet::from([window(2)])), Some(window(2)));
         assert_eq!(unique_core("app", &two, &[core(3, None)], &HashSet::from([window(1)]), &none), Some(window(3)));
         assert_eq!(unique_core("app", &one, &[core(3, Some(9))], &none, &none), None);
+        // the loose CoreWindow of a minimized frame is still its own
+        assert_eq!(unique_core("app", &two, &[core(3, None), core(4, None)], &HashSet::from([window(1), window(3)]), &none), Some(window(4)));
     }
 }

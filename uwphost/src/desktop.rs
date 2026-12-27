@@ -114,9 +114,19 @@ fn parent(window: usize) -> Option<usize> {
     (!parent.is_invalid() && parent != unsafe { GetDesktopWindow() }).then_some(parent.0 as usize)
 }
 
+fn minimized(window: Window) -> bool {
+    // SAFETY: Windows validates the HWND.
+    unsafe { IsIconic(handle(window.hwnd)).as_bool() }
+}
+
+/// Restored, but its CoreWindow was left outside when it was minimized.
+pub fn came_loose(frame: Window, core: Window) -> bool {
+    !minimized(frame) && parent(core.hwnd).is_none()
+}
+
 pub fn snapshot() -> Snapshot {
     let all = windows();
-    let frames = all.iter().filter(|(_, frame)| *frame).filter_map(|(w, _)| frame_app_id(w.hwnd).map(|app_id| Frame { window: *w, app_id })).collect();
+    let frames = all.iter().filter(|(_, frame)| *frame).filter_map(|(w, _)| frame_app_id(w.hwnd).map(|app_id| Frame { window: *w, app_id, minimized: minimized(*w) })).collect();
     let cores = all
         .iter()
         .filter(|(_, frame)| !frame)
