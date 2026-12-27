@@ -309,11 +309,13 @@ function Read-WinarchyKomorebiSocket {
        Devuelve lo que contestó; $null si no se pudo. #>
     param([Parameter(Mandatory)][string]$Message)
     if ($env:WINARCHY_TEST_LOG) { return $null }   # una prueba nunca le habla al komorebi del escritorio
+    $sent = $false
     $socket = [Net.Sockets.Socket]::new([Net.Sockets.AddressFamily]::Unix, [Net.Sockets.SocketType]::Stream, [Net.Sockets.ProtocolType]::Unspecified)
     try {
         $socket.ReceiveTimeout = $script:WinarchyKomorebicTimeoutMs
         $socket.Connect([Net.Sockets.UnixDomainSocketEndPoint]::new("$env:LOCALAPPDATA\komorebi\komorebi.sock"))
         $null = $socket.Send([Text.Encoding]::UTF8.GetBytes($Message))
+        $sent = $true
         $socket.Shutdown([Net.Sockets.SocketShutdown]::Send)
         $reply = [IO.MemoryStream]::new()
         $buffer = [byte[]]::new(65536)
@@ -322,7 +324,7 @@ function Read-WinarchyKomorebiSocket {
     }
     catch [Net.Sockets.SocketException] {
         if ($_.Exception.SocketErrorCode -eq 'TimedOut') { throw "komorebi did not answer in $($script:WinarchyKomorebicTimeoutMs / 1000) s." }
-        $null
+        if ($sent) { '' }   # ya entregado: con $null, quien llama repetiría los movimientos
     }
     finally { $socket.Dispose() }
 }
