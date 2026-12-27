@@ -3,10 +3,12 @@
 use crate::i18n::{t, K};
 use crate::launcher_model::{Entry, Verb};
 use crate::system::finished;
+use std::time::{Duration, Instant};
 use windows::ApplicationModel::DataTransfer::{Clipboard, ClipboardHistoryItem, ClipboardHistoryItemsResultStatus as Status, SetHistoryItemAsContentStatus, StandardDataFormats};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
 const MAX_CHARS: usize = 200;
+const READ_FOR: Duration = Duration::from_secs(3);
 
 enum History {
     Off,
@@ -40,6 +42,7 @@ fn items() -> windows::core::Result<Result<Vec<ClipboardHistoryItem>, Status>> {
 }
 
 fn read() -> windows::core::Result<History> {
+    let from = Instant::now();
     let items = match items()? {
         Ok(items) => items,
         Err(Status::ClipboardHistoryDisabled) => return Ok(History::Off),
@@ -52,8 +55,8 @@ fn read() -> windows::core::Result<History> {
         }
         Ok(content.Contains(&StandardDataFormats::Bitmap()?)?.then_some((id, None)))
     };
-    // uno que no se puede leer no tapa a los demás
-    let found: Vec<_> = items.iter().filter_map(|item| content(item).ok().flatten()).collect();
+    // uno que no se puede leer no tapa a los demás, pero entre todos tienen un tope
+    let found: Vec<_> = items.iter().take_while(|_| from.elapsed() < READ_FOR).filter_map(|item| content(item).ok().flatten()).collect();
     Ok(if found.is_empty() && !items.is_empty() { History::Failed } else { History::Items(found) })
 }
 

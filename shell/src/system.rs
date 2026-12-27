@@ -140,6 +140,7 @@ pub(crate) fn finished<T: windows::core::RuntimeType + 'static>(op: &windows::Fo
     let from = std::time::Instant::now();
     while op.Status()? == windows::Foundation::AsyncStatus::Started {
         if from.elapsed() > Duration::from_secs(2) {
+            let _ = op.Cancel();
             return Err(windows::Win32::Foundation::ERROR_TIMEOUT.into());
         }
         std::thread::sleep(Duration::from_millis(1));
