@@ -94,6 +94,7 @@ const COVER_WAIT: Duration = Duration::from_secs(5);
 struct Cover {
     track: (String, String, i32),
     since: Option<Instant>,
+    reads: u8,
     pixels: Option<Arc<Vec<u32>>>,
 }
 
@@ -102,7 +103,9 @@ impl Cover {
         if self.track != track {
             *self = Cover { track, ..Default::default() };
         }
-        if now - *self.since.get_or_insert(now) < COVER_WAIT {
+        // se lee solo con la isla abierta: las primeras lecturas valen aunque el rato ya haya pasado
+        if now - *self.since.get_or_insert(now) < COVER_WAIT || self.reads < 3 {
+            self.reads = self.reads.saturating_add(1);
             if let Some(pixels) = load() {
                 self.pixels = Some(Arc::new(pixels));
             }
@@ -207,6 +210,8 @@ mod tests {
         assert_eq!(of("dos", 13, Some(2)), Some(Arc::new(vec![2])));
         assert_eq!(of("dos", 13, None), Some(Arc::new(vec![2])));
         assert_eq!(of("dos", 14, Some(3)), Some(Arc::new(vec![2])));
-        assert_eq!(asked, 4);
+        assert_eq!(of("tres", 20, None), None);
+        assert_eq!(of("tres", 90, Some(4)), Some(Arc::new(vec![4])), "la isla se volvió a abrir más tarde");
+        assert_eq!(asked, 6);
     }
 }

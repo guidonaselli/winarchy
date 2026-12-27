@@ -2786,9 +2786,9 @@ Say(slowest)
 
     It 'writes what was chosen only in the window that was in front' {
         if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
-        $into = (Get-AhkFunction 'IntoWindow') -replace 'WinWaitActive\(hwnd, , 1\)', '(hwnd = front)' -replace 'WinGetPID', 'PidOf'
+        $into = (Get-AhkFunction 'IntoWindow') -replace 'WinWaitActive\(hwnd, , 1\)', '(hwnd = front)' -replace 'WinGetPID', 'PidOf' -replace 'A_IsAdmin', 'admin'
         Invoke-Ahk -Functions @() -Body @"
-front := 5, elevated := false
+front := 5, elevated := false, admin := false
 PidOf(hwnd) => hwnd
 WindowElevated(pid) => elevated
 WinarchyText(text) => text
@@ -2799,7 +2799,9 @@ IntoWindow(4, () => Say('written'))
 IntoWindow(0, () => Say('written'))
 elevated := true
 IntoWindow(5, () => Say('written'))
-"@ | Should -Be @('written', 'another', 'another', 'elevated')
+admin := true
+IntoWindow(5, () => Say('written'))
+"@ | Should -Be @('written', 'another', 'another', 'elevated', 'written')
     }
 
     It 'writes in the window behind when another shell menu was open' {
@@ -6766,6 +6768,28 @@ Describe 'komorebi queries' {
             Mock Read-WinarchyKomorebiSocket { $null }
             Invoke-WinarchyKomorebiSequence -Commands $commands
             Should -Invoke Invoke-WinarchyKomorebic -Times $commands.Count -Exactly
+        }
+    }
+
+    It 'tells a message komorebi received from one that never reached it' {
+        $dir = Join-Path ([IO.Path]::GetTempPath()) "wk$PID"   # una ruta de socket admite 108 caracteres
+        $null = New-Item -ItemType Directory (Join-Path $dir 'komorebi') -Force
+        $path = Join-Path $dir 'komorebi\komorebi.sock'
+        $before = $env:LOCALAPPDATA, $env:WINARCHY_TEST_LOG
+        $server = [Net.Sockets.Socket]::new([Net.Sockets.AddressFamily]::Unix, [Net.Sockets.SocketType]::Stream, [Net.Sockets.ProtocolType]::Unspecified)
+        try {
+            $env:LOCALAPPDATA = $dir; $env:WINARCHY_TEST_LOG = $null
+            ($null -eq (InModuleScope Winarchy { Read-WinarchyKomorebiSocket -Message 'x' })) | Should -BeTrue
+            $server.Bind([Net.Sockets.UnixDomainSocketEndPoint]::new($path)); $server.Listen(1)
+            # la acepta y la corta sin contestar
+            $cut = Start-ThreadJob { $c = ($using:server).Accept(); Start-Sleep -Milliseconds 300; $c.LingerState = [Net.Sockets.LingerOption]::new($true, 0); $c.Close() }
+            $reply = InModuleScope Winarchy { Read-WinarchyKomorebiSocket -Message 'x' }
+            $null = $cut | Receive-Job -Wait -AutoRemoveJob
+            ($null -eq $reply) | Should -BeFalse
+        }
+        finally {
+            $env:LOCALAPPDATA, $env:WINARCHY_TEST_LOG = $before
+            $server.Dispose(); Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
 }

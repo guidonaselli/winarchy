@@ -12,6 +12,7 @@ use windows::{
 
 const MAX_SCAN_BYTES: usize = 256 * 1024 * 1024;
 const CHUNK_BYTES: usize = 64 * 1024;
+const UNFROZEN_EVENT: u64 = 0x24;
 const PRESENTATION_READY_EVENT: u64 = 0x26;
 
 // first bytes of each private method in the builds measured; any change fails closed
@@ -127,6 +128,7 @@ pub struct Needed {
     pub discovery: bool,
     pub visibility: bool,
     pub readiness: bool,
+    pub unfreeze: bool,
 }
 
 pub fn needed(wrapper: &Wrapper, attached: bool) -> Needed {
@@ -135,6 +137,8 @@ pub fn needed(wrapper: &Wrapper, attached: bool) -> Needed {
         discovery: unowned,
         visibility: unowned || wrapper.wait_flags & 1 != 0 || !attached,
         readiness: unowned || wrapper.wait_flags & 2 != 0 || !attached,
+        // minimizing freezes the view; Windows checks again on this event and waits on if it is still frozen
+        unfreeze: wrapper.wait_flags & 4 != 0,
     }
 }
 
@@ -160,10 +164,12 @@ pub fn advance(wrapper: &Wrapper, core: usize, attached: bool, symbols: &Symbols
             let visibility: unsafe extern "system" fn(usize, u32, u32) = std::mem::transmute(symbols.visibility);
             visibility(base, 1, 1);
         }
-        if needed.readiness {
-            owns()?;
-            let readiness: unsafe extern "system" fn(usize, u64) = std::mem::transmute(symbols.readiness);
-            readiness(base, PRESENTATION_READY_EVENT);
+        for (wanted, event) in [(needed.readiness, PRESENTATION_READY_EVENT), (needed.unfreeze, UNFROZEN_EVENT)] {
+            if wanted {
+                owns()?;
+                let readiness: unsafe extern "system" fn(usize, u64) = std::mem::transmute(symbols.readiness);
+                readiness(base, event);
+            }
         }
     }
     Ok(())
@@ -264,9 +270,10 @@ mod tests {
     #[test]
     fn only_the_missing_events_are_sent() {
         let wrapper = |client, wait_flags| Wrapper { interface: 0, client, wait_flags };
-        assert_eq!(needed(&wrapper(0, 0), false), Needed { discovery: true, visibility: true, readiness: true });
-        assert_eq!(needed(&wrapper(1, 1), true), Needed { discovery: false, visibility: true, readiness: false });
-        assert_eq!(needed(&wrapper(1, 2), true), Needed { discovery: false, visibility: false, readiness: true });
-        assert_eq!(needed(&wrapper(1, 0), true), Needed { discovery: false, visibility: false, readiness: false });
+        assert_eq!(needed(&wrapper(0, 0), false), Needed { discovery: true, visibility: true, readiness: true, unfreeze: false });
+        assert_eq!(needed(&wrapper(1, 1), true), Needed { discovery: false, visibility: true, readiness: false, unfreeze: false });
+        assert_eq!(needed(&wrapper(1, 2), true), Needed { discovery: false, visibility: false, readiness: true, unfreeze: false });
+        assert_eq!(needed(&wrapper(1, 4), true), Needed { discovery: false, visibility: false, readiness: false, unfreeze: true });
+        assert_eq!(needed(&wrapper(1, 0), true), Needed { discovery: false, visibility: false, readiness: false, unfreeze: false });
     }
 }

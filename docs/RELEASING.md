@@ -29,8 +29,8 @@ estar publicados antes de probar la instalación y antes de mover `release`.
 3. **Checks en verde**: `.\tests\Invoke-WinarchyChecks.ps1` (parseo + Pester + clippy y tests de cada crate). Es lo mismo
    que corre CI; una release no sale con el gate en rojo.
 4. **Tag**: `git tag -a vX.Y.Z -m "winarchy vX.Y.Z"` y `git push origin vX.Y.Z`.
-5. **Pre-release** con los seis assets: `gh release create vX.Y.Z --prerelease
-   --notes-file <notas> <los seis .exe>`. Los assets ya son públicos y `releases/latest`
+5. **Pre-release** con los cinco assets: `gh release create vX.Y.Z --prerelease
+   --notes-file <notas> <los cinco .exe>`. Los assets ya son públicos y `releases/latest`
    (la API del chequeo de updates) la ignora.
 6. **Windows Sandbox** (feature `Containers-DisposableClientVM`) si la release toca
    `install.ps1`, `boot.ps1` o `versions.lock.toml`:

@@ -161,6 +161,10 @@ pub fn run(window: HWND, parent: HANDLE, symbols: &Symbols, preexisting: HashSet
                 DispatchMessageW(&message);
             }
         }
+        // restoring raises no create or show event, only a move
+        if !ticking && MOVED.get() && presenter.presented().any(|(frame, core)| desktop::came_loose(*frame, *core)) {
+            APPEARED.set(true);
+        }
         if APPEARED.replace(false) {
             presenter.window_appeared();
             appeared_at = Instant::now();
@@ -208,8 +212,8 @@ pub fn run(window: HWND, parent: HANDLE, symbols: &Symbols, preexisting: HashSet
             MOVED.set(true);
         }
         if MOVED.replace(false) {
-            told.retain(|frame, _| presenter.presented().any(|(live, _)| live == frame));
-            for (frame, core) in presenter.presented() {
+            told.retain(|frame, _| presenter.settled().any(|(live, _)| live == frame));
+            for (frame, core) in presenter.settled() {
                 let Some(size) = desktop::fit(*frame, *core) else { continue };
                 let told = told.entry(*frame).or_default();
                 if told.due(size) {
