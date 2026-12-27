@@ -369,17 +369,25 @@ pub fn show() {
     unsafe {
         let r = monitor_under_mouse();
         let Some(hwnd) = place(o, r, crate::mon_scale(&r)) else { return };
-        let front = take_front(hwnd);
-        let _ = SetFocus(hwnd);
-        if front {
-            in_front(hwnd);
-        } else {
-            SetTimer(hwnd, T_FRONT, FRONT_MS, None);
-        }
+        bring(hwnd);
     }
 }
 
+unsafe fn bring(hwnd: HWND) {
+    let front = take_front(hwnd);
+    let _ = SetFocus(hwnd);
+    if front {
+        in_front(hwnd);
+    } else {
+        SetTimer(hwnd, T_FRONT, FRONT_MS, None);
+    }
+}
+
+// SetFocus activa la ventana dentro de su hilo aunque Windows le haya negado el frente: manda el frente real.
 fn in_front(hwnd: HWND) {
+    if unsafe { GetForegroundWindow() } != hwnd {
+        return;
+    }
     let turn = with_open(|open| (!std::mem::replace(&mut open.front, true)).then_some(open.turn)).flatten();
     if let Some(turn) = turn {
         tell_ahk_with(WM_MENU_SHOWN, 1, turn as isize);
@@ -389,6 +397,7 @@ fn in_front(hwnd: HWND) {
 
 unsafe fn never_in_front(hwnd: HWND) {
     let _ = KillTimer(hwnd, T_FRONT);
+    in_front(hwnd);
     // sin el foco las teclas irían a otra ventana: se retira y AHK abre la paleta de respaldo
     if with_open(|open| open.front) == Some(false) {
         crate::dock_menu::log("menu: Windows denied the foreground");

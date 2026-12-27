@@ -417,14 +417,16 @@ fn a_menu_that_never_got_the_foreground_closes_for_the_fallback() {
     on_own_desktop("denied", |h| unsafe {
         let open_after_wait = |front: bool| {
             place(opening(vec![]), SCREEN, 1.0).unwrap();
+            // un escritorio propio no recibe entrada: Windows siempre le niega el frente
+            bring(h);
             if front {
-                SendMessageW(h, WM_ACTIVATE, WPARAM(WA_ACTIVE as usize), LPARAM(0));
+                with_open(|open| open.front = true);
             }
             SendMessageW(h, WM_TIMER, WPARAM(T_FRONT), LPARAM(0));
             (with_open(|_| ()).is_some(), IsWindowVisible(h).as_bool())
         };
-        assert_eq!(open_after_wait(true), (true, true));
         assert_eq!(open_after_wait(false), (false, false));
+        assert_eq!(open_after_wait(true), (true, true));
     });
 }
 

@@ -2772,7 +2772,8 @@ LetForeground(pid) {
 ; La shell no manda teclas: si Windows le negó el frente, lo toma AHK, que sí puede generar entrada propia.
 RaiseShellWindow(hwnd) {
     try {
-        if WinGetClass(hwnd) ~= '^WinarchyShell' {
+        ; pudo cerrarse mientras llegaba el pedido
+        if WinGetClass(hwnd) ~= '^WinarchyShell' && WinGetStyle(hwnd) & 0x10000000 {
             LetForeground(WinGetPID(hwnd))
             WinActivate(hwnd)
         }

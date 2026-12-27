@@ -2919,10 +2919,11 @@ Sleep(700)
 "@ | Should -Be $Expected
     }
 
-    It 'raises only the windows of the shell when Windows denied them the foreground' {
+    It 'raises only the visible windows of the shell when Windows denied them the foreground' {
         if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
         Invoke-Ahk -Functions 'RaiseShellWindow' -Body @'
-WinGetClass(hwnd) => hwnd = 1 ? 'WinarchyShellMenu' : hwnd = 2 ? 'Notepad' : WinGone()
+WinGetClass(hwnd) => hwnd = 1 || hwnd = 4 ? 'WinarchyShellMenu' : hwnd = 2 ? 'Notepad' : WinGone()
+WinGetStyle(hwnd) => hwnd = 4 ? 0 : 0x10000000
 WinGone() {
     throw TargetError('gone')
 }
@@ -2932,6 +2933,7 @@ WinActivate(hwnd) => Say('raise ' hwnd)
 RaiseShellWindow(1)
 RaiseShellWindow(2)
 RaiseShellWindow(3)
+RaiseShellWindow(4)
 Say('end')
 '@ | Should -Be @('let 41', 'raise 1', 'end')
     }
