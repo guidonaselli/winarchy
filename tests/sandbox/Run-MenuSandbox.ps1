@@ -7,6 +7,7 @@
   and ends with the ones that lock, sign out, restart and shut down, checked in the guest's event log.
   -Only <regex> tries just the entries whose path matches (Tiling > Layout), without the power ones.
   -Notifications opens a controlled toast from its popup and from the Win+N panel instead.
+  -Insert picks emojis and clipboard history items without Explorer and checks what gets written in an editor and in this PC's WezTerm.
   Results and screenshots land in <Out>\<timestamp>-menu\.
 #>
 [CmdletBinding()]
@@ -16,7 +17,8 @@ param(
     [string]$Out = (Join-Path $env:TEMP 'winarchy-sandbox'),
     [switch]$Entries,
     [string]$Only,
-    [switch]$Notifications
+    [switch]$Notifications,
+    [switch]$Insert
 )
 $ErrorActionPreference = 'Stop'
 if ($Only) { $Entries = $true }
@@ -27,7 +29,7 @@ $ahk = @("$env:LOCALAPPDATA\Programs\AutoHotkey\v2", "$env:ProgramFiles\AutoHotk
 if (-not $ahk) { throw 'AutoHotkey v2 not found.' }
 $run = Join-Path $Out "$(Get-Date -Format 'yyyyMMdd-HHmmss')-menu"
 New-Item -ItemType Directory -Path "$run\bin" -Force | Out-Null
-Copy-Item (Join-Path $PSScriptRoot 'Probe-Menu*.ps1'), (Join-Path $PSScriptRoot 'Menu-Keys.ps1'), "$root\versions.lock.toml", "$root\games.toml" $run
+Copy-Item (Join-Path $PSScriptRoot 'Probe-Menu*.ps1'), (Join-Path $PSScriptRoot 'Probe-Insert.ps1'), (Join-Path $PSScriptRoot 'Menu-Keys.ps1'), "$root\versions.lock.toml", "$root\games.toml" $run
 Copy-Item $Shell "$run\bin\winarchy-shell.exe"
 Copy-Item $Index "$run\bin\winarchy-index.exe"
 # el theme.ini de esta PC puede ser anterior a la plantilla
@@ -44,6 +46,7 @@ if ($Entries) {
         $maps["$env:ProgramFiles\$tool"] = "C:\Program Files\$tool"
     }
 }
+if ($Insert -and (Test-Path "$env:ProgramFiles\WezTerm")) { $maps["$env:ProgramFiles\WezTerm"] = 'C:\Program Files\WezTerm' }
 $folders = $maps.GetEnumerator() | ForEach-Object { "<MappedFolder><HostFolder>$($_.Key)</HostFolder><SandboxFolder>$($_.Value)</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>" }
 $config = "<Configuration><ClipboardRedirection>Disable</ClipboardRedirection><vGPU>Disable</vGPU><Networking>Disable</Networking><MemoryInMB>4096</MemoryInMB><MappedFolders><MappedFolder><HostFolder>$run</HostFolder><SandboxFolder>C:\sandbox</SandboxFolder><ReadOnly>false</ReadOnly></MappedFolder>$(-join $folders)</MappedFolders></Configuration>"
 $id = ((& $wsb start --raw -c $config | Out-String) | ConvertFrom-Json).Id
@@ -72,7 +75,7 @@ function Test-Power([string]$Entry, [string]$Test) {
 $bad = 0
 try {
     Connect-Guest
-    $probe = if ($Entries) { 'Probe-MenuEntries.ps1' } elseif ($Notifications) { 'Probe-MenuNotifications.ps1' } else { 'Probe-Menu.ps1' }
+    $probe = if ($Entries) { 'Probe-MenuEntries.ps1' } elseif ($Notifications) { 'Probe-MenuNotifications.ps1' } elseif ($Insert) { 'Probe-Insert.ps1' } else { 'Probe-Menu.ps1' }
     $filter = if ($Only) { " -Only `"$Only`"" }
     $code = Invoke-Guest ExistingLogin "powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\sandbox\$probe$filter"
     Get-Content (Join-Path $run $(if ($Entries) { 'entries.log' } else { 'menu.log' })) -ErrorAction SilentlyContinue

@@ -2749,6 +2749,80 @@ Sleep(300)
         $script:Ahk | Should -Not -Match 'A_TrayMenu'
     }
 
+    It 'sends every emoji group in one message, named in <Lang>' -ForEach @(@{ Lang = 'es'; Name = 'cara sonriendo'; Group = 'Banderas' }, @{ Lang = 'en'; Name = 'grinning face'; Group = 'Flags' }) {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        $lines = Invoke-Ahk -Functions 'EmojiItems', 'EmojiRows', 'IntoWindow', 'MenuJson', 'MenuHas', 'JsonText', 'PickerPreviewStale', 'FileMtime' -Body @"
+RepoRoot := '$script:Root', WinarchyLocale := '$Lang'
+WinarchyText(text) => text = 'Flags' ? '$Group' : text
+Notice(text) => 0
+WindowElevated(pid) => 0
+opening := {actions: [], late: [], make: Map()}
+Say(MenuJson(EmojiItems(1), opening))
+slowest := 0
+for it in opening.late {
+    from := A_TickCount
+    rows := MenuJson(it.build.Call(), opening, it.icon)
+    slowest := Max(slowest, A_TickCount - from)
+    Say(rows)
+}
+Say(slowest)
+"@
+        $groups = $lines[0] | ConvertFrom-Json
+        $groups.Count | Should -Be 9
+        $groups[-1].text | Should -Be $Group
+        @($groups.late | Select-Object -Unique).Count | Should -Be 9
+        $rows = $lines[1..9] | ForEach-Object {
+            [Text.Encoding]::UTF8.GetByteCount($_) | Should -BeLessThan (64KB - 200)
+            $_ | ConvertFrom-Json
+        }
+        $rows[0].text | Should -BeExactly $Name
+        $rows[0].emoji | Should -BeExactly ([char]::ConvertFromUtf32(0x1F600))
+        @($rows.run) | Should -Be @(0..($rows.Count - 1))
+        @($rows | Where-Object { -not $_.text -or -not $_.emoji }) | Should -BeNullOrEmpty
+        $rows.Count | Should -Be @(Get-Content (Join-Path $script:Root 'assets\emoji.tsv')).Count
+        Write-Host "slowest emoji group: $($lines[10]) ms"
+        [int]$lines[10] | Should -BeLessThan 250
+    }
+
+    It 'writes what was chosen only in the window that was in front' {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        $into = (Get-AhkFunction 'IntoWindow') -replace 'WinWaitActive\(hwnd, , 1\)', '(hwnd = front)' -replace 'WinGetPID', 'PidOf'
+        Invoke-Ahk -Functions @() -Body @"
+front := 5, elevated := false
+PidOf(hwnd) => hwnd
+WindowElevated(pid) => elevated
+WinarchyText(text) => text
+Notice(text) => Say(text ~= 'administrator' ? 'elevated' : 'another')
+$into
+IntoWindow(5, () => Say('written'))
+IntoWindow(4, () => Say('written'))
+IntoWindow(0, () => Say('written'))
+elevated := true
+IntoWindow(5, () => Say('written'))
+"@ | Should -Be @('written', 'another', 'another', 'elevated')
+    }
+
+    It 'keeps the Windows shortcut for emoji and clipboard outside the session shell' {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        $show = 'ShowEmoji', 'ShowClipboard' | ForEach-Object { (Get-AhkFunction $_) -replace '\bSend\(', 'Sent(' }
+        Invoke-Ahk -Functions @() -Body @"
+session := false, shell := 1
+SessionShellActive() => session
+GetShellPid() => shell
+Sent(keys) => Say(keys)
+InTerminal() => false
+IntoWindow(hwnd, write) => 0
+EmojiItems(into) => []
+OpenShellMenu(mode, items, path, fallback) => (Say(mode), fallback())
+$($show -join "`n")
+ShowEmoji(), ShowClipboard()
+session := true
+ShowEmoji(), ShowClipboard()
+shell := 0
+ShowEmoji(), ShowClipboard()
+"@ | Should -Be @('#;', '#v', 'emoji', '#;', 'clipboard', '#v', '#;', '#v')
+    }
+
     It 'publishes any menu text as valid JSON with one index per action' {
         if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
         $json = Invoke-Ahk -Functions 'MenuJson', 'MenuHas', 'JsonText', 'PickerPreviewStale', 'FileMtime' -Body @'

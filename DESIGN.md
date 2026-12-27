@@ -5,7 +5,7 @@ Winarchy tiene que sentirse **otra cosa** que Windows de fábrica: una sola supe
 ## Principios
 1. **Un theme manda.** Color, fuente y acento salen de `themes/<nombre>/theme.toml` → `config/shell/theme.json`. Ningún color en código. Una superficie nueva lee `Theme`, no define paleta propia: a lo sumo deriva tonos de él.
 2. **Nada de controles de sistema a la vista.** Menús, deslizadores y paneles se dibujan con el theme. Un `TrackPopupMenu` o un control común en una captura es un defecto.
-3. **Densidad baja, información alta.** Una línea por dato, mono, sin íconos decorativos ni emoji. El estado se lee de un vistazo (hora, app de origen, porcentaje).
+3. **Densidad baja, información alta.** Una línea por dato, mono, sin íconos decorativos ni emoji (salvo como contenido: el selector de emoji). El estado se lee de un vistazo (hora, app de origen, porcentaje).
 4. **Movimiento que explica.** Entrar, salir o cambiar de estado se anima; lo demás no. Todo respeta «efectos de animación» de Windows (`dock::motion_enabled`).
 5. **Cero sorpresa del sistema.** Lo que Windows hacía y Winarchy reemplaza (menús, OSD, notificaciones, Inicio, bandeja) no puede degradarse a una versión sin theme ni quedar a medias.
 

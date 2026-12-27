@@ -27,8 +27,9 @@ public static class K {
         uint ext = vk == 0x5B || (vk >= 0x21 && vk <= 0x28) ? 1u : 0u;
         keybd_event(vk, (byte)MapVirtualKey(vk, 0), ext | (up ? 2u : 0u), UIntPtr.Zero);
     }
+    public static int Gap = 0;   // milisegundos entre una tecla y la siguiente
     public static void Press(params byte[] keys) {
-        foreach (var k in keys) Send(k, false);
+        foreach (var k in keys) { Send(k, false); Thread.Sleep(Gap); }
         for (int i = keys.Length - 1; i >= 0; i--) Send(keys[i], true);
     }
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);

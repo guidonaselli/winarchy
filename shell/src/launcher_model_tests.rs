@@ -1,6 +1,6 @@
 use super::*;
 
-const TREE: &str = r#"{"text":"Winarchy","kids":[
+const TREE: &str = r#"{"kids":[
  {"text":"Esta ventana","hint":"wezterm · repo","late":"window","kids":[{"text":"wezterm · repo","late":"windows"},{"text":"Hacer flotar","run":1},{"text":"Es un juego","run":2}]},
  {"text":"Apps","late":"apps","kids":[
    {"text":"7-Zip File Manager","open":"a7"},{"text":"Discord","open":"ad"},{"text":"Reset settings","open":"ar"},{"text":"Settings","open":"as"},

@@ -118,6 +118,31 @@ fn the_key_that_opened_it_counts_only_after_it_is_released() {
 }
 
 #[test]
+fn a_copied_row_pastes_and_the_shortcut_still_held_does_not() {
+    on_own_desktop("clips", |h| unsafe {
+        // con la A y no con la V, para no leer el portapapeles de la persona: la regla es la misma
+        place(Opening { held: 0x41, ..opening(vec![]) }, SCREEN, 1.0).unwrap();
+        let marked = || with_open(|o| o.menu.search.selected).unwrap();
+        write(h, "x\u{1}");
+        assert!(!marked(), "a held Ctrl+A is still the shortcut that opened it");
+        key_released();
+        write(h, "\u{1}");
+        assert!(marked());
+        let clip = Entry { text: "secret".into(), open: "id-1".into(), verb: Some(Verb::Paste), ..Default::default() };
+        with_open(|o| {
+            o.menu = Launcher::new(Entry { text: "Clipboard".into(), late: CLIPS.into(), ..Default::default() }, Vec::new(), MAX_ROWS);
+            assert!(o.menu.waiting() && o.menu.fill(CLIPS, vec![clip.clone()]) && !o.menu.waiting());
+            assert_eq!((o.menu.crumb().as_str(), o.menu.enter()), ("Clipboard", Act::Do(Verb::Paste, "id-1".into())));
+        });
+        assert!(!has_more(&clip), "a copied row has no other actions");
+        key(h, VK_RETURN, false);
+        SendMessageW(h, WM_KEYUP, WPARAM(VK_RETURN.0 as usize), LPARAM(0));
+        assert!(with(|m| m.open.is_none() && m.leaving.is_none()).unwrap());
+        assert!(!USES.lock().unwrap().contains_key("id-1"), "what was copied is never counted nor saved");
+    });
+}
+
+#[test]
 fn a_dangerous_row_needs_a_second_press_and_a_click_must_end_where_it_began() {
     on_own_desktop("danger", |h| unsafe {
         place(opening(vec![4]), SCREEN, 1.0).unwrap();

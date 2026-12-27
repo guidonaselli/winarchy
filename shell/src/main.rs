@@ -14,6 +14,7 @@ mod dock_thumb;
 mod calendar;
 mod calendars;
 mod clipboard;
+mod clipboard_history;
 mod cluster;
 mod power;
 mod world;

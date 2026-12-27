@@ -37,6 +37,7 @@ const T_ANIM: usize = 1;
 const WM_APPS: u32 = WM_APP + 1;
 const WM_FILES: u32 = WM_APP + 2;
 const WM_PICTURE: u32 = WM_APP + 3;
+const WM_CLIPS: u32 = WM_APP + 4;
 // antes de esto nadie llegó a leer la lista: el primer resultado puede cambiar
 const QUICK_MS: u128 = 200;
 const PIC_W_DIP: i32 = 304;
@@ -51,6 +52,7 @@ const MAX_USES: usize = 500;
 const NARROW_CHARS: usize = 31;
 const VEIL_ALPHA: u8 = 102;
 const APPS: &str = "apps";
+const CLIPS: &str = "clipboard";
 const ICONS_FONT: &str = "Segoe MDL2 Assets";
 const CHEVRON: &str = "\u{E76C}";
 const CHECK: &str = "\u{E73E}";
@@ -376,7 +378,24 @@ pub fn show() {
     }
 }
 
-unsafe fn place(o: Opening, r: RECT, scale: f32) -> Option<HWND> {
+// El portapapeles no pasa por la tubería ni por AHK: su fila es solo la acción de pegar.
+fn title(o: &mut Opening) {
+    match o.mode.as_str() {
+        "emoji" => o.root.text = "Emoji".into(),
+        CLIPS => {
+            o.root = Entry { text: t(K::ClipHistory).into(), late: CLIPS.into(), ..Default::default() };
+            let turn = o.turn;
+            crate::clipboard_history::list(move |rows| {
+                FILLS.lock().unwrap().push((turn, CLIPS.into(), rows));
+                wake(WM_CLIPS);
+            });
+        }
+        _ => {}
+    }
+}
+
+unsafe fn place(mut o: Opening, r: RECT, scale: f32) -> Option<HWND> {
+    title(&mut o);
     let foreground = GetForegroundWindow();
     let apps = crate::start::apps();
     let mut menu = Launcher::new(o.root, o.path, MAX_ROWS);
@@ -495,6 +514,13 @@ fn finish() {
             }
         }
         hide();
+    }
+    if let Act::Do(Verb::Paste, id) = &act {
+        let turn = open.turn;
+        crate::clipboard_history::restore(id.clone(), move |done| match done {
+            true => tell_ahk_with(WM_MENU_RUN, 0, turn as isize),
+            false => crate::notify(t(K::ClipGone)),
+        });
     }
     if let Act::Run { index, confirmed } = act {
         tell_ahk_with(WM_MENU_RUN, index as usize * 2 + confirmed as usize, open.turn as isize);
@@ -647,7 +673,7 @@ fn footer(l: &Launcher) -> String {
         K::MenuKeysInside
     });
     let chosen = l.selected().filter(|_| seen).map(|r| l.entry(r));
-    let open = chosen.map(|_| t(K::MenuKeysOpen));
+    let open = chosen.map(|e| t(if e.verb == Some(Verb::Paste) || !e.emoji.is_empty() && !e.is_menu() { K::MenuKeysInsert } else { K::MenuKeysOpen }));
     let more = chosen.filter(|e| has_more(e)).map(|_| t(K::MenuMore));
     open.into_iter().chain([keys]).chain(more).collect::<Vec<_>>().join("   ")
 }
@@ -698,7 +724,7 @@ unsafe fn draw(m: &Menu) -> Option<Drawn> {
     }
     let query = &l.search.text;
     if query.is_empty() {
-        let hint = t(if l.at_root() { K::MenuSearch } else { K::MenuSearchHere });
+        let hint = t(if crumb.is_empty() { K::MenuSearch } else { K::MenuSearchHere });
         ink(buf, (stride, h), REGULAR, head, hint, family, scale, muted, font + 2, DT_LEFT);
         fill_round_a(buf, stride, h, R { x: head.x - px(3, scale), y: head.y + head.h / 2 - px(10, scale), w: px(2, scale).max(1), h: px(20, scale) }, 0, accent, 1.0);
     } else {
@@ -715,7 +741,7 @@ unsafe fn draw(m: &Menu) -> Option<Drawn> {
 
     let bounds = |r: &R| accesskit::Rect::new(r.x as f64, r.y as f64, (r.x + r.w) as f64, (r.y + r.h) as f64);
     let mut search = accesskit::Node::new(accesskit::Role::SearchInput);
-    let place = t(if l.at_root() { K::MenuSearch } else { K::MenuSearchHere });
+    let place = t(if crumb.is_empty() { K::MenuSearch } else { K::MenuSearchHere });
     search.set_label(if crumb.is_empty() { place.to_owned() } else { format!("{crumb}, {place}") });
     search.set_value(query.as_str());
     search.set_bounds(bounds(&g.head));
@@ -737,6 +763,10 @@ unsafe fn draw(m: &Menu) -> Option<Drawn> {
             let pixels = (!e.open.is_empty() && e.verb.is_none()).then(|| crate::start::icon_pixels(if e.icon.is_empty() { &e.open } else { &e.icon }, icon)).flatten();
             match pixels {
                 Some(p) => crate::start::blit(buf, (stride, h), x, mid(icon), icon, &p),
+                None if !e.emoji.is_empty() => {
+                    let spare = px(4, scale);
+                    ink(buf, (stride, h), REGULAR, R { x: x - spare, w: icon + 2 * spare, ..*r }, &e.emoji, family, scale, fg, 15, DT_CENTER);
+                }
                 None => {
                     let glyph = char::from_u32(e.ic).filter(|c| *c != '\0').unwrap_or('\u{E700}');
                     let glyph = if e.ic == 0 && !e.open.is_empty() { "\u{E74C}".to_string() } else { glyph.to_string() };
@@ -969,7 +999,9 @@ fn paste(h: HWND) {
 
 fn typed(h: HWND, code: u16) {
     // las teclas que abren (Espacio, Esc, letras) dan el carácter de su propio código, en mayúscula o minúscula
-    if with(|m| m.held != 0 && (m.held == code || u8::try_from(code).is_ok_and(|c| c.to_ascii_uppercase() as u16 == m.held))) == Some(true) {
+    // con Ctrl, Windows manda la posición de la letra en el alfabeto: el atajo del portapapeles pegaría en el buscador
+    let of_ctrl = |held: u16| (0x41..=0x5A).contains(&held) && held & 0x1F == code;
+    if with(|m| m.held != 0 && (m.held == code || of_ctrl(m.held) || u8::try_from(code).is_ok_and(|c| c.to_ascii_uppercase() as u16 == m.held))) == Some(true) {
         return;
     }
     let query = || with_open(|open| open.menu.search.text.clone()).unwrap_or_default();
@@ -1052,6 +1084,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             if apps.is_some() {
                 settle();
             }
+            return LRESULT(0);
+        }
+        WM_CLIPS => {
+            fill();
             return LRESULT(0);
         }
         WM_FILES => {
