@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use windows::core::{w, GUID, HSTRING, PCWSTR};
 use windows::Win32::System::Com::{CoAllowSetForegroundWindow, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_LOCAL_SERVER, COINIT_MULTITHREADED};
 use windows::Win32::UI::Notifications::INotificationActivationCallback;
+use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 // Abierto es atendido: sale del panel, y vuelve si no abre.
 pub fn open(toast: Toast, target: String) {
@@ -13,11 +14,16 @@ pub fn open(toast: Toast, target: String) {
     let sent = toast.app.clone().zip(toast.argument.clone());
     let failed: Box<dyn FnOnce() + Send> = Box::new(move || wpn::restore(toast));
     let Some((app, argument)) = sent else { return launch_or(&target, "", failed) };
+    let before = unsafe { GetForegroundWindow() }.0 as isize;
     std::thread::spawn(move || {
         let Some(class) = activator(&app) else { return launch_or(&target, "", failed) };
         let name = app.clone();
         match activate_with_deadline(move || activate(class, &app, &argument).map_err(|e| e.code().0), ACTIVATION_DEADLINE) {
-            Ok(()) => {}
+            Ok(()) => {
+                if let Some(hidden) = hidden_in_front(before, foreground) {
+                    crate::komorebi::bring_to_front(hidden);
+                }
+            }
             Err(Some(code)) => {
                 log(&format!("toast activation failed: {name} hr=0x{:08X}", code as u32));
                 launch_or(&target, "", failed);
@@ -30,6 +36,27 @@ pub fn open(toast: Toast, target: String) {
             }
         }
     });
+}
+
+fn foreground() -> (isize, bool) {
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let front = unsafe { GetForegroundWindow() };
+    (front.0 as isize, unsafe { crate::dock::off_view(front) })
+}
+
+// La app puede tomar el foco con su ventana escondida en otro workspace, y komorebi no siempre la sigue.
+// Dos lecturas seguidas: en medio de un cambio de workspace la de antes figura al frente y escondida un instante.
+fn hidden_in_front(before: isize, mut front: impl FnMut() -> (isize, bool)) -> Option<isize> {
+    let mut last = None;
+    for _ in 0..20 {
+        let (window, hidden) = front();
+        let found = (hidden && window != before).then_some(window);
+        if found.is_some() && found == last {
+            return found;
+        }
+        last = found;
+    }
+    None
 }
 
 fn log(text: &str) {

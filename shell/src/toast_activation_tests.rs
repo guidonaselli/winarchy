@@ -50,6 +50,20 @@ fn the_app_that_sent_the_toast_gets_its_argument() {
 }
 
 #[test]
+fn a_window_left_hidden_in_front_is_brought_to_view() {
+    let found = |before, reads: &[(isize, bool)]| {
+        let mut reads = reads.iter().copied().chain(std::iter::repeat(*reads.last().unwrap()));
+        hidden_in_front(before, || reads.next().unwrap())
+    };
+    assert_eq!(found(1, &[(1, false), (2, true), (2, true)]), Some(2));
+    // komorebi la siguió, o la app ya estaba a la vista
+    assert_eq!(found(1, &[(2, true), (2, false)]), None);
+    assert_eq!(found(1, &[(2, false)]), None);
+    // la que ya estaba al frente antes del clic no es la que abrió el aviso
+    assert_eq!(found(1, &[(1, true)]), None);
+}
+
+#[test]
 fn the_activator_comes_from_the_shortcut_with_the_same_app_id() {
     use windows::Win32::Storage::EnhancedStorage::{PKEY_AppUserModel_ID, PKEY_AppUserModel_ToastActivatorCLSID};
     use windows::Win32::System::Com::StructuredStorage::InitPropVariantFromCLSID;
