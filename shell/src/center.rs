@@ -229,7 +229,7 @@ pub fn toggle(mon: (i32, i32, i32, i32), bottom: bool, scale: f32, theme: &Theme
         SetTimer(h, T_WATCH, WATCH_MS, None);
         animate(h);
         let _ = ShowWindow(h, SW_SHOWNA);
-        let _ = SetForegroundWindow(h);
+        crate::komorebi::take_front(h);
         let _ = SetFocus(h);
     }
 }
@@ -400,10 +400,8 @@ fn activate(hit: Hit) {
         Hit::Open(key) => {
             // sin app no hay qué abrir, y descartar sin abrir sería perder el aviso
             let Some((toast, target)) = with(|p| p.data.find(key).and_then(|t| Some((t.clone(), wpn::open_toast(t)?)))).flatten() else { return };
-            // se descarta antes de lanzar para que un fallo inmediato no llegue primero; si no abre, vuelve
-            wpn::dismiss(&[key]);
             // se lanza antes de cerrar: la app hereda el primer plano
-            crate::dock_menu::launch_or(&target, "", Box::new(move || wpn::restore(toast)));
+            crate::toast_activation::open(toast, target);
             close();
         }
         Hit::Close(key) | Hit::Dismiss(key) => {

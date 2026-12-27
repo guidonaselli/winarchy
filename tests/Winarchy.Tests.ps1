@@ -2919,6 +2919,25 @@ Sleep(700)
 "@ | Should -Be $Expected
     }
 
+    It 'raises only the visible windows of the shell when Windows denied them the foreground' {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        Invoke-Ahk -Functions 'RaiseShellWindow' -Body @'
+WinGetClass(hwnd) => hwnd = 1 || hwnd = 4 ? 'WinarchyShellMenu' : hwnd = 2 ? 'Notepad' : WinGone()
+WinGetStyle(hwnd) => hwnd = 4 ? 0 : 0x10000000
+WinGone() {
+    throw TargetError('gone')
+}
+WinGetPID(hwnd) => 40 + hwnd
+LetForeground(pid) => Say('let ' pid)
+WinActivate(hwnd) => Say('raise ' hwnd)
+RaiseShellWindow(1)
+RaiseShellWindow(2)
+RaiseShellWindow(3)
+RaiseShellWindow(4)
+Say('end')
+'@ | Should -Be @('let 41', 'raise 1', 'end')
+    }
+
     It 'sends late rows only to the menu that asked for them, and empty ones when they do not fit' {
         if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
         Invoke-Ahk -Functions 'MenuFill', 'MakePreviews', 'MenuJson', 'MenuHas', 'JsonText', 'PickerPreviewStale', 'FileMtime' -Body @'

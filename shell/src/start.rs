@@ -551,7 +551,7 @@ pub fn toggle(anchor: R, mon: (i32, i32, i32, i32), bottom: bool, scale: f32, th
         }
     }
     unsafe {
-        let _ = SetForegroundWindow(h);
+        crate::komorebi::take_front(h);
         let _ = SetFocus(h);
     }
 }

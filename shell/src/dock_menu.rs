@@ -232,12 +232,12 @@ pub fn is_open() -> bool {
     MENU.with(|m| m.try_borrow().map(|m| m.is_some()).unwrap_or(true))
 }
 
-const ACTIVATION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
+pub(crate) const ACTIVATION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
 // sin Explorer una app UWP no devuelve error: se cuelga, y el aviso no puede tardar 20 s
 const SESSION_ACTIVATION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(3);
 
 // Err(None) es plazo vencido: sin Explorer ActivateApplication puede no volver nunca
-fn activate_with_deadline(activate: impl FnOnce() -> Result<(), i32> + Send + 'static, deadline: std::time::Duration) -> Result<(), Option<i32>> {
+pub(crate) fn activate_with_deadline(activate: impl FnOnce() -> Result<(), i32> + Send + 'static, deadline: std::time::Duration) -> Result<(), Option<i32>> {
     let (done, result) = std::sync::mpsc::channel();
     std::thread::spawn(move || { let _ = done.send(activate()); });
     match result.recv_timeout(deadline) {

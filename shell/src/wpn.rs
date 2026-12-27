@@ -1,10 +1,11 @@
 // Lee la base del servicio de notificaciones (WNS): sin Explorer ni identidad de paquete UserNotificationListener
 // no concede acceso y ShellExperienceHost no corre para dibujar toasts. winsqlite3.dll viene con Windows y se carga en runtime.
-// shortcut: título, cuerpo e imagen local de cada toast; sin botones; el clic sigue el enlace del aviso si es un protocolo registrado y si no abre la app, los argumentos propios de cada app no se le pasan.
+// shortcut: título, cuerpo e imagen local de cada toast; sin botones; el clic lo resuelve `toast_activation`.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
+use crate::news_model::decode;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use windows::core::{w, PCSTR};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
@@ -265,6 +266,32 @@ fn toast_link(xml: &str) -> Option<String> {
     scheme(&link).is_some().then_some(link)
 }
 
+// Un `>` entre comillas no cierra la etiqueta.
+fn toast_tag(xml: &str) -> Option<&str> {
+    let rest = xml.split_once("<toast")?.1;
+    let mut quote = None;
+    let end = rest.find(|c| match quote {
+        Some(q) => {
+            if c == q {
+                quote = None;
+            }
+            false
+        }
+        None => {
+            quote = Some(c).filter(|c| matches!(c, '"' | '\''));
+            c == '>'
+        }
+    })?;
+    Some(&rest[..end])
+}
+
+fn toast_argument(xml: &str) -> Option<String> {
+    let tag = toast_tag(xml)?;
+    let protocol = attribute(tag, "activationType").is_some_and(|t| t.eq_ignore_ascii_case("protocol"));
+    // sin `launch` Windows también avisa a la app, con un argumento vacío
+    (!protocol).then(|| decode(attribute(tag, "launch").unwrap_or_default()))
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Toast {
     pub id: i64,
@@ -275,6 +302,8 @@ pub struct Toast {
     pub photo: Option<Photo>,
     pub image: Option<String>,
     pub link: Option<String>,
+    // lo que recibe la app al hacer clic; excluye a `link`
+    pub argument: Option<String>,
 }
 
 impl Toast {
@@ -405,7 +434,7 @@ fn live_toasts(uri: &str, now: u64) -> Option<Vec<Toast>> {
             let payload = column(1);
             let (title, text) = toast_texts(&payload);
             let app = Some(canonical_app_id(column(2))).filter(|a| !a.is_empty());
-            found.push(Toast { id: (db.int64)(s, 3), arrival: (db.int64)(s, 0), title, text, app, photo: toast_photo(&payload), image: toast_image(&payload), link: toast_link(&payload) });
+            found.push(Toast { id: (db.int64)(s, 3), arrival: (db.int64)(s, 0), title, text, app, photo: toast_photo(&payload), image: toast_image(&payload), link: toast_link(&payload), argument: toast_argument(&payload) });
         })?;
         Some(found)
     }
@@ -442,7 +471,7 @@ fn toast_image(xml: &str) -> Option<String> {
     local_images(xml).find(|(tag, _)| attribute(tag, "placement").is_none() || placed_as(tag, "hero") || placed_as(tag, "inline")).map(|(_, path)| path)
 }
 
-fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+pub(crate) fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     let mut rest = tag;
     loop {
         let at = rest.find(name)?;
@@ -572,10 +601,6 @@ fn toast_texts(xml: &str) -> (String, String) {
     let title = it.next().unwrap_or_default().chars().take(TITLE_CHARS).collect();
     let body = it.collect::<Vec<_>>().join("\n").lines().take(BODY_LINES).collect::<Vec<_>>().join("\n");
     (title, body.chars().take(BODY_CHARS).collect())
-}
-
-fn decode(s: &str) -> String {
-    s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
 }
 
 // Muestra los toasts nuevos con el popup propio de la bandeja y mantiene la lista del panel.
@@ -835,6 +860,18 @@ mod tests {
         let toast = |link: &str| Toast { app: Some("App!x".into()), link: Some(link.into()), ..Default::default() };
         assert_eq!(open_toast(&toast("https://example.com")).as_deref(), Some("https://example.com"));
         assert_eq!(open_toast(&toast("winarchy-no-such-scheme:x")).as_deref(), Some(r"shell:AppsFolder\App!x"));
+    }
+
+    #[test]
+    fn a_launch_that_is_not_a_protocol_is_an_argument_for_the_app() {
+        let argument = |attributes: &str| toast_argument(&format!("<toast {attributes}><visual/></toast>"));
+        assert_eq!(argument(r#"launch="0|1|Default|https://example.com/?a=1&amp;b=2|n#x" displayTimestamp="2026-01-01""#).as_deref(), Some("0|1|Default|https://example.com/?a=1&b=2|n#x"));
+        assert_eq!(argument(r#"launch="a=b" activationType="foreground""#).as_deref(), Some("a=b"));
+        assert_eq!(argument(r#"launch="https://example.com" activationType="protocol""#), None);
+        assert_eq!(argument("launch=\"it&#39;s&#x9;&quot;x&quot;\"").as_deref(), Some("it's\t\"x\""));
+        assert_eq!(argument("").as_deref(), Some(""));
+        assert_eq!(argument(r#"launch="path=a->b""#).as_deref(), Some("path=a->b"));
+        assert_eq!(argument(r#"launch="app:a->b" activationType="protocol""#), None);
     }
 
     #[test]

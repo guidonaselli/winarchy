@@ -21,7 +21,7 @@ fn theme(name: &str) -> Theme {
 
 // Avisos inventados: el render nunca lee los de la máquina.
 fn data(photo: Option<Photo>, image: Option<String>) -> Data {
-    let toast = |app: &str, minutes: i64, title: &str, text: &str| Toast { id: minutes, arrival: NOW - minutes * MIN, title: title.into(), text: text.into(), app: Some(app.into()), photo: None, image: None, link: None };
+    let toast = |app: &str, minutes: i64, title: &str, text: &str| Toast { id: minutes, arrival: NOW - minutes * MIN, title: title.into(), text: text.into(), app: Some(app.into()), photo: None, image: None, link: None, argument: None };
     let mut toasts = vec![
         toast("chat", 0, "Ana", "Are we still on for tonight? I can bring the second controller and something to eat if you host."),
         toast("chat", 4, "Marco in #raids", "Restarted ✅ 🎮 再起動しました שלום 0O1lI"),

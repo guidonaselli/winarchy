@@ -207,7 +207,7 @@ that updates never touch, runtime state lives in `state/`, snapshots in `backups
 
 - Windows foreground and focus rules sometimes need small workarounds.
 - Apps that expose little theming stay only partly themed.
-- Notifications are Windows toasts, listed in the shell's own panel (`SUPER+N`); it opens the app, without toast buttons.
+- Notifications are Windows toasts, listed in the shell's own panel (`SUPER+N`); a click is handed to the app that sent it when it registers a toast activator, follows the notification's own link when it has one, and otherwise just opens the app, without toast buttons.
 
 ## Credits
 
