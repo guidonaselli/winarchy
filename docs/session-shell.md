@@ -19,7 +19,7 @@ What the shell draws and owns when Explorer is gone:
   dismiss list that does not touch the Windows one. Do not disturb silences every popup, tray balloons included:
   toasts still reach the panel, balloons are discarded. While the panel is open no popup covers it (a tray balloon
   waits until it closes), and a notification whose app cannot be opened stays in the list. A click, on the popup or in
-  the panel, reaches the app that sent it, so a browser goes to the tab behind it; an app that registers no toast activator is only opened.
+  the panel, reaches the app that sent it, so a browser goes to the tab behind it, in whatever workspace it is; an app that registers no toast activator is only opened.
 - **Volume keys** (`Volume_Up/Down/Mute`) through AutoHotkey, with the volume OSD in the island.
 - **Volume panel** (click the speaker in the dock): the output device when there is more than one, the general volume
   and one slider per app (up to six, the ones playing first). `←`/`→` move the chosen one, `Enter` or a click on its
