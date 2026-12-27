@@ -51,6 +51,7 @@ mod surface;
 mod system;
 mod theme;
 mod tune;
+mod toast_activation;
 mod tray;
 mod start;
 mod switcher;

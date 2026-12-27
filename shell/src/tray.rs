@@ -535,7 +535,11 @@ fn enqueue_balloon(balloon: BalloonRequest) {
 pub fn submit_toast(toast: crate::wpn::Toast, timeout_ms: u32) {
     // el mismo aviso ya está a la vista o en la cola
     let copies: Vec<u64> = toast_targets().lock().unwrap().iter().filter(|(_, (_, t))| t.repeats(&toast)).map(|(sequence, _)| *sequence).collect();
-    if copies.iter().any(|sequence| BALLOONS.lock().unwrap().holds(*sequence)) {
+    if let Some(held) = copies.into_iter().find(|sequence| BALLOONS.lock().unwrap().holds(*sequence)) {
+        // el mismo texto puede llevar a otro lado: el clic sigue al más nuevo
+        if let Some(target) = toast_targets().lock().unwrap().get_mut(&held) {
+            target.1 = toast;
+        }
         return;
     }
     let sequence = NEXT_BALLOON_SEQUENCE.fetch_add(1, Ordering::Relaxed);
@@ -566,10 +570,8 @@ pub fn notify_balloon_owner(balloon: &BalloonRequest, event: u32) {
                 let mut t = toast_targets().lock().unwrap();
                 if event == 0x402 { None } else { t.remove(&balloon.sequence).filter(|_| event == 0x405) }
             };
-            // abierto es atendido: sale del panel, y vuelve si no abre
             if let Some((open, toast)) = target {
-                crate::wpn::dismiss(&[toast.key()]);
-                crate::dock_menu::launch_or(&open, "", Box::new(move || crate::wpn::restore(toast)));
+                crate::toast_activation::open(toast, open);
             }
         }
         return;

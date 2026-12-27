@@ -539,7 +539,9 @@ fn a_toast_identical_to_one_still_waiting_is_not_popped_up_again() {
         queue.current.iter().chain(&queue.pending).filter(|r| r.title == "copias").map(|r| r.text.clone()).collect::<Vec<_>>()
     };
     submit_toast(toast(1, "a"), 5000);
-    submit_toast(toast(2, "a"), 5000);
+    submit_toast(crate::wpn::Toast { argument: Some("nueva".into()), ..toast(2, "a") }, 5000);
+    let arguments: Vec<_> = toast_targets().lock().unwrap().values().filter(|(_, t)| t.title == "copias").map(|(_, t)| t.argument.clone()).collect();
+    assert_eq!(arguments, [Some("nueva".to_owned())], "the click follows the newest copy");
     submit_toast(toast(3, "b"), 5000);
     assert_eq!(queued(), ["a", "b"]);
     *BALLOONS.lock().unwrap() = BalloonQueue::default();

@@ -1354,7 +1354,7 @@ unsafe fn packaged_aumid(h: HWND) -> Option<String> {
     (rc == 0 && n > 1).then(|| String::from_utf16_lossy(&buf[..n as usize - 1]))
 }
 
-fn variant_string(store: &windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore) -> Option<String> {
+pub(crate) fn variant_string(store: &windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore) -> Option<String> {
     use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
     use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
     unsafe {

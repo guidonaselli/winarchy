@@ -246,7 +246,7 @@ fn entity(name: &str) -> Option<char> {
 }
 
 // Una entidad desconocida queda como vino.
-fn decode(text: &str) -> String {
+pub(crate) fn decode(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find('&') {
