@@ -145,6 +145,7 @@ function Invoke-Winarchy {
             }
         }
         'update' {
+            if ($rest | Where-Object { $_ -notin '--core', '-core', '--self', '-self', '--all', '-all' }) { throw 'Usage: winarchy update [--all | --core | --self]' }
             Invoke-WinarchyUpdate `
                 -Core:($rest -contains '--core' -or $rest -contains '-core') `
                 -Self:($rest -contains '--self' -or $rest -contains '-self') `

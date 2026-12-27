@@ -4202,6 +4202,31 @@ Describe 'First install on a clean machine' {
         InModuleScope Winarchy { { Invoke-WinarchyUpdate -All -Core } | Should -Throw '*cannot be combined*' }
     }
 
+    It 'updates nothing when it gets an option it does not know' {
+        InModuleScope Winarchy {
+            Mock Invoke-WinarchyUpdate {}
+            { Invoke-Winarchy update --check } | Should -Throw 'Usage: winarchy update*'
+            { Invoke-Winarchy update --self now } | Should -Throw 'Usage: winarchy update*'
+            Should -Invoke Invoke-WinarchyUpdate -Times 0
+            Invoke-Winarchy update --self
+            Should -Invoke Invoke-WinarchyUpdate -Times 1 -Exactly -ParameterFilter { $Self -and -not $Core -and -not $All }
+        }
+    }
+
+    It 'ends with a summary, failures included' {
+        InModuleScope Winarchy {
+            Mock Import-WinarchyToml { @{ core = @{}; winget = @{}; 'winget-optional' = @{} } }
+            Mock Get-WinarchyDeclaredWingetIds { 'a.good', 'a.bad' }
+            Mock Update-WinarchyWingetPackageRestarting { [pscustomobject]@{ Id = $Id; Status = if ($Id -eq 'a.good') { 'updated' } else { 'failed' } } }
+            Mock Get-WinarchyNewestYasb {}
+            Mock Write-WinarchyUpdateNotice {}
+            Mock Write-WinarchyErr {}
+            function winget { }
+            Invoke-WinarchyUpdate
+            Should -Invoke Write-WinarchyErr -Times 1 -Exactly -ParameterFilter { $Message -like '*1 failure(s); 1 winget package(s) updated*' }
+        }
+    }
+
     It 'reads the installed version of a winget package' {
         InModuleScope Winarchy {
             function winget {
