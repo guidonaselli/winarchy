@@ -167,7 +167,7 @@ function Invoke-WinarchyUpdate {
     # Los fallos se reportan: antes se perdían en la salida de winget y un paquete que no
     # se actualizó (típicamente por estar corriendo) pasaba desapercibido.
     $failed = @($results | Where-Object { $_.Status -eq 'failed' })
-    $allFailed = if ($All) { @(Update-WinarchyAllManagers) } else { @() }
+    $allFailed = @(if ($All) { Update-WinarchyAllManagers })
     $missing = @($results | Where-Object { $_.Status -eq 'missing' })
     foreach ($f in $failed) {
         Write-WinarchyErr "$($f.Id): update failed. If the app is running, close it and retry — the installer cannot replace files in use."
