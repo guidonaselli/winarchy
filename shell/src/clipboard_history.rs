@@ -2,6 +2,7 @@
 // Lo copiado no se guarda ni va a un log: vive en las filas mientras el menú está abierto.
 use crate::i18n::{t, K};
 use crate::launcher_model::{Entry, Verb};
+use crate::system::finished;
 use windows::ApplicationModel::DataTransfer::{Clipboard, ClipboardHistoryItem, ClipboardHistoryItemsResultStatus as Status, SetHistoryItemAsContentStatus, StandardDataFormats};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
@@ -31,7 +32,7 @@ pub fn restore(id: String, then: impl FnOnce(bool) + Send + 'static) {
 }
 
 fn items() -> windows::core::Result<Result<Vec<ClipboardHistoryItem>, Status>> {
-    let found = Clipboard::GetHistoryItemsAsync()?.get()?;
+    let found = finished(&Clipboard::GetHistoryItemsAsync()?)?;
     match found.Status()? {
         Status::Success => Ok(Ok(found.Items()?.into_iter().collect())),
         other => Ok(Err(other)),
@@ -47,12 +48,13 @@ fn read() -> windows::core::Result<History> {
     let content = |item: &ClipboardHistoryItem| -> windows::core::Result<Option<(String, Option<String>)>> {
         let (id, content) = (item.Id()?.to_string(), item.Content()?);
         if content.Contains(&StandardDataFormats::Text()?)? {
-            return Ok(Some((id, Some(content.GetTextAsync()?.get()?.to_string()))));
+            return Ok(Some((id, Some(finished(&content.GetTextAsync()?)?.to_string()))));
         }
         Ok(content.Contains(&StandardDataFormats::Bitmap()?)?.then_some((id, None)))
     };
     // uno que no se puede leer no tapa a los demás
-    Ok(History::Items(items.iter().filter_map(|item| content(item).ok().flatten()).collect()))
+    let found: Vec<_> = items.iter().filter_map(|item| content(item).ok().flatten()).collect();
+    Ok(if found.is_empty() && !items.is_empty() { History::Failed } else { History::Items(found) })
 }
 
 fn put_back(id: &str) -> windows::core::Result<bool> {
@@ -119,11 +121,14 @@ mod tests {
     #[test]
     #[ignore = "reads this PC's clipboard history; prints only how many items it has"]
     fn this_machine_history() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let from = std::time::Instant::now();
-        list(move |rows| tx.send(rows).unwrap());
-        let rows = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
-        println!("{} items, header: {:?}, {} ms", rows.len(), rows.iter().find(|r| r.header).map(|r| &r.text), from.elapsed().as_millis());
+        // una de cada tantas lecturas no volvía nunca
+        for _ in 0..40 {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let from = std::time::Instant::now();
+            list(move |rows| tx.send(rows).unwrap());
+            let rows = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+            println!("{} items, header: {:?}, {} ms", rows.len(), rows.iter().find(|r| r.header).map(|r| &r.text), from.elapsed().as_millis());
+        }
     }
 
     #[test]

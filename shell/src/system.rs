@@ -135,6 +135,18 @@ pub(crate) fn com_init() {
     }
 }
 
+// `.get()` espera el aviso de que terminó, que Windows a veces no manda, y no vuelve más: acá se mira el estado, con tope.
+pub(crate) fn finished<T: windows::core::RuntimeType + 'static>(op: &windows::Foundation::IAsyncOperation<T>) -> windows::core::Result<T> {
+    let from = std::time::Instant::now();
+    while op.Status()? == windows::Foundation::AsyncStatus::Started {
+        if from.elapsed() > Duration::from_secs(2) {
+            return Err(windows::Win32::Foundation::ERROR_TIMEOUT.into());
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    op.GetResults()
+}
+
 // El volumen se lee 4 veces por segundo para que el OSD siga a las teclas; lo demás, una vez por segundo.
 pub fn spawn(on_change: impl Fn() + Send + Copy + 'static) {
     let (sender, commands) = std::sync::mpsc::channel();

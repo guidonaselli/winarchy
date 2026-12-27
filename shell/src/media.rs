@@ -1,7 +1,10 @@
 // Música que suena, para la isla: WinRT puede tardar lo que tarde la app, así que se lee en un hilo y la interfaz usa el último dato.
+use crate::system::finished;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+use windows::core::Interface;
 use windows::Media::Control::{GlobalSystemMediaTransportControlsSession as Session, GlobalSystemMediaTransportControlsSessionManager as Manager, GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status};
 use windows::Storage::Streams::{DataReader, IRandomAccessStreamReference};
 
@@ -84,23 +87,22 @@ pub fn send(cmd: Cmd) {
     }
 }
 
-// Las apps publican el título antes que la imagen: recién cambiado el tema se vuelve a leer unas veces.
-const COVER_READS: u8 = 3;
+// Las apps publican el título antes que la imagen: recién cambiado el tema se vuelve a leer por un rato.
+const COVER_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 struct Cover {
     track: (String, String, i32),
-    reads: u8,
+    since: Option<Instant>,
     pixels: Option<Arc<Vec<u32>>>,
 }
 
 impl Cover {
-    fn of(&mut self, track: (String, String, i32), load: impl FnOnce() -> Option<Vec<u32>>) -> Option<Arc<Vec<u32>>> {
+    fn of(&mut self, track: (String, String, i32), now: Instant, load: impl FnOnce() -> Option<Vec<u32>>) -> Option<Arc<Vec<u32>>> {
         if self.track != track {
             *self = Cover { track, ..Default::default() };
         }
-        if self.reads < COVER_READS {
-            self.reads += 1;
+        if now - *self.since.get_or_insert(now) < COVER_WAIT {
             if let Some(pixels) = load() {
                 self.pixels = Some(Arc::new(pixels));
             }
@@ -110,27 +112,27 @@ impl Cover {
 }
 
 fn session() -> Option<Session> {
-    Manager::RequestAsync().ok()?.get().ok()?.GetCurrentSession().ok()
+    finished(&Manager::RequestAsync().ok()?).ok()?.GetCurrentSession().ok()
 }
 
 fn read(cover: &mut Cover, side: i32) -> Option<Media> {
     let session = session()?;
-    let info = session.TryGetMediaPropertiesAsync().ok()?.get().ok()?;
+    let info = finished(&session.TryGetMediaPropertiesAsync().ok()?).ok()?;
     let title = info.Title().ok()?.to_string();
     if title.is_empty() {
         return None;
     }
     let artist = info.Artist().map(|a| a.to_string()).unwrap_or_default();
     let playing = session.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).is_ok_and(|s| s == Status::Playing);
-    let cover = cover.of((title.clone(), artist.clone(), side), || info.Thumbnail().ok().and_then(|t| thumbnail(&t, side)));
+    let cover = cover.of((title.clone(), artist.clone(), side), Instant::now(), || info.Thumbnail().ok().and_then(|t| thumbnail(&t, side)));
     Some(Media { title, artist, playing, cover })
 }
 
 fn thumbnail(image: &IRandomAccessStreamReference, side: i32) -> Option<Vec<u32>> {
-    let stream = image.OpenReadAsync().ok()?.get().ok()?;
+    let stream = finished(&image.OpenReadAsync().ok()?).ok()?;
     let size = stream.Size().ok().filter(|n| (1..=crate::center_images::FILE_BYTES).contains(n))?;
     let reader = DataReader::CreateDataReader(&stream).ok()?;
-    let got = reader.LoadAsync(size as u32).ok()?.get().ok()?;
+    let got = finished(&reader.LoadAsync(size as u32).ok()?.cast::<windows::Foundation::IAsyncOperation<u32>>().ok()?).ok()?;
     let mut bytes = vec![0; got as usize];
     reader.ReadBytes(&mut bytes).ok()?;
     unsafe { crate::center_images::load_bytes(&bytes, side, side) }
@@ -150,7 +152,6 @@ fn control(cmd: Cmd) {
 mod tests {
     use super::*;
     use std::sync::mpsc::channel;
-    use std::time::{Duration, Instant};
 
     const WAIT: Duration = Duration::from_secs(5);
 
@@ -190,21 +191,22 @@ mod tests {
     }
 
     #[test]
-    fn a_new_track_drops_the_old_cover_and_stops_asking_after_a_few_reads() {
+    fn a_new_track_drops_the_old_cover_and_stops_asking_after_a_few_seconds() {
         let mut cover = Cover::default();
         let track = |t: &str| (t.to_string(), String::new(), 34);
+        let start = Instant::now();
         let mut asked = 0;
-        let mut of = |t: &str, image: Option<u32>| {
-            cover.of(track(t), || {
+        let mut of = |t: &str, secs: u64, image: Option<u32>| {
+            cover.of(track(t), start + Duration::from_secs(secs), || {
                 asked += 1;
                 image.map(|p| vec![p])
             })
         };
-        assert_eq!(of("uno", Some(1)), Some(Arc::new(vec![1])));
-        assert_eq!(of("dos", None), None);
-        assert_eq!(of("dos", Some(2)), Some(Arc::new(vec![2])));
-        assert_eq!(of("dos", None), Some(Arc::new(vec![2])));
-        assert_eq!(of("dos", Some(3)), Some(Arc::new(vec![2])));
+        assert_eq!(of("uno", 0, Some(1)), Some(Arc::new(vec![1])));
+        assert_eq!(of("dos", 9, None), None);
+        assert_eq!(of("dos", 13, Some(2)), Some(Arc::new(vec![2])));
+        assert_eq!(of("dos", 13, None), Some(Arc::new(vec![2])));
+        assert_eq!(of("dos", 14, Some(3)), Some(Arc::new(vec![2])));
         assert_eq!(asked, 4);
     }
 }

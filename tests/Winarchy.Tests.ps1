@@ -2802,6 +2802,20 @@ IntoWindow(5, () => Say('written'))
 "@ | Should -Be @('written', 'another', 'another', 'elevated')
     }
 
+    It 'writes in the window behind when another shell menu was open' {
+        if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
+        $behind = (Get-AhkFunction 'FrontBehindMenu') -replace 'WinActive\([^)]*\)', '(active = 9)' -replace "WinExist\('A'\)", 'active'
+        Invoke-Ahk -Functions @() -Body @"
+active := 5
+$behind
+Say(FrontBehindMenu())
+active := 9
+Say(FrontBehindMenu())
+active := 6
+Say(FrontBehindMenu())
+"@ | Should -Be @('5', '5', '6')
+    }
+
     It 'keeps the Windows shortcut for emoji and clipboard outside the session shell' {
         if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
         $show = 'ShowEmoji', 'ShowClipboard' | ForEach-Object { (Get-AhkFunction $_) -replace '\bSend\(', 'Sent(' }
@@ -2812,6 +2826,7 @@ GetShellPid() => shell
 Sent(keys) => Say(keys)
 InTerminal() => false
 IntoWindow(hwnd, write) => 0
+FrontBehindMenu() => 0
 EmojiItems(into) => []
 OpenShellMenu(mode, items, path, fallback) => (Say(mode), fallback())
 $($show -join "`n")
@@ -2885,7 +2900,7 @@ Attempt('plain', 0, 7)
         @{ Case = 'never, because the shell opened'; Sent = 1; Shown = 1; Expected = @('sent') }
     ) {
         if (-not $script:AhkExe) { Set-ItResult -Skipped -Because 'AutoHotkey v2 is not installed.'; return }
-        Invoke-Ahk -Functions 'OpenShellMenu', 'MenuFallback', 'MenuShown', 'MenuFill', 'MakePreviews', 'MenuJson', 'MenuHas', 'JsonText', 'PickerPreviewStale', 'FileMtime' -Body @"
+        Invoke-Ahk -Functions 'OpenShellMenu', 'FrontBehindMenu', 'MenuFallback', 'MenuShown', 'MenuFill', 'MakePreviews', 'MenuJson', 'MenuHas', 'JsonText', 'PickerPreviewStale', 'FileMtime' -Body @"
 Winarchy(args, notify := true) => 0
 MenuOpening := '', MenuHeld := ''
 WLog(text) => 0

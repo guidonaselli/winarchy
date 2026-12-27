@@ -179,5 +179,5 @@ pub fn notification_count() -> Option<usize> {
     if l.GetAccessStatus().ok() != Some(UserNotificationListenerAccessStatus::Allowed) {
         return crate::wpn::toast_count();
     }
-    Some(l.GetNotificationsAsync(NotificationKinds::Toast).ok()?.get().ok()?.Size().ok()? as usize)
+    Some(crate::system::finished(&l.GetNotificationsAsync(NotificationKinds::Toast).ok()?).ok()?.Size().ok()? as usize)
 }

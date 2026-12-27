@@ -30,6 +30,7 @@ public static class K {
     public static int Gap = 0;   // milisegundos entre una tecla y la siguiente
     public static void Press(params byte[] keys) {
         foreach (var k in keys) { Send(k, false); Thread.Sleep(Gap); }
+        Thread.Sleep(Gap * 4);   // un dedo no suelta en 0 ms: esa tecla le anula a la shell el permiso de tomar el foco
         for (int i = keys.Length - 1; i >= 0; i--) Send(keys[i], true);
     }
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);

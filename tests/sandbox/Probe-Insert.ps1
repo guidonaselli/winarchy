@@ -90,6 +90,13 @@ try {
     Assert-That 'and without what its owner marked as private' (-not ($names -match 'hidden')) ($names -join ' | ')
     Save-Screen 4-clipboard
     Send-Key $esc
+    $names = Get-Names
+    Assert-That 'once closed, a screen reader no longer finds what was copied' (-not ($names -match 'first text|line two')) ($names -join ' | ')
+    $ms = Open-Menu $win, $space
+    Assert-That 'the main menu opens' ($ms -ge 0) ([K]::Front())
+    Choose ($win, $ctrl, 0x45) 'red heart'
+    $want += Emoji 0x2764, 0xFE0F
+    Assert-That 'opened over the main menu, it writes in the window behind' ((Get-Written) -ceq $want) (Get-Written)
     Choose ($win, $ctrl, 0x56) 'first'
     $want += 'first text'
     Assert-That 'the chosen text is pasted' ((Get-Written) -ceq $want) (Get-Written)

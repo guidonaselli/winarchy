@@ -168,21 +168,22 @@ fn mixer(outputs: usize) -> crate::mixer::Mixer {
 
 #[test]
 fn the_volume_panel_offers_outputs_only_when_there_is_a_choice() {
-    let labels = |n| volume_rows((40, false), mixer(n)).into_iter().map(|(row, _)| row.label).collect::<Vec<_>>();
+    let labels = |n| volume_rows((40, false), Some(mixer(n))).into_iter().map(|(row, _)| row.label).collect::<Vec<_>>();
     let volume = t(K::VolumeTitle).to_string();
     assert_eq!(labels(1), [volume.clone(), "Player".into()]);
     assert_eq!(labels(2), ["Output 0".to_string(), "Output 1".into(), volume, "Player".into()]);
-    let rows = volume_rows((40, false), mixer(2));
+    let rows = volume_rows((40, false), Some(mixer(2)));
     assert_eq!(rows.iter().map(|(r, _)| r.current).collect::<Vec<_>>(), [Some(false), Some(true), None, None]);
-    // sin respuesta del servicio de audio queda el volumen general, como antes
-    assert_eq!(volume_rows((40, false), Default::default()).len(), 1);
+    // sin respuesta del servicio de audio queda el volumen general y lo dice
+    let silent = volume_rows((40, false), None);
+    assert_eq!(silent.iter().map(|(r, _)| (r.label.as_str(), r.enabled)).collect::<Vec<_>>(), [(t(K::VolumeTitle), true), (t(K::VolumeNoAnswer), false)]);
 }
 
 #[test]
 fn a_level_row_changes_the_volume_or_the_app_it_names() {
     use crate::menu::Change::{Mute, Set};
     use system::Audio;
-    let rows = volume_rows((40, false), mixer(2));
+    let rows = volume_rows((40, false), Some(mixer(2)));
     let command = |i: usize, change| level_command(&rows[i].1, change);
     assert_eq!(command(2, Set(0.426)), Some(Audio::Set(43)));
     assert_eq!(command(2, Mute(true)), Some(Audio::ToggleMute));

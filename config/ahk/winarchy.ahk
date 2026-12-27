@@ -2289,6 +2289,7 @@ OnMessage(0x8000 + 25, MenuRun)
 
 OpenShellMenu(mode, items, path, fallback) {
     global MenuOpening
+    FrontBehindMenu()
     turn := Random(1, 0x7FFFFFFF)
     opening := {turn: turn, actions: [], late: [], make: Map(), shown: false, fallback: fallback}
     rows := MenuJson(items, opening)
@@ -2420,7 +2421,7 @@ MenuKey(key, show) {
 ShowEmoji(*) {
     if !SessionShellActive() || !GetShellPid()
         return Send('#;')
-    OpenShellMenu('emoji', EmojiItems(WinExist('A')), [], (*) => Send('#;'))
+    OpenShellMenu('emoji', EmojiItems(FrontBehindMenu()), [], (*) => Send('#;'))
 }
 
 ; Lo copiado no pasa por acá: la shell lo lista, repone lo elegido en el portapapeles y recién ahí pide pegar.
@@ -2428,7 +2429,15 @@ ShowClipboard(*) {
     if !SessionShellActive() || !GetShellPid()
         return Send('#v')
     paste := (*) => Send(InTerminal() ? '^+v' : '^v')
-    OpenShellMenu('clipboard', [{text: '', action: IntoWindow.Bind(WinExist('A'), paste)}], [], (*) => Send('#v'))
+    OpenShellMenu('clipboard', [{text: '', action: IntoWindow.Bind(FrontBehindMenu(), paste)}], [], (*) => Send('#v'))
+}
+
+; Con un menú de la shell abierto la ventana al frente es él: la shell le devuelve el foco a la que estaba antes.
+FrontBehindMenu() {
+    static front := 0
+    if !WinActive('ahk_class WinarchyShellMenu')
+        front := WinExist('A')
+    return front
 }
 
 ; Un submenú por grupo: la lista entera no entra en un solo mensaje a la shell.

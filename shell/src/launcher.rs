@@ -453,6 +453,8 @@ unsafe fn hide() {
     let _ = ShowWindow(veil, SW_HIDE);
     let _ = ShowWindow(hwnd, SW_HIDE);
     crate::surface::release(hwnd);
+    // las filas, que pueden ser lo copiado, seguirían a la vista de un lector de pantalla
+    crate::accessibility::publish(hwnd, "Winarchy", (0, 0), Vec::new(), None);
 }
 
 // Deja de verse ya; con una tecla apretada conserva el foco hasta que se suelte.

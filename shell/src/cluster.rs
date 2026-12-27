@@ -546,13 +546,18 @@ enum Lead {
 }
 
 // Salidas (solo si hay para elegir), volumen general y uno por app.
-fn volume_rows((percent, muted): (u32, bool), mixer: crate::mixer::Mixer) -> Vec<(crate::menu::Row, Lead)> {
+fn volume_rows((percent, muted): (u32, bool), mixer: Option<crate::mixer::Mixer>) -> Vec<(crate::menu::Row, Lead)> {
     use crate::menu::Row;
+    let silent = mixer.is_none();
+    let mixer = mixer.unwrap_or_default();
     let outputs = if mixer.outputs.len() > 1 { mixer.outputs } else { Vec::new() };
     let divided = !outputs.is_empty();
     let mut rows: Vec<_> = outputs.into_iter().map(|o| (Row { current: Some(o.current), ..o.name.into() }, Lead::Output(o.id))).collect();
     rows.push((Row { divider: divided, level: Some((percent as f32 / 100.0, muted)), ..t(K::VolumeTitle).to_string().into() }, Lead::Master));
     rows.extend(mixer.apps.into_iter().enumerate().map(|(i, a)| (Row { divider: i == 0, level: Some((a.level, a.muted)), ..a.name.into() }, Lead::App(a.exe))));
+    if silent {
+        rows.push((Row { enabled: false, ..t(K::VolumeNoAnswer).to_string().into() }, Lead::Nothing));
+    }
     rows
 }
 
@@ -575,7 +580,7 @@ unsafe fn status_panel(h: HWND, status: StatusPart, at: POINT) {
         StatusPart::Volume => {
             let mixer = crate::dock_menu::in_time(|| {
                 system::com_init();
-                crate::mixer::read()
+                Some(crate::mixer::read())
             });
             let rows = volume_rows(system::snapshot().volume.unwrap_or_default(), mixer);
             let leads: Vec<Lead> = rows.iter().map(|(_, lead)| lead.clone()).collect();
