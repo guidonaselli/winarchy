@@ -2286,6 +2286,7 @@ OpenSystemPalette(*) {
 MenuOpening := ''
 OnMessage(0x8000 + 24, MenuShown)
 OnMessage(0x8000 + 25, MenuRun)
+OnMessage(0x8000 + 27, (wParam, hwnd, *) => SetTimer(RaiseShellWindow.Bind(hwnd), -1))
 
 OpenShellMenu(mode, items, path, fallback) {
     global MenuOpening
@@ -2766,6 +2767,16 @@ RunDialog() {
 LetForeground(pid) {
     Send('{Blind}{vkE8}')
     DllCall('user32\AllowSetForegroundWindow', 'uint', pid)
+}
+
+; La shell no manda teclas: si Windows le negó el frente, lo toma AHK, que sí puede generar entrada propia.
+RaiseShellWindow(hwnd) {
+    try {
+        if WinGetClass(hwnd) ~= '^WinarchyShell' {
+            LetForeground(WinGetPID(hwnd))
+            WinActivate(hwnd)
+        }
+    }
 }
 
 ShellIsland(cmd, extra := '') {

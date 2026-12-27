@@ -2,7 +2,7 @@
 // apertura y ejecuta lo elegido; esta ventana dibuja, busca y contesta con un índice.
 use crate::dock::{approach, ease, fill_round_a, text_width};
 use crate::i18n::{t, K};
-use crate::komorebi::{tell_ahk_with, WM_MENU_RUN, WM_MENU_SHOWN};
+use crate::komorebi::{take_front, tell_ahk_with, WM_MENU_RUN, WM_MENU_SHOWN};
 use crate::center_images::{self as images, Source};
 use crate::file_search::{Answer, Found};
 use crate::launcher_model::{Act, Entry, Launcher, Verb};
@@ -45,6 +45,9 @@ const PIC_H_DIP: i32 = 171;
 // con menos filas la imagen no entraría
 const PIC_ROWS: usize = 5;
 const T_PIC: usize = 2;
+const T_FRONT: usize = 3;
+// antes de los 450 ms en que AHK abre la paleta de respaldo
+const FRONT_MS: u32 = 300;
 const PIC_RETRY_MS: u32 = 500;
 const PIC_TRIES: u32 = 30;
 const MAX_USES: usize = 500;
@@ -82,6 +85,8 @@ struct Open {
     menu: Launcher,
     apps: Vec<App>,
     previous: HWND,
+    // ya tuvo el foco y AHK lo sabe
+    front: bool,
     // última búsqueda pedida al índice
     asked: Option<(String, std::time::Instant)>,
     // imagen elegida y cuántas veces se la buscó: AHK puede estar generándola
@@ -361,20 +366,34 @@ pub fn show() {
         tell_ahk_with(WM_MENU_SHOWN, 0, o.turn as isize);
         return dismiss(None);
     }
-    let turn = o.turn;
     unsafe {
         let r = monitor_under_mouse();
         let Some(hwnd) = place(o, r, crate::mon_scale(&r)) else { return };
-        let _ = SetForegroundWindow(hwnd);
+        let front = take_front(hwnd);
         let _ = SetFocus(hwnd);
-        // sin el foco las teclas irían a otra ventana: se retira y AHK abre la paleta de respaldo
-        if GetForegroundWindow() == hwnd {
-            tell_ahk_with(WM_MENU_SHOWN, 1, turn as isize);
-            crate::accessibility::focus(hwnd, true);
+        if front {
+            in_front(hwnd);
         } else {
-            with(|m| m.open = None);
-            hide();
+            SetTimer(hwnd, T_FRONT, FRONT_MS, None);
         }
+    }
+}
+
+fn in_front(hwnd: HWND) {
+    let turn = with_open(|open| (!std::mem::replace(&mut open.front, true)).then_some(open.turn)).flatten();
+    if let Some(turn) = turn {
+        tell_ahk_with(WM_MENU_SHOWN, 1, turn as isize);
+        crate::accessibility::focus(hwnd, true);
+    }
+}
+
+unsafe fn never_in_front(hwnd: HWND) {
+    let _ = KillTimer(hwnd, T_FRONT);
+    // sin el foco las teclas irían a otra ventana: se retira y AHK abre la paleta de respaldo
+    if with_open(|open| open.front) == Some(false) {
+        crate::dock_menu::log("menu: Windows denied the foreground");
+        with(|m| m.open = None);
+        hide();
     }
 }
 
@@ -420,7 +439,7 @@ unsafe fn place(mut o: Opening, r: RECT, scale: f32) -> Option<HWND> {
         m.held = o.held;
         m.wheel = 0;
         m.last = None;
-        m.open = Some(Open { turn: o.turn, mode: o.mode, menu, apps, previous, asked: None, pic: Default::default() });
+        m.open = Some(Open { turn: o.turn, mode: o.mode, menu, apps, previous, front: false, asked: None, pic: Default::default() });
         m.wide = if is_wide(m) { 1.0 } else { 0.0 };
         (m.hwnd, m.veil)
     })?;
@@ -450,6 +469,7 @@ unsafe fn hide() {
     let Some((hwnd, veil)) = with(|m| (m.hwnd, m.veil)) else { return };
     let _ = KillTimer(hwnd, T_ANIM);
     let _ = KillTimer(hwnd, T_PIC);
+    let _ = KillTimer(hwnd, T_FRONT);
     let _ = ShowWindow(veil, SW_HIDE);
     let _ = ShowWindow(hwnd, SW_HIDE);
     crate::surface::release(hwnd);
@@ -1051,6 +1071,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             finish();
             return LRESULT(0);
         }
+        WM_ACTIVATE => in_front(h),
         // Alt sola entraría al modo de menú de Windows, que se queda con el teclado
         WM_SYSCOMMAND if wp.0 & 0xFFF0 == SC_KEYMENU as usize => return LRESULT(0),
         WM_CLOSE => {
@@ -1064,6 +1085,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         }
         WM_TIMER if wp.0 == T_ANIM => {
             animate();
+            return LRESULT(0);
+        }
+        WM_TIMER if wp.0 == T_FRONT => {
+            never_in_front(h);
             return LRESULT(0);
         }
         WM_TIMER if wp.0 == T_PIC => {

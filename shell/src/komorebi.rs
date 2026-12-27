@@ -57,6 +57,7 @@ pub const WM_SWITCHER_PICK: u32 = 0x8000 + 23;
 pub const WM_MENU_SHOWN: u32 = 0x8000 + 24;
 pub const WM_MENU_RUN: u32 = 0x8000 + 25;
 pub const WM_ISLAND_MENU: u32 = 0x8000 + 26;
+const WM_RAISE: u32 = 0x8000 + 27;
 
 fn ahk_window() -> Option<HWND> {
     use windows::core::w;
@@ -337,6 +338,17 @@ pub fn tell_ahk_with(message: u32, wparam: usize, lparam: isize) {
             let _ = PostMessageW(h, message, WPARAM(wparam), LPARAM(lparam));
         }
     }
+}
+
+// El permiso que cede AHK vence con la siguiente entrada de la persona, aunque sea mover el mouse: ahí la trae AHK.
+pub unsafe fn take_front(hwnd: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetForegroundWindow};
+    let _ = SetForegroundWindow(hwnd);
+    let front = GetForegroundWindow() == hwnd;
+    if !front {
+        tell_ahk_with(WM_RAISE, 0, hwnd.0 as isize);
+    }
+    front
 }
 
 // uno por monitor, en el orden (y con el índice) de komorebi

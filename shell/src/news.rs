@@ -349,7 +349,7 @@ pub fn toggle(mon: (i32, i32, i32, i32), bottom: bool, scale: f32, theme: &Theme
         SetTimer(h, T_WATCH, WATCH_MS, None);
         animate(h);
         let _ = ShowWindow(h, SW_SHOWNA);
-        let _ = SetForegroundWindow(h);
+        crate::komorebi::take_front(h);
         let _ = SetFocus(h);
     }
 }

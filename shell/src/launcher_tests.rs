@@ -411,3 +411,51 @@ fn a_picture_appears_beside_its_row_and_a_missing_one_is_said() {
         }
     });
 }
+
+#[test]
+fn a_menu_that_never_got_the_foreground_closes_for_the_fallback() {
+    on_own_desktop("denied", |h| unsafe {
+        let open_after_wait = |front: bool| {
+            place(opening(vec![]), SCREEN, 1.0).unwrap();
+            if front {
+                SendMessageW(h, WM_ACTIVATE, WPARAM(WA_ACTIVE as usize), LPARAM(0));
+            }
+            SendMessageW(h, WM_TIMER, WPARAM(T_FRONT), LPARAM(0));
+            (with_open(|_| ()).is_some(), IsWindowVisible(h).as_bool())
+        };
+        assert_eq!(open_after_wait(true), (true, true));
+        assert_eq!(open_after_wait(false), (false, false));
+    });
+}
+
+#[test]
+#[ignore = "abre el menú seis veces sobre el escritorio real y le saca el foco a la persona"]
+fn the_menu_reaches_the_front_when_windows_denies_it() {
+    unsafe {
+        init(&crate::theme::shipped("gruvbox"));
+        let h = with(|m| m.hwnd).unwrap();
+        let pump = |ms: u64| {
+            let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+            let mut msg = MSG::default();
+            while std::time::Instant::now() < end {
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&msg);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+        let (mut denied, mut reached) = (0, 0);
+        for _ in 0..6 {
+            let before = GetForegroundWindow();
+            *OPENING.lock().unwrap() = Some(opening(vec![]));
+            show();
+            denied += usize::from(GetForegroundWindow() != h);
+            pump(280);
+            reached += usize::from(GetForegroundWindow() == h && with_open(|_| ()).is_some());
+            SendMessageW(h, WM_CLOSE, WPARAM(0), LPARAM(0));
+            pump(700);
+            println!("denied={denied} reached={reached} focus_back={}", GetForegroundWindow() == before);
+        }
+        assert_eq!(reached, 6);
+    }
+}
