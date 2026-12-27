@@ -37,6 +37,7 @@ mod ics;
 mod island;
 mod layout;
 mod menu;
+mod media;
 mod metrics;
 mod komorebi;
 mod launcher;
@@ -101,6 +102,7 @@ const WM_CMD_NEWS: u32 = WM_APP + 179;
 const WM_NOTICE: u32 = WM_APP + 177;
 const WM_UWPHOST_DEGRADED: u32 = WM_APP + 178;
 const WM_VOLUME: u32 = WM_APP + 46;
+const WM_MEDIA: u32 = WM_APP + 47;
 const WM_CMD_SWITCHER_SHOW: u32 = WM_APP + 100;
 const WM_CMD_SWITCHER_HIDE: u32 = WM_APP + 101;
 const WM_CMD_MENU_OPEN: u32 = WM_APP + 103;
@@ -121,6 +123,7 @@ const FLASH_MS: u32 = 800;
 const NOTICE_MS: u32 = 6000;
 const HOVER_MS: u32 = 120;
 const PILL_MAX_W: i32 = 1400;
+const COVER_RADIUS_DIP: i32 = 6;
 const FADE_SECS: f32 = 0.26;
 const FADE_CASCADE: f32 = 0.7;
 static RETURN_TO_EXPLORER_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -189,7 +192,7 @@ impl State {
 // Contenido del panel expandido; se rearma en cada tick mientras la isla está abierta.
 #[derive(Clone)]
 struct Panel {
-    media: Option<extras::Media>,
+    media: Option<media::Media>,
     weather: Option<extras::Weather>,
     notes: String,
     cal: Option<CalView>,
@@ -643,6 +646,7 @@ impl Panel {
         let agenda = self.cal.as_ref().map_or(&self.today, |c| &c.agenda);
         PanelShape {
             media: self.media.is_some(),
+            cover: self.media.as_ref().is_some_and(|m| m.cover.is_some()),
             weather: self.weather.is_some(),
             cal_rows: self.cal.as_ref().map_or(0, |c| c.rows),
             // El mes reserva siempre las mismas líneas para que no salte al cambiar de día.
@@ -917,6 +921,16 @@ unsafe fn render_pill(pill: HWND) {
 
     if let (Some(p), Some(pr)) = (&panel, &lay.panel) {
         if let Some(m) = &p.media {
+            let at = lay.place(pr.cover);
+            if let Some(cover) = m.cover.as_ref().filter(|c| c.len() == (at.w * at.h) as usize) {
+                for (n, pixel) in center_paint::rounded(at.w, at.h, px(COVER_RADIUS_DIP, scale), cover).into_iter().enumerate() {
+                    let (x, y) = (at.x + n as i32 % at.w, at.y + n as i32 / at.w);
+                    // al abrirse, la caja todavía no llega hasta la fila
+                    if (0..width).contains(&x) && (0..height).contains(&y) {
+                        dock::blend(&mut pixels[(y * stride + x) as usize], pixel);
+                    }
+                }
+            }
             draw_text(pixels, canvas, font, &m.title, lay.place(pr.title), fg, DT_BOTTOM);
             draw_text(pixels, canvas, small, &m.artist, lay.place(pr.artist), muted, DT_TOP);
             for (r, g, c) in [(pr.prev, "\u{E892}", fg), (pr.toggle, if m.playing { "\u{E769}" } else { "\u{E768}" }, accent), (pr.next, "\u{E893}", fg)] {
@@ -1287,7 +1301,7 @@ fn expand_step() -> bool {
             }
             let state_dir = theme_path.ancestors().nth(3).map(|r| r.join("state")).unwrap_or_default();
             notes.extend(metrics::flags(&state_dir).into_iter().map(|k| tr(k).to_string()));
-            let media = extras::media();
+            let media = media::current(px(layout::MEDIA_DIP, with(|s| s.scale)));
             let weather = extras::WEATHER.lock().unwrap().clone();
             let next = upcoming();
             let today = today_view(next.as_ref());
@@ -1452,6 +1466,13 @@ unsafe extern "system" fn strip_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
         WM_VOLUME => {
             // con un tick en curso no se toca nada: ese tick ya lee el nivel nuevo
             if !IN_TICK.with(|t| t.get()) && !with(|s| s.hidden) && volume_osd(std::time::Instant::now()) == Some(true) {
+                render_pill(with(|s| s.pill));
+            }
+            LRESULT(0)
+        }
+        // la isla abre con el último dato conocido y se completa cuando contesta la app
+        WM_MEDIA => {
+            if !IN_TICK.with(|t| t.get()) && with(|s| !s.hidden && s.expand_until.is_some()) && expand_step() {
                 render_pill(with(|s| s.pill));
             }
             LRESULT(0)
@@ -1762,9 +1783,9 @@ unsafe extern "system" fn pill_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
             match hit {
                 Some(Hit::Temp | Hit::Weather) => toggle_weather(h),
                 Some(h @ Hit::Workspace(_)) => switch_workspace(h, false),
-                Some(Hit::Prev) => extras::media_control(extras::MediaCmd::Prev),
-                Some(Hit::Toggle) => extras::media_control(extras::MediaCmd::Toggle),
-                Some(Hit::Next) => extras::media_control(extras::MediaCmd::Next),
+                Some(Hit::Prev) => media::send(media::Cmd::Prev),
+                Some(Hit::Toggle) => media::send(media::Cmd::Toggle),
+                Some(Hit::Next) => media::send(media::Cmd::Next),
                 Some(Hit::Pin) => {
                     with(|s| {
                         s.pinned = !s.pinned;
@@ -2180,6 +2201,9 @@ fn main() {
         system::spawn(move || {
             cluster::notify();
             let _ = PostMessageW(HWND(target as *mut _), WM_VOLUME, WPARAM(0), LPARAM(0));
+        });
+        media::spawn(move || {
+            let _ = PostMessageW(HWND(target as *mut _), WM_MEDIA, WPARAM(0), LPARAM(0));
         });
         tray::load_pins(&state_dir);
         if session_shell {

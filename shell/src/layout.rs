@@ -10,7 +10,7 @@ const GAP_DIP: i32 = 5;
 const SEP_DIP: i32 = 12;
 const CORNER_DIP: i32 = 14;
 pub const PANEL_W_DIP: i32 = 300;
-const MEDIA_DIP: i32 = 34;
+pub const MEDIA_DIP: i32 = 34;
 const WEATHER_DIP: i32 = 24;
 const BTN_DIP: i32 = 28;
 pub const SECTION_GAP_DIP: i32 = 10;
@@ -91,6 +91,7 @@ pub struct Item {
 
 #[derive(Clone, Default, Debug)]
 pub struct PanelRects {
+    pub cover: R,
     pub title: R,
     pub artist: R,
     pub weather: R,
@@ -139,6 +140,7 @@ impl ReverseY for Vec<R> {
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct PanelShape {
     pub media: bool,
+    pub cover: bool,
     pub weather: bool,
     // Panel del reloj: filas de la grilla del mes (0 = no es ese panel).
     pub cal_rows: usize,
@@ -418,9 +420,11 @@ impl Layout {
             p.next = R::new(right - bw, y, bw, mh);
             p.toggle = R::new(right - 2 * bw, y, bw, mh);
             p.prev = R::new(right - 3 * bw, y, bw, mh);
-            let text_w = p.prev.x - pad - px(SEP_DIP, s);
-            p.title = R::new(pad, y, text_w, mh / 2);
-            p.artist = R::new(pad, y + mh / 2, text_w, mh / 2);
+            let left = if shape.cover { pad + mh + px(SEP_DIP, s) } else { pad };
+            p.cover = R::new(pad, y, left - pad - if shape.cover { px(SEP_DIP, s) } else { 0 }, mh);
+            let text_w = p.prev.x - left - px(SEP_DIP, s);
+            p.title = R::new(left, y, text_w, mh / 2);
+            p.artist = R::new(left, y + mh / 2, text_w, mh / 2);
             if i.flip {
                 std::mem::swap(&mut p.title.y, &mut p.artist.y);
             }
@@ -683,15 +687,16 @@ mod tests {
     fn everything_stays_inside_the_box_at_any_scale() {
         for scale in [1.0, 1.5, 2.0] {
             let dots = [(0, false), (1, true), (2, false)];
-            let shape = Some(PanelShape { media: true, weather: true, agenda: 3, joins: 0b111, notes: true, hero: Some(true), ..Default::default() });
+            let shape = Some(PanelShape { media: true, cover: true, weather: true, agenda: 3, joins: 0b111, notes: true, hero: Some(true), ..Default::default() });
             let width = px(PANEL_W_DIP, scale);
             let height = bar_h(scale) + panel_height(scale, shape.unwrap());
             let l = Layout::new(&Inputs { scale, width, height, flip: false, clock_w: px(40, scale), temp_w: 0, dots: &dots, panel: shape });
             let p = l.panel.as_ref().unwrap();
-            let rects = [p.title, p.artist, p.weather, p.weather_title, p.weather_range, p.prev, p.toggle, p.next, p.notes, p.hero, p.hero_join, l.clock].into_iter().chain(p.agenda.iter().chain(&p.join).copied());
+            let rects = [p.cover, p.title, p.artist, p.weather, p.weather_title, p.weather_range, p.prev, p.toggle, p.next, p.notes, p.hero, p.hero_join, l.clock].into_iter().chain(p.agenda.iter().chain(&p.join).copied());
             for r in rects {
                 assert!(r.x >= 0 && r.w >= 0 && r.x + r.w <= width && r.y >= 0 && r.y + r.h <= height, "{r:?} fuera de {width}x{height} a {scale}");
             }
+            assert!((p.cover.w, p.cover.h) == (px(MEDIA_DIP, scale), px(MEDIA_DIP, scale)) && p.cover.x + p.cover.w < p.title.x && p.title.w > px(80, scale));
             assert!(l.label.x + l.label.w <= l.clock.x, "la etiqueta pisa el reloj a {scale}");
         }
     }

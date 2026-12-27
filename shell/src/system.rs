@@ -124,7 +124,7 @@ fn battery_alert(battery: Option<(u8, bool)>, levels: impl FnOnce() -> (u8, u8),
     })
 }
 
-fn com_init() {
+pub(crate) fn com_init() {
     unsafe {
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
     }

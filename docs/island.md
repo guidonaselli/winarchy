@@ -1,7 +1,7 @@
 # Winarchy Island (the default bar)
 
 - a notch glued to the screen edge (flat on the edge, rounded below) with workspace dots and a clock;
-  it opens on hover (120 ms) or `SUPER+I` into a panel with what is left of today's agenda, media controls, the
+  it opens on hover (120 ms) or `SUPER+I` into a panel with what is left of today's agenda, media controls with the cover art, the
   weather and only the notes that matter (battery, game mode)
 - two modes, switched live from the Winarchy menu, with a right-click on the clock or an empty part of the island,
   or with `winarchy bar island dynamic|fixed`:

@@ -21,7 +21,7 @@ Winarchy tiene que sentirse **otra cosa** que Windows de fábrica: una sola supe
 ## Superficies
 | Superficie | Qué es | Archivo |
 |---|---|---|
-| Isla | Píldora superior con hora, workspaces, medios y OSD; se expande en panel (calendario, agenda, medios, clima en una fila, volumen y brillo; sin CPU/RAM/GPU, eso vive en el administrador de tareas) | `main.rs`, `layout.rs` |
+| Isla | Píldora superior con hora, workspaces, medios y OSD; se expande en panel (calendario, agenda, medios con carátula, clima en una fila, volumen; sin CPU/RAM/GPU, eso vive en el administrador de tareas) | `main.rs`, `layout.rs` |
 | Clima | Clic en la temperatura o en la fila de la isla: ahora, veredicto de lluvia, seis bloques de 4 horas y 7 días con barra de rango; pliega la isla y no toma el foco. Lluvia y veredicto en `accent`, lo demás en `text`/`dim`. Íconos: glifos monocromos de `Segoe UI Symbol` | `weather_flyout.rs` |
 | Dock | Barra 48 con celdas de 42, hover escala 1.14, miniatura DWM, lugares anclables | `dock.rs`, `dock_menu.rs` |
 | Cluster | Píldora derecha del dock: Noticias (periódico, sin contador) y chevron de bandeja en celdas de 36, pines de bandeja de 28, red/volumen/batería en un bloque relleno, reloj con fecha corta («vie 25 dic», según la región de Windows), escritorio | `cluster.rs` |
@@ -86,4 +86,4 @@ Winarchy tiene que sentirse **otra cosa** que Windows de fábrica: una sola supe
 ## Deuda de diseño conocida
 - Un ícono de app blanco no se distingue en un theme claro.
 - La clave de una red Wi-Fi (nueva, o guardada que ya no conecta) se pide con el diálogo de credenciales de Windows.
-- Brillo sin control en el panel de estado: el clic en el cluster ya no expande la isla, así que solo se alcanza con el mouse sobre la isla.
+- Brillo sin control propio: solo el enlace a Configuración en el menú del estado.

@@ -9,7 +9,7 @@ use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::Storage::FileSystem::GetDriveTypeW;
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
 
-const FILE_BYTES: u64 = 8 << 20;
+pub const FILE_BYTES: u64 = 8 << 20;
 const FILE_PIXELS: u64 = 4096 * 4096;
 const DRIVE_REMOTE: u32 = 4;
 
@@ -137,9 +137,7 @@ pub fn want(wanted: HashSet<Request>, ready: fn()) {
 }
 
 // El decodificador se elige por los primeros bytes: así un archivo ajeno nunca llega a un códec de terceros.
-fn decoder_for(path: &str) -> Option<windows::core::GUID> {
-    let mut head = [0u8; 4];
-    std::fs::File::open(path).ok()?.read_exact(&mut head).ok()?;
+fn decoder_for(head: [u8; 4]) -> Option<windows::core::GUID> {
     match head {
         [0x89, b'P', b'N', b'G'] => Some(CLSID_WICPngDecoder),
         [0xff, 0xd8, 0xff, _] => Some(CLSID_WICJpegDecoder),
@@ -158,12 +156,26 @@ pub unsafe fn load_file(path: &str, w: i32, h: i32) -> Option<Vec<u32>> {
         return None;
     }
     std::fs::metadata(path).ok().filter(|m| m.is_file() && m.len() <= FILE_BYTES)?;
-    let codec = decoder_for(path)?;
+    let mut head = [0u8; 4];
+    std::fs::File::open(path).ok()?.read_exact(&mut head).ok()?;
     let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
     let stream = factory.CreateStream().ok()?;
     stream.InitializeFromFilename(PCWSTR(wide.as_ptr()), GENERIC_READ.0).ok()?;
+    decode(&factory, &stream, head, w, h)
+}
+
+pub unsafe fn load_bytes(bytes: &[u8], w: i32, h: i32) -> Option<Vec<u32>> {
+    let head = *bytes.first_chunk::<4>().filter(|_| w > 0 && h > 0 && bytes.len() as u64 <= FILE_BYTES)?;
+    let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+    let stream = factory.CreateStream().ok()?;
+    stream.InitializeFromMemory(bytes).ok()?;
+    decode(&factory, &stream, head, w, h)
+}
+
+unsafe fn decode(factory: &IWICImagingFactory, stream: &IWICStream, head: [u8; 4], w: i32, h: i32) -> Option<Vec<u32>> {
+    let codec = decoder_for(head)?;
     let decoder: IWICBitmapDecoder = CoCreateInstance(&codec, None, CLSCTX_INPROC_SERVER).ok()?;
-    decoder.Initialize(&stream, WICDecodeMetadataCacheOnDemand).ok()?;
+    decoder.Initialize(stream, WICDecodeMetadataCacheOnDemand).ok()?;
     let frame = decoder.GetFrame(0).ok()?;
     let (mut width, mut height) = (0u32, 0u32);
     frame.GetSize(&mut width, &mut height).ok()?;

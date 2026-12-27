@@ -138,12 +138,7 @@ impl Canvas<'_> {
         if pixels.len() != (at.w.max(0) * at.h.max(0)) as usize {
             return;
         }
-        let mut mask = vec![0u32; pixels.len()];
-        fill_round_a(&mut mask, at.w, at.h, R { x: 0, y: 0, w: at.w, h: at.h }, radius, (0, 0, 0), 1.0);
-        self.paste(at, pixels.iter().zip(&mask).map(|(pixel, cover)| {
-            let channel = |shift: u32| ((pixel >> shift) & 255) * (cover >> 24) / 255;
-            channel(24) << 24 | channel(16) << 16 | channel(8) << 8 | channel(0)
-        }));
+        self.paste(at, rounded(at.w, at.h, radius, pixels));
     }
 
     // Compone una capa de `at.w` de ancho sobre el lienzo, recortando lo que quede afuera.
@@ -158,6 +153,16 @@ impl Canvas<'_> {
             }
         }
     }
+}
+
+pub fn rounded(w: i32, h: i32, radius: i32, pixels: &[u32]) -> Vec<u32> {
+    let mut mask = vec![0u32; pixels.len()];
+    fill_round_a(&mut mask, w, h, R { x: 0, y: 0, w, h }, radius, (0, 0, 0), 1.0);
+    let cut = |(pixel, cover): (&u32, &u32)| {
+        let channel = |shift: u32| ((pixel >> shift) & 255) * (cover >> 24) / 255;
+        channel(24) << 24 | channel(16) << 16 | channel(8) << 8 | channel(0)
+    };
+    pixels.iter().zip(&mask).map(cut).collect()
 }
 
 #[cfg(test)]
