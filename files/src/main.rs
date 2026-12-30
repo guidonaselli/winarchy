@@ -10,6 +10,7 @@ mod clipboard;
 mod archive_view;
 mod inside;
 mod jobs;
+mod media;
 #[cfg(windows)]
 mod copy;
 mod iconset;
@@ -268,6 +269,7 @@ impl Explorer {
             image: image.clone(),
             enabled: true,
         });
+        let convertible = if editable && !within && !self.converting { media::presets(self.selected.iter()) } else { Vec::new() };
         let mut all = vec![
             command("Create folder", Message::Ask(Prompt::NewFolder), Some(icons::Icon::FolderPlus), in_folder),
             command("Create file", Message::Ask(Prompt::NewFile), Some(icons::Icon::FilePlus), in_folder),
@@ -293,6 +295,7 @@ impl Explorer {
             command("Test archive", Message::Archive(Msg::Test), Some(icons::Icon::FileZip), extractable),
             command("Compress to zip", Message::Archive(Msg::Quick), Some(icons::Icon::FileZip), editable),
             command("Compress…", Message::Archive(Msg::CompressDialog), Some(icons::Icon::FileZip), editable),
+            command(CONVERT, Message::CloseMenu, Some(icons::Icon::DotsThree), !convertible.is_empty()),
             command("Forget saved passwords", Message::Archive(Msg::Forget), None, true),
             command("Edit in Notepad", Message::RunVerb("notepad"), Some(icons::Icon::PencilSimple), one && !binned),
             command("Share", Message::Share, Some(icons::Icon::ShareNetwork),editable),
@@ -372,6 +375,7 @@ impl Explorer {
                 true,
             ),
         ];
+        all.extend(convertible.iter().map(|preset| command(preset.label(), Message::Convert(*preset), None, true)));
         all.extend(apps);
         all.push(command("Choose another app…", Message::RunVerb("openas"), None, one && !self.selected.iter().any(|path| self.bin_origins.contains_key(path)) && self.selected.iter().all(|path| path.is_file())));
         if within {
@@ -692,6 +696,8 @@ enum Message {
     ToggleExtensions,
     ToggleFastCopy,
     ToggleExtractOnOpen,
+    Convert(media::Preset),
+    Converted(Vec<String>),
     UseForArchives,
     Command(String),
     Crumb(String),
@@ -832,10 +838,10 @@ fn inside_allows(message: &Message) -> bool {
     use Message::*;
     match message {
         Dropped(_) | CreateFile | DeletePermanently | ShowInFolder | CreateShortcut | OpenTerminal | ToggleRecursive | RunVerb(_) | OpenWithApp(_) | Hash | FolderSize | TogglePin | ToggleFavorite
-        | OpenEditor | PasteShortcut | Git(_) | Share | Tag(_) | Clip(true) | Paste | CreateFolder | RenameSelected | DeleteSelected | TransferSelected(_) | NativeMenu | NativeMenuRun => false,
+        | OpenEditor | PasteShortcut | Convert(_) | Git(_) | Share | Tag(_) | Clip(true) | Paste | CreateFolder | RenameSelected | DeleteSelected | TransferSelected(_) | NativeMenu | NativeMenuRun => false,
         Ask(prompt) => !matches!(prompt, Prompt::NewFolder | Prompt::NewFile | Prompt::Rename | Prompt::CopyTo | Prompt::MoveTo | Prompt::Tags | Prompt::GitClone),
         Archive(message) => !matches!(message, Msg::Quick | Msg::CompressDialog | Msg::Browse),
-        NewWindow | NewTab | Back | Forward | CopyPath(_) | CloseTab | CloseTabAt(_) | DuplicateTab | ReopenTab | CloseOtherTabs | NextTab | MoveTab(_) | RunPalette | IndexSearch | IndexSearched(..)
+        NewWindow | NewTab | Back | Forward | CopyPath(_) | CloseTab | CloseTabAt(_) | DuplicateTab | ReopenTab | CloseOtherTabs | NextTab | MoveTab(_) | RunPalette | IndexSearch | IndexSearched(..) | Converted(_)
         | SwitchTab(_) | ToggleHidden | ToggleExtensions | ToggleFastCopy | ToggleExtractOnOpen | UseForArchives | Command(_) | Crumb(_) | FocusDialog(_) | Ignore | EmptyRecycleBin | OpenRecycleBin | RestoreSelected | Hashed(..)
         | FolderSized(..) | Thumbs(..) | Eject(_) | RefreshDrives | OpenView(_) | PinDown(_) | RevealItem(..) | PinLinks(_) | PinHover(_) | TogglePlaces | OpenPin(_) | MovePin(_) | OpenSettings
         | OpenStorageSense | GitBranch(..) | GitDone(..) | SelectNone | InvertSelection | CycleLanguage | CycleLayout | CycleGroup | TogglePane | Confirm | CancelPrompt | EditAddress | Undo | Redo
@@ -918,6 +924,7 @@ struct Explorer {
     entries: Vec<std::sync::Arc<Entry>>,
     selected: HashSet<PathBuf>,
     deleting: bool,
+    converting: bool,
     transferring: bool,
     status: String,
     has_error: bool,
@@ -1047,6 +1054,7 @@ impl Component for Explorer {
             entries: Vec::new(),
             selected: target.and_then(|(_, item)| item).into_iter().collect(),
             deleting: false,
+            converting: false,
             transferring: false,
             status,
             has_error,
@@ -1793,6 +1801,25 @@ impl Explorer {
                 self.has_error = false;
                 let _task = context.spawn_background(move |_| Message::Purged(paths.iter().filter_map(|data| directory::purge(data).err()).collect()));
             }
+            Message::Convert(preset) => {
+                if self.converting {
+                    return;
+                }
+                let paths: Vec<PathBuf> = self.selected.iter().cloned().collect();
+                self.converting = true;
+                self.status = tr("Converting…").to_owned();
+                self.has_error = false;
+                // shortcut: no progress or cancel, add them when long videos get converted here
+                let _task = context.spawn_background(move |_| Message::Converted(paths.iter().filter_map(|path| media::convert(path, preset).err()).collect()));
+            }
+            Message::Converted(failures) => {
+                self.converting = false;
+                self.refresh_status();
+                self.has_error = !failures.is_empty();
+                if self.has_error {
+                    self.status = failures.join(" · ");
+                }
+            }
             Message::CancelPurge => self.asking = None,
             Message::FocusPurge => {
                 // a dialog already closed leaves the reference unbound
@@ -2000,7 +2027,7 @@ impl Explorer {
                     }
                     return;
                 }
-                let submenu = [(ORGANIZE, MenuKind::Organize), (VIEW, MenuKind::View), (ALL_COMMANDS, MenuKind::All)].into_iter().find(|(name, _)| label == tr_dynamic(name));
+                let submenu = [(ORGANIZE, MenuKind::Organize), (CONVERT, MenuKind::Convert), (VIEW, MenuKind::View), (ALL_COMMANDS, MenuKind::All)].into_iter().find(|(name, _)| label == tr_dynamic(name));
                 if let Some((_, kind)) = submenu {
                     if let Some((x, y, _)) = self.menu {
                         self.menu = Some((x, y, kind));
@@ -3345,8 +3372,9 @@ impl Explorer {
             MenuKind::Background if self.view == Place::RecycleBin => pick(&["Restore all", "Empty Recycle Bin"]),
             MenuKind::Item if self.acts_inside() => pick(&["Copy", "Extract here", "Extract into folder", "Extract to…", "Rename selected", "Delete permanently", "Copy path"]),
             MenuKind::Background if self.acts_inside() => pick(&["Paste here", "Create folder", "Extract here", "Extract into folder", "Extract to…", "Test archive", "Copy path"]),
-            MenuKind::Item => ["Cut", "Copy", "Paste here", "Rename selected", "Delete to Recycle Bin", "Open as archive", "Extract here", "Extract to…", "Compress to zip", "Compress…", OPEN_WITH, ORGANIZE, "Properties", "Show more options"].iter().filter_map(|label| find(label)).filter(|command| command.enabled || !matches!(command.message, Some(Message::Archive(_)))).collect(),
+            MenuKind::Item => ["Cut", "Copy", "Paste here", "Rename selected", "Delete to Recycle Bin", "Open as archive", "Extract here", "Extract to…", "Compress to zip", "Compress…", OPEN_WITH, CONVERT, ORGANIZE, "Properties", "Show more options"].iter().filter_map(|label| find(label)).filter(|command| command.enabled || !(matches!(command.message, Some(Message::Archive(_))) || command.label == tr_dynamic(CONVERT))).collect(),
             MenuKind::Organize => ["Copy path", "Share", "Add tags", "Add to favorites", "Remove from favorites", "Pin to sidebar", "Unpin from sidebar", "Terminal here"].iter().filter_map(|label| find(label)).collect(),
+            MenuKind::Convert => commands.iter().filter(|command| matches!(command.message, Some(Message::Convert(_)))).collect(),
             MenuKind::OpenWith => commands.iter().filter(|command| matches!(command.message, Some(Message::OpenWithApp(_))) || command.label == tr_dynamic("Choose another app…")).collect(),
             MenuKind::Side => ["Open in new tab", "Pin to sidebar", "Unpin from sidebar", "Add to favorites", "Remove from favorites", "Copy path", "Properties", "Show more options"].iter().filter_map(|label| find(label)).collect(),
             MenuKind::Background => ["Paste here", "Paste as shortcut", "Create folder", "Create file", "Terminal here", "Open in editor", "Select none", "Show more options"].iter().filter_map(|label| find(label)).collect(),
@@ -3372,7 +3400,7 @@ impl Explorer {
                 .filter(|command| matches!(command.message, Some(Message::TogglePane | Message::CycleLayout | Message::ToggleExtensions | Message::ToggleHidden | Message::ToggleRecursive)))
                 .collect(),
             MenuKind::All => {
-                let shown: Vec<String> = [ORGANIZE, OPEN_WITH, VIEW, ALL_COMMANDS].into_iter().map(tr_dynamic).collect();
+                let shown: Vec<String> = [ORGANIZE, OPEN_WITH, CONVERT, VIEW, ALL_COMMANDS].into_iter().map(tr_dynamic).collect();
                 commands.iter().filter(|command| command.enabled && command.message.is_some() && !matches!(command.message, Some(Message::OpenWithApp(_))) && !shown.contains(&command.label)).collect()
             }
         }
@@ -4898,6 +4926,7 @@ struct Marquee {
 
 const ORGANIZE: &str = "Organize ▸";
 const OPEN_WITH: &str = "Open with ▸";
+const CONVERT: &str = "Convert ▸";
 const VIEW: &str = "View ▸";
 const ALL_COMMANDS: &str = "All commands…";
 // toolbar tools that move into the overflow menu in a narrow window
@@ -4918,6 +4947,7 @@ enum MenuKind {
     More,
     Organize,
     OpenWith,
+    Convert,
     View,
     All,
 }

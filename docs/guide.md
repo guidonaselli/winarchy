@@ -43,6 +43,13 @@ never collides with it. The shipped catalog stays in `games.toml`. Names with sp
 quoted or not: `winarchy game-mode add The iTero Coach.exe`. `game-mode remove` undoes your
 own additions; games that come from the shipped catalog stay registered.
 
+## Converting media in Files
+
+With `ffmpeg` on the `PATH` (`scoop install ffmpeg` or `winget install Gyan.FFmpeg`), the context
+menu of pictures, sound and video in Files offers **Convert ▸**: JPG, PNG, a smaller picture, MP3
+(also from a video), MP4 and a smaller video. The result is written beside the original, which is
+never touched. There is no progress bar or cancel yet. Without `ffmpeg` the entry does not show.
+
 ## Mouse pointer
 
 `theme set` redraws the pointer with the theme colors (Omarchy's Kite set, 14 shapes; pen, pin and person stay as Windows ships them). It also follows the dynamic accent.
