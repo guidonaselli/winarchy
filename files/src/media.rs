@@ -204,13 +204,13 @@ fn wait(child: &mut Child, progress: &Progress, deadline: Option<Instant>) -> st
     }
 }
 
-/// Seconds, and whether the picture is HDR; `None` when ffprobe was stopped before it could say.
+/// Seconds, and whether the picture is HDR; `None` when ffprobe could not say.
 fn probe(program: &Path, source: &Path, progress: &Progress) -> Option<(Option<f64>, bool)> {
     let mut command = hidden(&program.with_file_name("ffprobe.exe"));
     command.args(["-select_streams", "V:0", "-show_entries", "stream=color_transfer:format=duration", "-of", "default=nw=1"]).arg(source);
     // unread complaints would fill the pipe and stall it
     command.stderr(Stdio::null());
-    let Ok(mut child) = command.spawn() else { return Some((None, false)) };
+    let mut child = command.spawn().ok()?;
     tie(&child);
     // its answer is a few lines, so it never waits for them to be read
     if !matches!(wait(&mut child, progress, Some(Instant::now() + PROBE_PATIENCE)), Ok(Some(_))) {
@@ -221,6 +221,17 @@ fn probe(program: &Path, source: &Path, progress: &Progress) -> Option<(Option<f
     let value = |key: &str| text.lines().find_map(|line| line.strip_prefix(key)).map(str::trim);
     let seconds = value("duration=").and_then(|value| value.parse().ok()).filter(|seconds| *seconds > 0.0);
     Some((seconds, matches!(value("color_transfer="), Some("smpte2084" | "arib-std-b67"))))
+}
+
+/// How long it lasts, unless making video of it could lose its brightness.
+fn vet(probed: Option<(Option<f64>, bool)>, preset: Preset) -> Result<Option<f64>, String> {
+    let video = matches!(preset, Preset::Mp4 | Preset::SmallVideo);
+    match probed {
+        // turned into ordinary video without mapping its brightness it comes out washed out
+        Some((_, true)) if video => Err(tr("It is HDR video, which would come out washed out").to_owned()),
+        None if video => Err(tr("It could not be checked for HDR").to_owned()),
+        probed => Ok(probed.and_then(|(seconds, _)| seconds)),
+    }
 }
 
 fn explain(stderr: &str, preset: Preset) -> String {
@@ -242,15 +253,7 @@ pub fn convert(source: &Path, preset: Preset, records: &Path, progress: &Progres
     if progress.cancel.load(Ordering::Relaxed) {
         return Ok(None);
     }
-    let video = matches!(preset, Preset::Mp4 | Preset::SmallVideo);
-    if probed.is_none() && video {
-        return Err(tr("It could not be checked for HDR in time").to_owned());
-    }
-    let (seconds, hdr) = probed.unwrap_or_default();
-    // turned into ordinary video without mapping its brightness it comes out washed out
-    if hdr && video {
-        return Err(tr("It is HDR video, which would come out washed out").to_owned());
-    }
+    let seconds = vet(probed, preset)?;
     let folder = source.parent().ok_or("no folder")?;
     let staging = Staging::new(folder, records).map_err(|error| error.to_string())?;
     let temporary = staging.path.join(format!("part.{}", preset.extension()));
@@ -296,6 +299,16 @@ pub fn convert(source: &Path, preset: Preset, records: &Path, progress: &Progres
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn video_that_could_not_be_checked_is_refused() {
+        assert!(vet(None, Preset::Mp4).is_err());
+        assert!(vet(Some((Some(2.0), true)), Preset::SmallVideo).is_err());
+        assert_eq!(vet(None, Preset::Mp3), Ok(None));
+        assert_eq!(vet(Some((Some(2.0), false)), Preset::Mp4), Ok(Some(2.0)));
+        // no ffprobe beside the program: nothing can be said
+        assert_eq!(probe(Path::new("Z:/nowhere/ffmpeg.exe"), Path::new("a.mkv"), &Progress::default()), None);
+    }
 
     fn run(program: &str, arguments: &[&str], folder: &Path) -> Vec<u8> {
         let output = Command::new(ffmpeg().unwrap().with_file_name(program)).current_dir(folder).args(["-v", "error"]).args(arguments).output().unwrap();
