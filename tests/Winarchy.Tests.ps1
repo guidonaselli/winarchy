@@ -1218,6 +1218,18 @@ Describe 'Theme defaults' {
         }
     }
 
+    It 'takes the [shell] shape of a theme and rejects what would break theme.json' {
+        InModuleScope Winarchy {
+            $theme = @{ name = 'x'; mode = 'dark'; shell = @{ ui_radius = 0.5 }
+                colors = @{ accent = '#7aa2f7'; background = '#1a1b26' } }
+            $ctx = Build-WinarchyThemeContext -Theme $theme -ThemeDir (Join-Path (Get-WinarchyThemesDir) 'tokyo-night')
+            [string]$ctx['shell.ui_radius'] | Should -Be '0.5'
+            $ctx['shell.dock_radius'] | Should -Be 16
+            $bad = @(Test-WinarchyThemeData -Theme @{ shell = @{ ui_radius = 'x'; dock_gap = 1.5; nope = 1 } })
+            foreach ($k in 'ui_radius', 'dock_gap', 'nope') { ($bad -like "shell.$k *").Count | Should -Be 1 }
+        }
+    }
+
     It 'lets the theme override a default' {
         InModuleScope Winarchy {
             $theme = @{ name = 'x'; mode = 'dark'; bar = @{ height = 40 }

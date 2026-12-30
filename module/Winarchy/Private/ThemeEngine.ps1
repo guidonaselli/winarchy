@@ -20,6 +20,8 @@ $script:ThemeDefaults = @{
         font_size   = 13
         padding     = 8
     }
+    # los mismos valores de fábrica que shell/src/theme.rs
+    shell = @{ ui_radius = 1; ui_density = 1; ui_motion = 1; dock_icon = 28; dock_radius = 16; dock_gap = 4 }
 }
 
 function Get-WinarchyThemesDir { Join-Path (Get-WinarchyRoot) 'themes' }
@@ -80,6 +82,15 @@ function Test-WinarchyThemeData {
         }
         if ($Theme['bar'].ContainsKey('font_family') -and $Theme['bar']['font_family'] -notmatch $script:ThemeFontPattern) {
             $missing.Add('bar.font_family (must be a font name)')
+        }
+    }
+    if ($Theme.ContainsKey('shell')) {
+        foreach ($k in $Theme['shell'].Keys) {
+            if (-not $script:ThemeDefaults['shell'].ContainsKey($k)) { $missing.Add("shell.$k (unknown key)") }
+            elseif ($k -like 'ui_*') {
+                if ($Theme['shell'][$k] -isnot [int64] -and $Theme['shell'][$k] -isnot [double]) { $missing.Add("shell.$k (must be a number)") }
+            }
+            elseif ($Theme['shell'][$k] -isnot [int64]) { $missing.Add("shell.$k (must be an integer)") }
         }
     }
     # Sin la coma: envuelta, `@(Test-WinarchyThemeData ...)` daba un array con la List

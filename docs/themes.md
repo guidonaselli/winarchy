@@ -89,6 +89,19 @@ media = "#9ba3b8"    # volume / mic / media (default: color5)
 net = "#7e8699"      # wifi / bluetooth     (default: color4)
 ```
 
+A theme can also shape the native shell with an optional `[shell]` section. Every key is
+optional, and the same key in `config/shell/user.json` still wins:
+
+```toml
+[shell]
+ui_radius = 0       # corner rounding, factor 0 to 2 (default 1)
+ui_density = 1.1    # row height and spacing, 0.9 to 1.3
+ui_motion = 1.5     # animation speed, 0.5 to 2
+dock_icon = 28      # 16 to 32
+dock_radius = 0     # 0 to 24
+dock_gap = 4        # 0 to 12
+```
+
 Included themes track the current Omarchy catalog, plus Winarchy's own
 `auto-accent` dynamic theme:
 
