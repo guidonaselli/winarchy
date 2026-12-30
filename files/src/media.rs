@@ -213,7 +213,7 @@ fn probe(program: &Path, source: &Path, progress: &Progress) -> Option<(Option<f
     let mut child = command.spawn().ok()?;
     tie(&child);
     // its answer is a few lines, so it never waits for them to be read
-    if !matches!(wait(&mut child, progress, Some(Instant::now() + PROBE_PATIENCE)), Ok(Some(_))) {
+    if !matches!(wait(&mut child, progress, Some(Instant::now() + PROBE_PATIENCE)), Ok(Some(status)) if status.success()) {
         return None;
     }
     let output = child.wait_with_output().ok()?;
@@ -360,6 +360,8 @@ mod tests {
         assert_eq!(convert("tone.wav", Preset::Mp3).unwrap(), Some(work.join("tone (2).mp3")));
         fs::write(work.join("broken.wav"), "no").unwrap();
         assert!(convert("broken.wav", Preset::Mp3).is_err());
+        // ffprobe that fails has not said the picture is safe
+        assert_eq!(probe(ffmpeg().unwrap(), &work.join("broken.wav"), &Progress::default()), None);
         assert_eq!(fs::read(work.join("tone.wav")).unwrap(), before);
         assert_eq!(listed(), 4);
 

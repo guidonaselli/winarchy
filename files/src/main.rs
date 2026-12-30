@@ -1856,8 +1856,9 @@ impl Explorer {
                 } else if canceled {
                     self.status = tr("Conversion canceled").to_owned();
                 }
-                // an error nobody can see would be lost when the archive work closes the window
-                if self.has_error && (self.archives.hidden() || self.archives.asking_to_close()) {
+                // an error nobody saw, or a question still waiting, would be lost with the window
+                let asking = self.archives.asking_to_close();
+                if self.has_error && (self.archives.hidden() || asking) || asking && self.archives.unanswered() {
                     self.archives.shown_again();
                     shell::show_window(true);
                     shell::stay_open();

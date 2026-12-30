@@ -314,6 +314,10 @@ impl Archives {
         }
     }
 
+    pub fn unanswered(&self) -> bool {
+        !self.asked.is_empty()
+    }
+
     pub fn asking_to_close(&self) -> bool {
         matches!(self.dialog, Some(Dialog::Close))
     }
