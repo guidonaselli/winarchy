@@ -2,7 +2,7 @@
 
 ## Omarchy (Kite cursors, themes)
 
-The cursor drawings in `assets/cursors/kite/` are copied from https://github.com/omacom/omarchy (`default/cursors/sets/kite`, branch `quattro`), and the theme palettes in `themes/` from the same repository. The backgrounds of `afterglow`, `anduril-bluechip`, `jade-horse` and `starship` come from https://github.com/omacom/omarchy-themes-backgrounds (converted to JPEG). Both are MIT License.
+The cursor drawings in `assets/cursors/kite/` are copied from https://github.com/omacom/omarchy (`default/cursors/sets/kite`, branch `quattro`), and the theme palettes in `themes/` from the same repository. The backgrounds of `afterglow` and `jade-horse` come from https://github.com/omacom/omarchy-themes-backgrounds (converted to JPEG). Both are MIT License.
 
 Copyright (c) David Heinemeier Hansson
 
