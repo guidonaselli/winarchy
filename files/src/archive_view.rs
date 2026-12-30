@@ -278,6 +278,8 @@ pub struct Archives {
     queue_open: bool,
     hidden: bool,
     quitting: bool,
+    /// Something failed while the question about closing was up.
+    unseen: bool,
     /// The archives gone into, the latest first.
     indexes: Vec<Arc<Index>>,
     /// The code page chosen for the names of an archive.
@@ -320,6 +322,11 @@ impl Archives {
 
     pub fn asking_to_close(&self) -> bool {
         matches!(self.dialog, Some(Dialog::Close))
+    }
+
+    /// Closing would lose a question or a failure that came up under the question about closing.
+    pub fn must_stay(&self) -> bool {
+        self.asking_to_close() && (self.unanswered() || self.unseen)
     }
 
     pub fn busy(&self) -> bool {
@@ -985,6 +992,7 @@ impl Explorer {
             self.update(Message::OpenFolder(folder), context);
         }
         outcome.at = Instant::now();
+        self.archives.unseen |= outcome.sticky && self.archives.asking_to_close();
         // a problem already on screen is not replaced by good news
         if self.archives.outcome.as_ref().is_none_or(|shown| !shown.sticky || outcome.sticky) {
             self.archives.outcome = Some(outcome);
@@ -1012,7 +1020,12 @@ impl Explorer {
             if let Some(Dialog::Asked(asked)) = self.archives.dialog.take() {
                 self.archives.asked.push_front(*asked);
             }
+            self.archives.unseen = false;
             self.open_dialog(Dialog::Close, context);
+        }
+        if !self.archives.busy() && self.converting.is_none() && self.archives.must_stay() {
+            shell::stay_open();
+            self.archives.dialog = None;
         }
         // with nothing running, closing just drops the question
         if shell::close_requested() && !self.archives.busy() && self.converting.is_none() {
@@ -1814,5 +1827,23 @@ mod speed_tests {
         assert_eq!(sample(speed, seen, 690, at(60)).0, 82.0);
         let (speed, seen) = sample(0.0, (0, start), 0, at(600));
         assert_eq!(sample(speed, seen, 100, at(601)).0, 100.0);
+    }
+}
+
+#[cfg(test)]
+mod close_tests {
+    use super::*;
+
+    #[test]
+    fn keeps_the_window_only_for_what_came_up_under_the_close_question() {
+        let mut archives = Archives { dialog: Some(Dialog::Close), ..Default::default() };
+        assert!(!archives.must_stay());
+        archives.unseen = true;
+        assert!(archives.must_stay());
+        archives.unseen = false;
+        archives.asked.push_back(Asked { id: 1, work: Work::Open(vec!["a.zip".into()], None), before: Report::default(), question: jobs::Question::Password { archive: "a.zip".into(), wrong: false }, password: String::new(), remember: false, picks: None });
+        assert!(archives.must_stay());
+        archives.dialog = None;
+        assert!(!archives.must_stay());
     }
 }

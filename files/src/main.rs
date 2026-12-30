@@ -1857,13 +1857,13 @@ impl Explorer {
                     self.status = tr("Conversion canceled").to_owned();
                 }
                 // an error nobody saw, or a question still waiting, would be lost with the window
-                let asking = self.archives.asking_to_close();
-                if self.has_error && (self.archives.hidden() || asking) || asking && self.archives.unanswered() {
+                let stay = self.archives.must_stay();
+                if self.has_error && (self.archives.hidden() || self.archives.asking_to_close()) || stay {
                     self.archives.shown_again();
                     shell::show_window(true);
                     shell::stay_open();
                 }
-                if !self.archives.busy() {
+                if !self.archives.busy() && !stay {
                     // a second close asked for the cancel, or one arrived just as the work ended
                     let closing = shell::close_requested() || canceled && converting.close_asked;
                     let hidden = self.archives.hidden();
