@@ -61,7 +61,8 @@ ffmpeg stops with it and the next start cleans up. Without `ffmpeg` the entry do
 
 ## Mouse pointer
 
-A pointer you chose yourself (large, another scheme) is left alone; `winarchy cursor on` replaces it.
+A pointer you chose yourself (large, another scheme) is left alone; `winarchy cursor on` replaces it. An enlarged pointer counts as chosen, and
+`winarchy cursor off` gives back only what is still Winarchy's: what you changed later stays.
 
 `theme set` redraws the pointer with the theme colors (Omarchy's Kite set, 14 shapes; pen, pin and person stay as Windows ships them). It also follows the dynamic accent.
 

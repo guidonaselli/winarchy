@@ -150,12 +150,18 @@ function Test-WinarchyCursorsEnabled {
     -not ((Test-Path -LiteralPath $flag) -and (Get-Content -LiteralPath $flag -Raw).Trim() -eq 'off')
 }
 
+function Test-WinarchyCursorOwned {
+    param([AllowEmptyString()][AllowNull()][string]$Value)
+    [bool]$Value -and [Environment]::ExpandEnvironmentVariables($Value).StartsWith((Join-Path (Get-WinarchyStateDir) 'cursors\'), [StringComparison]::OrdinalIgnoreCase)
+}
+
 function Test-WinarchyCursorReplaceable {
     <# Un puntero elegido por la persona (accesibilidad u otro esquema) no se pisa solo. #>
-    param([AllowEmptyString()][AllowNull()][string]$Arrow)
-    if (-not $Arrow) { return $true }
-    $path = [Environment]::ExpandEnvironmentVariables($Arrow)
-    $path -eq (Join-Path $env:SystemRoot 'cursors\aero_arrow.cur') -or $path.StartsWith((Join-Path (Get-WinarchyStateDir) 'cursors\'), [StringComparison]::OrdinalIgnoreCase)
+    param([AllowEmptyString()][AllowNull()][string]$Arrow, [int]$BaseSize = 32, [switch]$Applied)
+    if (Test-WinarchyCursorOwned $Arrow) { return $true }
+    # ya aplicado y ahora hay otro: lo eligió la persona, aunque sea el de Windows
+    if ($Applied -or $BaseSize -gt 32) { return $false }
+    -not $Arrow -or [Environment]::ExpandEnvironmentVariables($Arrow) -eq (Join-Path $env:SystemRoot 'cursors\aero_arrow.cur')
 }
 
 function Set-WinarchyCursors {
@@ -163,13 +169,15 @@ function Set-WinarchyCursors {
     param([Parameter(Mandatory)][hashtable]$Colors, [switch]$Force)
     if (-not (Test-WinarchyCursorsEnabled)) { return }
     try {
-        $arrow = (Get-Item -LiteralPath $script:WinarchyCursorKey).GetValue('Arrow', '', 'DoNotExpandEnvironmentNames')
-        if (-not $Force -and -not (Test-WinarchyCursorReplaceable -Arrow $arrow)) { return }
-        $files = Build-WinarchyCursorSet -Colors $Colors
+        $key = Get-Item -LiteralPath $script:WinarchyCursorKey
+        $arrow = $key.GetValue('Arrow', '', 'DoNotExpandEnvironmentNames')
         $record = Join-Path (Get-WinarchyStateDir) 'cursor-previous.json'
-        if (-not (Test-Path -LiteralPath $record)) {
-            $null = Backup-WinarchyRegistryKey -Key 'HKCU\Control Panel\Cursors' -Label 'cursors'
-            $key = Get-Item -LiteralPath $script:WinarchyCursorKey
+        $applied = Test-Path -LiteralPath $record
+        if (-not $Force -and -not (Test-WinarchyCursorReplaceable -Arrow $arrow -BaseSize $key.GetValue('CursorBaseSize', 32) -Applied:$applied)) { return }
+        $files = Build-WinarchyCursorSet -Colors $Colors
+        # lo que haya que no sea nuestro es lo que `cursor off` tiene que devolver
+        if (-not (Test-WinarchyCursorOwned $arrow)) {
+            if (-not $applied) { $null = Backup-WinarchyRegistryKey -Key 'HKCU\Control Panel\Cursors' -Label 'cursors' }
             $previous = @{}
             foreach ($name in @('') + @($script:WinarchyCursorRoles.Keys)) {
                 $previous[$name ? $name : '(default)'] = $key.GetValue($name, $null, 'DoNotExpandEnvironmentNames')
@@ -191,7 +199,12 @@ function Restore-WinarchyCursors {
     $record = Join-Path (Get-WinarchyStateDir) 'cursor-previous.json'
     if (-not (Test-Path -LiteralPath $record)) { return }
     $previous = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json -AsHashtable
+    $key = Get-Item -LiteralPath $script:WinarchyCursorKey
     foreach ($name in $previous.Keys) {
+        # solo se devuelve lo que sigue siendo nuestro: lo cambiado después queda
+        $current = [string]$key.GetValue($(if ($name -eq '(default)') { '' } else { $name }), '', 'DoNotExpandEnvironmentNames')
+        $ours = if ($name -eq '(default)') { $current -eq 'Winarchy' } else { -not $current -or (Test-WinarchyCursorOwned $current) }
+        if (-not $ours) { continue }
         if ($null -eq $previous[$name]) { Remove-ItemProperty -LiteralPath $script:WinarchyCursorKey -Name $name -ErrorAction SilentlyContinue }
         else { Set-ItemProperty -LiteralPath $script:WinarchyCursorKey -Name $name -Value $previous[$name] }
     }

@@ -563,6 +563,10 @@ Describe 'Creating a theme' {
             @(Test-WinarchyThemeData -Theme (Expand-WinarchyThemePalette -Theme $theme)).Count | Should -Be 0
             { New-WinarchyTheme -Name 'pester-new' -From 'gruvbox' } | Should -Throw '*already exists*'
             { New-WinarchyTheme -Name '..\x' -From 'gruvbox' } | Should -Throw
+            foreach ($bad in "a`nos.execute()", 'x */ y', 'x --> y', '<a>') {
+                $theme['name'] = $bad
+                @(Test-WinarchyThemeData -Theme $theme) -join ';' | Should -BeLike 'name*'
+            }
         }
     }
 }

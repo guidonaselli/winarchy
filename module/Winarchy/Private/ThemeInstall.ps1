@@ -8,7 +8,7 @@ function Add-WinarchyTheme {
     if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw 'git is required to install a theme from a repository.' }
 
     if (-not $Name) { $Name = (($Url -split '[/\\]')[-1] -replace '\.git$', '').ToLower() }
-    if ($Name -notmatch '^[a-z0-9][a-z0-9-]*$') { throw "Theme name '$Name' must be lowercase letters, digits and dashes." }
+    if ($Name -cnotmatch '^[a-z0-9][a-z0-9-]*$') { throw "Theme name '$Name' must be lowercase letters, digits and dashes." }
 
     $dest = Join-Path (Get-WinarchyThemesDir) $Name
     if (Test-Path $dest) { throw "Theme '$Name' already exists. Remove $dest first." }

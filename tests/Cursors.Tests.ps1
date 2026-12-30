@@ -29,6 +29,40 @@ Describe 'Cursor set' {
         }
     }
 
+    It 'gives back only what is still ours, and leaves what was chosen later' {
+        InModuleScope Winarchy -Parameters @{ State = "$TestDrive\state" } {
+            param($State)
+            New-Item -ItemType Directory -Path $State -Force | Out-Null
+            $real = $script:WinarchyCursorKey
+            $script:WinarchyCursorKey = 'HKCU:\Software\WinarchyTest\Cursors'
+            try {
+                New-Item -Path $script:WinarchyCursorKey -Force | Out-Null
+                Mock Get-WinarchyStateDir { $State }
+                Mock Get-WinarchyContrast { 21 }
+                Mock Build-WinarchyCursorSet { $files = @{}; foreach ($n in $script:WinarchyCursorRoles.Values) { if ($n) { $files[$n] = "$State\cursors\AB\$n.cur" } }; $files }
+                Mock Backup-WinarchyRegistryKey { }
+                Mock Update-WinarchyCursorScheme { }
+                $arrow = { (Get-Item $script:WinarchyCursorKey).GetValue('Arrow', '', 'DoNotExpandEnvironmentNames') }
+                $choose = { param($value) Set-ItemProperty $script:WinarchyCursorKey -Name Arrow -Value $value }
+                & $choose 'C:\first.cur'
+                Set-WinarchyCursors -Colors @{} -Force
+                & $choose 'C:\second.cur'
+                Set-WinarchyCursors -Colors @{}
+                & $arrow | Should -Be 'C:\second.cur'
+                Set-WinarchyCursors -Colors @{} -Force
+                Set-ItemProperty $script:WinarchyCursorKey -Name Hand -Value 'C:\hand.cur'
+                Restore-WinarchyCursors
+                & $arrow | Should -Be 'C:\second.cur'
+                (Get-Item $script:WinarchyCursorKey).GetValue('Hand') | Should -Be 'C:\hand.cur'
+                Test-WinarchyCursorReplaceable -Arrow '' -BaseSize 64 | Should -BeFalse
+            }
+            finally {
+                $script:WinarchyCursorKey = $real
+                Remove-Item 'HKCU:\Software\WinarchyTest' -Recurse -Force
+            }
+        }
+    }
+
     It 'keeps the pointer readable when the theme colors are too close' {
         $palette = InModuleScope Winarchy { Get-WinarchyCursorPalette -Colors @{ foreground = '#777777'; background = '#666666'; accent = '#6a6a6a' } }
         $palette.body | Should -Be '#ffffff'
