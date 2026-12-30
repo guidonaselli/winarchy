@@ -52,8 +52,8 @@ function Test-WinarchyThemeData {
         if (-not $Theme.ContainsKey($k)) { $missing.Add($k) }
     }
     # `name` cae dentro de comentarios y atributos de Lua, CSS y XML generados
-    if ($Theme.ContainsKey('name') -and ($Theme['name'] -notmatch '\A[\p{L}\p{N} ._()+-]{1,64}\z' -or $Theme['name'] -match '--')) {
-        $missing.Add('name (letters, digits, spaces and ._()+- only)')
+    if ($Theme.ContainsKey('name') -and ($Theme['name'] -notmatch '\A[^\p{C}"<>&]{1,64}\z' -or $Theme['name'] -match '--|\*/')) {
+        $missing.Add('name (up to 64 characters, without " < > & -- */ or line breaks)')
     }
     if ($Theme.ContainsKey('mode') -and $Theme['mode'] -notin @('dark', 'light')) {
         $missing.Add("mode (must be 'dark' or 'light')")
@@ -1065,7 +1065,7 @@ function Set-WinarchyTheme {
     $theme = Expand-WinarchyThemePalette -Theme (Import-WinarchyToml -Path $themeToml)
     $missing = @(Test-WinarchyThemeData -Theme $theme)
     if ($missing.Count -gt 0) {
-        throw "Invalid theme.toml for '$Name'. Missing keys: $($missing -join ', ')"
+        throw "Invalid theme.toml for '$Name'. Missing or invalid keys: $($missing -join ', ')"
     }
 
     # 1b. Theme dinámico: el accent vivo de Windows pisa el placeholder de la paleta

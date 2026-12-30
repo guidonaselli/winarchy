@@ -292,6 +292,11 @@ impl Archives {
         self.hidden
     }
 
+    /// The person is looking at the window again: nothing closes it or answers for them.
+    pub fn shown_again(&mut self) {
+        (self.hidden, self.quitting) = (false, false);
+    }
+
     pub fn busy(&self) -> bool {
         // going into an archive writes nothing that a closed window would leave halfway
         self.jobs.iter().any(|job| !matches!(job.work, Work::Open(..)))
@@ -990,7 +995,7 @@ impl Explorer {
             self.open_dialog(Dialog::Close, context);
         }
         // with nothing running, closing just drops the question
-        if shell::close_requested() && !self.archives.busy() {
+        if shell::close_requested() && !self.archives.busy() && self.converting.is_none() {
             self.archives.dialog = None;
             self.archives.asked.clear();
         }
@@ -1412,6 +1417,9 @@ impl Explorer {
                     }
                     self.archives.asked.clear();
                     self.archives.quitting = true;
+                    if let Some(converting) = &self.converting {
+                        converting.progress.cancel.store(true, Ordering::Relaxed);
+                    }
                 } else {
                     // a paused job behind a hidden window could never be resumed
                     for job in &mut self.archives.jobs {
@@ -1710,7 +1718,7 @@ impl Explorer {
                 (tr("The file was changed").to_owned(), body, buttons)
             }
             Dialog::Close => {
-                let body = vec![note(tr("Archive work is still running.").to_owned())];
+                let body = vec![note(tr(if self.converting.is_some() { "Archive work and a conversion are still running." } else { "Archive work is still running." }).to_owned())];
                 (tr("Close Files?").to_owned(), body, vec![cancel(tr("Go back")), action(tr("Cancel and close"), Choice::CancelAll, false), action(tr("Finish in the background"), Choice::Background, true)])
             }
             Dialog::Details(problems) => {

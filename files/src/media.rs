@@ -6,12 +6,12 @@ use std::{
     io::{BufRead, BufReader, Read},
     os::windows::{io::AsRawHandle, process::CommandExt},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     sync::{
         OnceLock,
         atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,21 +129,29 @@ fn free_name(source: &Path, extension: &str) -> PathBuf {
 
 /// Gives the finished file a free name; a name taken meanwhile is never replaced.
 fn place(temporary: &Path, source: &Path, extension: &str) -> Result<PathBuf, String> {
+    // an antivirus or the indexer can hold a new file for a moment, and the work would be thrown away
+    let deadline = Instant::now() + Duration::from_secs(3);
     loop {
         let target = free_name(source, extension);
         match move_new(temporary, &target) {
             Ok(()) => return Ok(target),
-            Err(_) if target.exists() => continue,
-            Err(error) => return Err(error.to_string()),
+            Err(error) if Instant::now() > deadline => return Err(error.to_string()),
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
         }
     }
+}
+
+// the `\\?\` form, the only one Windows takes past 260 characters everywhere
+fn long(path: &Path) -> std::io::Result<PathBuf> {
+    path.canonicalize()
 }
 
 // `fs::rename` replaces what is there
 fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
     use windows::{Win32::Storage::FileSystem::MoveFileW, core::HSTRING};
+    let (from, to) = (long(from)?, long(to.parent().ok_or(std::io::ErrorKind::InvalidInput)?)?.join(to.file_name().ok_or(std::io::ErrorKind::InvalidInput)?));
     // SAFETY: two terminated strings that live through the call
-    unsafe { MoveFileW(&HSTRING::from(from), &HSTRING::from(to)) }.map_err(std::io::Error::other)
+    unsafe { MoveFileW(&HSTRING::from(from.as_path()), &HSTRING::from(to.as_path())) }.map_err(std::io::Error::other)
 }
 
 /// What the window shows while converting, and how it asks to stop.
@@ -183,12 +191,33 @@ fn hidden(program: &Path) -> Command {
     command
 }
 
+// a damaged file can keep ffprobe busy for ever
+const PROBE_PATIENCE: Duration = Duration::from_secs(15);
+
+/// `None` once the program was stopped, by the person or by the clock.
+fn wait(child: &mut Child, progress: &Progress, deadline: Option<Instant>) -> std::io::Result<Option<ExitStatus>> {
+    loop {
+        if progress.cancel.load(Ordering::Relaxed) || deadline.is_some_and(|deadline| Instant::now() > deadline) {
+            let _ = child.kill();
+            return child.wait().map(|_| None);
+        }
+        match child.try_wait()? {
+            None => std::thread::sleep(Duration::from_millis(50)),
+            status => return Ok(status),
+        }
+    }
+}
+
 /// Seconds, and whether the picture is HDR; nothing when there is no ffprobe.
-fn probe(program: &Path, source: &Path) -> (Option<f64>, bool) {
+fn probe(program: &Path, source: &Path, progress: &Progress) -> (Option<f64>, bool) {
     let mut command = hidden(&program.with_file_name("ffprobe.exe"));
     command.args(["-select_streams", "V:0", "-show_entries", "stream=color_transfer:format=duration", "-of", "default=nw=1"]).arg(source);
-    let Ok(child) = command.spawn() else { return (None, false) };
+    let Ok(mut child) = command.spawn() else { return (None, false) };
     tie(&child);
+    // its answer is a few lines, so it never waits for them to be read
+    if !matches!(wait(&mut child, progress, Some(Instant::now() + PROBE_PATIENCE)), Ok(Some(_))) {
+        return (None, false);
+    }
     let Ok(output) = child.wait_with_output() else { return (None, false) };
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
     let value = |key: &str| text.lines().find_map(|line| line.strip_prefix(key)).map(str::trim);
@@ -213,7 +242,7 @@ pub fn convert(source: &Path, preset: Preset, records: &Path, progress: &Progres
     let picture = IMAGE.contains(&extension.as_str());
     let (mut seconds, mut hdr) = (None, false);
     if !picture {
-        (seconds, hdr) = probe(program, source);
+        (seconds, hdr) = probe(program, source, progress);
     }
     // turned into ordinary video without mapping its brightness it comes out washed out
     if hdr && matches!(preset, Preset::Mp4 | Preset::SmallVideo) {
@@ -253,16 +282,7 @@ pub fn convert(source: &Path, preset: Preset, records: &Path, progress: &Progres
             let _ = complaint.read_to_end(&mut bytes);
             String::from_utf8_lossy(&bytes).into_owned()
         });
-        let status = loop {
-            if progress.cancel.load(Ordering::Relaxed) {
-                let _ = child.kill();
-                break child.wait().map(|_| None);
-            }
-            match child.try_wait() {
-                Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-                other => break other,
-            }
-        };
+        let status = wait(&mut child, progress, None);
         (status, errors.join().unwrap_or_default())
     });
     match status.map_err(|error| error.to_string())? {
@@ -375,6 +395,15 @@ mod tests {
         run("ffmpeg.exe", &["-f", "lavfi", "-i", "testsrc=size=90x160:duration=0.3", "-vf", "setparams=color_trc=smpte2084", "-pix_fmt", "yuv420p10le", "-c:v", "libx264", "hdr.mkv"], &folder);
         fs::copy(folder.join("hdr.mkv"), work.join("hdr.mkv")).unwrap();
         assert_eq!(convert("hdr.mkv", Preset::Mp4), Err(tr("It is HDR video, which would come out washed out").to_owned()));
+
+        // past 260 characters, where the plain form of a path stops working
+        let deep = (0..6).fold(work.clone(), |path, _| path.join("p".repeat(40)));
+        fs::create_dir_all(&deep).unwrap();
+        fs::copy(work.join("tone.wav"), deep.join("tone.wav")).unwrap();
+        let made = super::convert(&deep.join("tone.wav"), Preset::Mp3, &records, &Progress::default());
+        assert_eq!(made, Ok(Some(deep.join("tone.mp3"))));
+        assert_eq!(fs::read_dir(&deep).unwrap().count(), 2);
+        fs::remove_dir_all(work.join("p".repeat(40))).unwrap();
 
         // no staging folder or record outlives its conversion
         assert!(fs::read_dir(&work).unwrap().flatten().all(|entry| !entry.path().is_dir()));

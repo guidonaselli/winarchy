@@ -1843,6 +1843,10 @@ impl Explorer {
                 if let Some(converting) = &self.converting {
                     converting.progress.cancel.store(true, Relaxed);
                 }
+                // canceled from the strip, so an earlier try at closing no longer counts
+                if let Some(converting) = &mut self.converting {
+                    converting.close_asked = false;
+                }
             }
             Message::Converted(failures) => {
                 let Some(converting) = self.converting.take() else { return };
@@ -1854,14 +1858,18 @@ impl Explorer {
                 } else if canceled {
                     self.status = tr("Conversion canceled").to_owned();
                 }
+                // an error nobody can see would be lost when the archive work closes the window
+                if self.has_error && self.archives.hidden() {
+                    self.archives.shown_again();
+                    shell::show_window(true);
+                    shell::stay_open();
+                }
                 if !self.archives.busy() {
                     // a second close asked for the cancel, or one arrived just as the work ended
                     let closing = shell::close_requested() || canceled && converting.close_asked;
                     let hidden = self.archives.hidden();
                     shell::guard_close(false);
-                    if hidden && self.has_error {
-                        shell::show_window(true);
-                    } else if closing || hidden {
+                    if closing || hidden {
                         shell::close_window();
                     }
                 }

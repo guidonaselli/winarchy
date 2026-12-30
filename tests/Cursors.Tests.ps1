@@ -45,14 +45,22 @@ Describe 'Cursor set' {
                 $arrow = { (Get-Item $script:WinarchyCursorKey).GetValue('Arrow', '', 'DoNotExpandEnvironmentNames') }
                 $choose = { param($value) Set-ItemProperty $script:WinarchyCursorKey -Name Arrow -Value $value }
                 & $choose 'C:\first.cur'
+                Set-ItemProperty $script:WinarchyCursorKey -Name Help -Value 'C:\help.cur'
+                Set-ItemProperty $script:WinarchyCursorKey -Name IBeam -Value ''
                 Set-WinarchyCursors -Colors @{} -Force
                 & $choose 'C:\second.cur'
                 Set-WinarchyCursors -Colors @{}
                 & $arrow | Should -Be 'C:\second.cur'
                 Set-WinarchyCursors -Colors @{} -Force
+                & $choose "$State\cursors\AB\default.cur"
                 Set-ItemProperty $script:WinarchyCursorKey -Name Hand -Value 'C:\hand.cur'
+                Set-WinarchyCursors -Colors @{}
+                (Get-Item $script:WinarchyCursorKey).GetValue('Hand') | Should -Be 'C:\hand.cur'
+                Set-ItemProperty $script:WinarchyCursorKey -Name Wait -Value ''
                 Restore-WinarchyCursors
                 & $arrow | Should -Be 'C:\second.cur'
+                (Get-Item $script:WinarchyCursorKey).GetValue('Help') | Should -Be 'C:\help.cur'
+                (Get-Item $script:WinarchyCursorKey).GetValue('Wait') | Should -Be ''
                 (Get-Item $script:WinarchyCursorKey).GetValue('Hand') | Should -Be 'C:\hand.cur'
                 Test-WinarchyCursorReplaceable -Arrow '' -BaseSize 64 | Should -BeFalse
             }

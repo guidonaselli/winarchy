@@ -155,6 +155,13 @@ function Test-WinarchyCursorOwned {
     [bool]$Value -and [Environment]::ExpandEnvironmentVariables($Value).StartsWith((Join-Path (Get-WinarchyStateDir) 'cursors\'), [StringComparison]::OrdinalIgnoreCase)
 }
 
+function Test-WinarchyCursorOurValue {
+    <# Lo que Winarchy escribe en ese rol: su dibujo, o vacío solo donde no tiene uno. #>
+    param([Parameter(Mandatory)][string]$Role, [AllowNull()][string]$Value)
+    if ($Role -eq '(default)') { return $Value -eq 'Winarchy' }
+    if ($script:WinarchyCursorRoles[$Role]) { Test-WinarchyCursorOwned $Value } else { -not $Value }
+}
+
 function Test-WinarchyCursorReplaceable {
     <# Un puntero elegido por la persona (accesibilidad u otro esquema) no se pisa solo. #>
     param([AllowEmptyString()][AllowNull()][string]$Arrow, [int]$BaseSize = 32, [switch]$Applied)
@@ -175,16 +182,19 @@ function Set-WinarchyCursors {
         $applied = Test-Path -LiteralPath $record
         if (-not $Force -and -not (Test-WinarchyCursorReplaceable -Arrow $arrow -BaseSize $key.GetValue('CursorBaseSize', 32) -Applied:$applied)) { return }
         $files = Build-WinarchyCursorSet -Colors $Colors
+        if (-not $applied) { $null = Backup-WinarchyRegistryKey -Key 'HKCU\Control Panel\Cursors' -Label 'cursors' }
+        $previous = if ($applied) { Get-Content -LiteralPath $record -Raw | ConvertFrom-Json -AsHashtable } else { @{} }
         # lo que haya que no sea nuestro es lo que `cursor off` tiene que devolver
-        if (-not (Test-WinarchyCursorOwned $arrow)) {
-            if (-not $applied) { $null = Backup-WinarchyRegistryKey -Key 'HKCU\Control Panel\Cursors' -Label 'cursors' }
-            $previous = @{}
-            foreach ($name in @('') + @($script:WinarchyCursorRoles.Keys)) {
-                $previous[$name ? $name : '(default)'] = $key.GetValue($name, $null, 'DoNotExpandEnvironmentNames')
-            }
-            Set-WinarchyFileAtomic -Path $record -Value ($previous | ConvertTo-Json)
+        $mine = @{}
+        foreach ($role in @('(default)') + @($script:WinarchyCursorRoles.Keys)) {
+            $current = $key.GetValue($(if ($role -eq '(default)') { '' } else { $role }), $null, 'DoNotExpandEnvironmentNames')
+            $mine[$role] = Test-WinarchyCursorOurValue -Role $role -Value $current
+            if (-not $applied -or -not $mine[$role]) { $previous[$role] = if (Test-WinarchyCursorOwned $current) { '' } else { $current } }
         }
+        Set-WinarchyFileAtomic -Path $record -Value ($previous | ConvertTo-Json)
         foreach ($role in $script:WinarchyCursorRoles.Keys) {
+            # ya aplicado, un dibujo cambiado por la persona queda como está
+            if ($applied -and -not $Force -and -not $mine[$role]) { continue }
             $name = $script:WinarchyCursorRoles[$role]
             Set-ItemProperty -LiteralPath $script:WinarchyCursorKey -Name $role -Value $(if ($name) { $files[$name] } else { '' }) -Type ExpandString
         }
@@ -202,9 +212,8 @@ function Restore-WinarchyCursors {
     $key = Get-Item -LiteralPath $script:WinarchyCursorKey
     foreach ($name in $previous.Keys) {
         # solo se devuelve lo que sigue siendo nuestro: lo cambiado después queda
-        $current = [string]$key.GetValue($(if ($name -eq '(default)') { '' } else { $name }), '', 'DoNotExpandEnvironmentNames')
-        $ours = if ($name -eq '(default)') { $current -eq 'Winarchy' } else { -not $current -or (Test-WinarchyCursorOwned $current) }
-        if (-not $ours) { continue }
+        $current = $key.GetValue($(if ($name -eq '(default)') { '' } else { $name }), $null, 'DoNotExpandEnvironmentNames')
+        if (-not (Test-WinarchyCursorOurValue -Role $name -Value $current)) { continue }
         if ($null -eq $previous[$name]) { Remove-ItemProperty -LiteralPath $script:WinarchyCursorKey -Name $name -ErrorAction SilentlyContinue }
         else { Set-ItemProperty -LiteralPath $script:WinarchyCursorKey -Name $name -Value $previous[$name] }
     }

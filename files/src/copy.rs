@@ -195,7 +195,8 @@ impl Staging {
         lock.sync_all()?;
         let staging = Staging { path, record, lock: Some(lock) };
         fs::create_dir(&staging.path)?;
-        unsafe { SetFileAttributesW(&HSTRING::from(staging.path.as_path()), FILE_ATTRIBUTE_HIDDEN) }.map_err(io::Error::other)?;
+        // past 260 characters only the `\\?\` form works
+        unsafe { SetFileAttributesW(&HSTRING::from(staging.path.canonicalize()?.as_path()), FILE_ATTRIBUTE_HIDDEN) }.map_err(io::Error::other)?;
         Ok(staging)
     }
 }
