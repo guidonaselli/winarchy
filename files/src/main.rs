@@ -3459,7 +3459,7 @@ impl Explorer {
     fn context_menu(&self, context: &ViewContext<Self>, x: f64, y: f64, kind: MenuKind) -> View {
         let commands = self.commands();
         let entries = self.menu_entries(&commands, kind);
-        let height = entries.iter().map(|command| if command.message.is_some() { MENU_ITEM_HEIGHT } else { MENU_SEPARATOR_HEIGHT }).sum::<f64>() + 2.0 * MENU_PADDING;
+        let height = entries.iter().map(|command| if command.message.is_some() { MENU_ITEM_HEIGHT } else { MENU_SEPARATOR_HEIGHT }).sum::<f64>() + 2.0 * (MENU_PADDING + DIVIDER);
         let left = x.min(self.window_width - MENU_WIDTH - WINDOW_MARGIN).max(0.0);
         let height = height.min(self.window_height - 2.0 * WINDOW_MARGIN);
         let top = y.min(self.window_height - height - WINDOW_MARGIN).max(0.0);
