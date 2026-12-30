@@ -43,6 +43,15 @@ never collides with it. The shipped catalog stays in `games.toml`. Names with sp
 quoted or not: `winarchy game-mode add The iTero Coach.exe`. `game-mode remove` undoes your
 own additions; games that come from the shipped catalog stay registered.
 
+## Mouse pointer
+
+`theme set` redraws the pointer with the theme colors (Omarchy's Kite set, 14 shapes; pen, pin and person stay as Windows ships them). It also follows the dynamic accent.
+
+```powershell
+winarchy cursor off   # back to the pointer you had before
+winarchy cursor on
+```
+
 ## Workspace modes
 
 Every workspace is in one of three modes, like Omarchy 4.5: **tiling** (BSP), **scrolling**

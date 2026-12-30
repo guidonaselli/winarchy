@@ -77,6 +77,9 @@ Invoke-Step 'Revert the Windows hardening (Bing, suggestions, ads)' {
 Invoke-Step 'Give Windows Spotlight back to the lock screen' { Restore-WinarchyLockSpotlight } `
     'Lock screen Spotlight checked'
 
+Invoke-Step 'Give back the mouse pointer you had before' { Restore-WinarchyCursors } `
+    'Mouse pointer checked'
+
 Invoke-Step 'Restore the Startup app delay to what it was before Winarchy' {
     $serialize = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize'
     if ($null -ne $prior['startupDelay']) {

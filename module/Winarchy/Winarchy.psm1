@@ -87,6 +87,7 @@ function Show-WinarchyHelp {
     uwphost [status|on|off|retry]   Open Store apps inside the Winarchy session shell (on by default with
                               shell activate; next sign-in; retry: try again after it gave up)
     index [status|on|off]     File search service behind the menu and Files (on and off ask for UAC)
+    cursor <on|off>           Theme-colored mouse pointer (off: the one you had before)
     taskbar <hide|autohide|show>   Native Windows taskbar mode (hide: gone, dock only)
     harden [--revert]         Turn off Bing search, ads, suggestions, widgets and tips (HKCU)
     reload                    Reload komorebi, YASB and AHK
@@ -399,6 +400,12 @@ function Invoke-Winarchy {
                 Write-WinarchyOk "UWP host: $sub. It takes effect at your next sign-in."
             }
             else { throw "Unknown subcommand: uwphost $sub (status|on|off|retry)" }
+        }
+        'cursor' {
+            $mode = if ($rest.Count -ge 1) { $rest[0].ToLower() } else { '' }
+            if ($mode -notin 'on', 'off') { throw 'Usage: winarchy cursor <on|off>' }
+            Set-WinarchyCursorMode -Mode $mode
+            Write-WinarchyOk "Cursor: $mode"
         }
         'taskbar' {
             $mode = if ($rest.Count -ge 1) { $rest[0].ToLower() } else { '' }

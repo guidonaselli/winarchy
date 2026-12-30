@@ -1179,6 +1179,8 @@ function Set-WinarchyTheme {
             Sync-WinarchyObsidian -CssPath (Join-Path $root 'config\obsidian\winarchy-theme.css')
             Sync-WinarchyClaudeCode -Mode $theme['mode']
         }
+        # también en LightRefresh: el accent dinámico lleva el puntero
+        Set-WinarchyCursors -Colors $theme['colors']
         Complete-WinarchyLockScreen
         Wait-WinarchyDesktopNotice
 

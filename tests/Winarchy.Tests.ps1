@@ -6858,6 +6858,7 @@ Describe 'Dynamic accent marker' {
                 Mock Merge-WinarchyTerminalScheme {}
                 Mock Set-WinarchyFlowTheme {}
                 Mock Invoke-WinarchyReload {}
+                Mock Set-WinarchyCursors {}
                 Mock Update-WinarchyLockScreen {}
                 $next = Join-Path $Work 'config\komorebi\komorebi.next.json'
                 New-Item -ItemType File -Path $next -Force | Out-Null
