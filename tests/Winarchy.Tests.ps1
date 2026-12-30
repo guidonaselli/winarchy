@@ -1245,6 +1245,15 @@ Describe 'Theme defaults' {
         }
     }
 
+    It 'rejects dotted keys, which would skip the validation of their section' {
+        InModuleScope Winarchy {
+            $theme = @{ 'bar.font_family' = 'x" os.execute(1) --'; shell = @{ 'a.b' = 1; dock_radius = 3000000000 } }
+            $bad = @(Test-WinarchyThemeData -Theme $theme)
+            ($bad -like '* cannot contain dots)').Count | Should -Be 2
+            ($bad -like 'shell.dock_radius *').Count | Should -Be 1
+        }
+    }
+
     It 'lets the theme override a default' {
         InModuleScope Winarchy {
             $theme = @{ name = 'x'; mode = 'dark'; bar = @{ height = 40 }

@@ -43,6 +43,11 @@ function Test-WinarchyThemeData {
     <# Valida claves obligatorias. Devuelve lista de faltantes (vacía = válido). #>
     param([Parameter(Mandatory)][hashtable]$Theme)
     $missing = [System.Collections.Generic.List[string]]::new()
+    # una clave con punto entra al contexto de render como si fuera de una sección ya validada
+    foreach ($k in $Theme.Keys) {
+        $inside = if ($Theme[$k] -is [hashtable]) { $Theme[$k].Keys } else { @() }
+        foreach ($key in @($k) + @($inside)) { if ($key -like '*.*') { $missing.Add("$key (keys cannot contain dots)") } }
+    }
     foreach ($k in @('name', 'mode')) {
         if (-not $Theme.ContainsKey($k)) { $missing.Add($k) }
     }
@@ -90,7 +95,7 @@ function Test-WinarchyThemeData {
             elseif ($k -like 'ui_*') {
                 if ($Theme['shell'][$k] -isnot [int64] -and $Theme['shell'][$k] -isnot [double]) { $missing.Add("shell.$k (must be a number)") }
             }
-            elseif ($Theme['shell'][$k] -isnot [int64]) { $missing.Add("shell.$k (must be an integer)") }
+            elseif ($Theme['shell'][$k] -isnot [int64] -or $Theme['shell'][$k] -lt 0 -or $Theme['shell'][$k] -gt 1000) { $missing.Add("shell.$k (must be an integer from 0 to 1000)") }
         }
     }
     # Sin la coma: envuelta, `@(Test-WinarchyThemeData ...)` daba un array con la List
