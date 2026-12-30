@@ -95,6 +95,9 @@ Invoke-Step 'Remove the file index service (asks for administrator rights)' {
     if ((Get-WinarchyIndexState).State -ne 'Off') { Disable-WinarchyIndex }
 } 'File index checked'
 
+Invoke-Step 'Remove PDF4QT, if `winarchy pdf` downloaded it' { Remove-WinarchyPdf } `
+    'PDF4QT checked'
+
 Invoke-Step 'Remove the Winarchy commands from the Start menu' { Remove-WinarchyPalette } `
     'Command palette removed'
 

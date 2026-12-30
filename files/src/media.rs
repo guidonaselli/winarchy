@@ -311,7 +311,7 @@ mod tests {
     }
 
     fn run(program: &str, arguments: &[&str], folder: &Path) -> Vec<u8> {
-        let output = Command::new(ffmpeg().unwrap().with_file_name(program)).current_dir(folder).args(["-v", "error"]).args(arguments).output().unwrap();
+        let output = Command::new(ffmpeg().unwrap().with_file_name(program)).creation_flags(0x0800_0000).current_dir(folder).args(["-v", "error"]).args(arguments).output().unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         output.stdout
     }

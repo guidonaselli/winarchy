@@ -151,7 +151,8 @@ pub fn delete(paths: &[std::path::PathBuf], permanent: bool) -> Result<bool, Str
             operation: 3,
             from: from.as_ptr(),
             to: std::ptr::null(),
-            flags: if permanent { 0 } else { 0x0040 },
+            // tests answer nothing: no progress, confirmation or error windows on the person's screen
+            flags: if permanent { 0 } else { 0x0040 } | if cfg!(test) { 0x0414 } else { 0 },
             aborted: 0,
             mappings: std::ptr::null_mut(),
             progress_title: std::ptr::null(),
@@ -292,11 +293,13 @@ fn perform_transfer(
         unsafe { CoCreateInstance(&FileOperation, None::<&IUnknown>, CLSCTX_ALL)? };
     let destination_item = shell_item(destination)?;
     // pasting into the folder the items came from makes "name - Copy" instead of a conflict
+    use windows::Win32::UI::Shell::{FOF_ALLOWUNDO, FOF_NOERRORUI, FOF_RENAMEONCOLLISION, FOF_SILENT};
+    // tests run Windows' copy without putting its windows on the person's screen
+    let quiet = if cfg!(test) { FOF_SILENT | FOF_NOERRORUI } else { Default::default() };
     if !move_items && paths.iter().any(|path| path.parent() == Some(destination)) {
-        use windows::Win32::UI::Shell::{FOF_ALLOWUNDO, FOF_RENAMEONCOLLISION};
-        // tests compare against Windows' copy without putting its window on the person's screen
-        let quiet = if cfg!(test) { windows::Win32::UI::Shell::FOF_SILENT } else { Default::default() };
         unsafe { operation.SetOperationFlags(FOF_ALLOWUNDO | FOF_RENAMEONCOLLISION | quiet)? };
+    } else if cfg!(test) {
+        unsafe { operation.SetOperationFlags(FOF_ALLOWUNDO | quiet)? };
     }
     for path in paths {
         let source = shell_item(path)?;

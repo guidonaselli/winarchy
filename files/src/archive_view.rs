@@ -917,6 +917,7 @@ impl Explorer {
         if let Err(error) = shell::protect_lines(&file, &known) {
             self.status = format!("{}: {error}", tr("The password was not saved"));
             self.has_error = true;
+            self.archives.unseen |= self.archives.asking_to_close();
         }
     }
 
@@ -952,7 +953,10 @@ impl Explorer {
                     _ => Some(clipboard::set_files(&made, false)),
                 };
                 match done {
-                    Some(Err(error)) => (self.status, self.has_error) = (error, true),
+                    Some(Err(error)) => {
+                        (self.status, self.has_error) = (error, true);
+                        self.archives.unseen |= self.archives.asking_to_close();
+                    }
                     Some(Ok(())) if *then == Then::Clip => self.status = format!("{} {}", tr("Copied:"), label_of(&made)),
                     _ => {}
                 }

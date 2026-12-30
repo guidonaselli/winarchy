@@ -43,12 +43,21 @@ function Install-WinarchyPdf {
         Invoke-WebRequest -Uri "https://github.com/JakubMelka/PDF4QT/releases/download/v$version/PDF4QT-Windows-$version.zip" -OutFile $zip
         $actual = (Get-FileHash -Path $zip -Algorithm SHA256).Hash
         if ($actual -ne $pin['sha256']) { throw "PDF4QT download rejected: SHA256 $actual does not match versions.lock.toml." }
+        # otra corrida pudo instalarlo mientras esta bajaba: no se pisa una carpeta en uso
+        if (Test-Path (Join-Path $target 'Pdf4QtEditor.exe')) { return }
         # se extrae aparte: una extracción cortada no puede quedar como instalada
         Expand-Archive -Path $zip -DestinationPath (Join-Path $work 'app')
         Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction SilentlyContinue
         Move-Item -LiteralPath (Join-Path $work 'app') -Destination $target
     }
     finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+function Remove-WinarchyPdf {
+    param([string]$Root = (Join-Path $env:LOCALAPPDATA 'Winarchy\pdf4qt'),
+        [string]$Key = 'HKCU:\Software\Classes\Applications\Pdf4QtEditor.exe')
+    Remove-Item -LiteralPath $Key -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $Root) { Remove-Item -LiteralPath $Root -Recurse -Force }
 }
 
 function Register-WinarchyPdfOpenWith {
