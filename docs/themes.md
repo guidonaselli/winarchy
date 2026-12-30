@@ -102,6 +102,10 @@ dock_radius = 0     # 0 to 24
 dock_gap = 4        # 0 to 12
 ```
 
+To make your own, `winarchy theme new <name> [from]` copies a theme (the active one by
+default) into `themes/<name>/`; edit its `theme.toml`, or ask your coding agent to, and apply it
+with `winarchy theme set <name>`.
+
 Included themes track the current Omarchy catalog, plus Winarchy's own
 `auto-accent` dynamic theme:
 

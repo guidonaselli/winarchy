@@ -24,6 +24,7 @@ function Show-WinarchyHelp {
     theme preview [name]      Render synthetic preview cards (all themes by default)
     theme gallery             Theme picker with previews (Winarchy menu)
     theme add <git-url> [name]  Install a theme from a repository
+    theme new <name> [from]     Copy a theme (the active one) to edit it
     files [folder]              Open the Rust file manager
     clean                       Open FluentCleaner (offers to install it)
     disk                        Open WinDirStat, disk space analyzer (offers to install it)
@@ -142,7 +143,11 @@ function Invoke-Winarchy {
                     if ($rest.Count -lt 2) { throw 'Usage: winarchy theme add <git-url> [name]' }
                     Add-WinarchyTheme -Url $rest[1] -Name $(if ($rest.Count -ge 3) { $rest[2] } else { '' })
                 }
-                default { throw "Unknown subcommand: theme $sub (set|next|list|preview|gallery|add)" }
+                'new' {
+                    if ($rest.Count -lt 2) { throw 'Usage: winarchy theme new <name> [from]' }
+                    New-WinarchyTheme -Name $rest[1] -From $(if ($rest.Count -ge 3) { $rest[2] } else { '' })
+                }
+                default { throw "Unknown subcommand: theme $sub (set|next|list|preview|gallery|add|new)" }
             }
         }
         'update' {

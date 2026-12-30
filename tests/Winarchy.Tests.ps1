@@ -552,6 +552,21 @@ Describe 'Command palette' {
     }
 }
 
+Describe 'Creating a theme' {
+    AfterAll { Remove-Item (Join-Path (Split-Path $PSScriptRoot -Parent) 'themes\pester-new') -Recurse -Force -ErrorAction SilentlyContinue }
+
+    It 'copies a theme under its own name and never over an existing one' {
+        InModuleScope Winarchy {
+            New-WinarchyTheme -Name 'pester-new' -From 'gruvbox' 6>$null
+            $theme = Import-WinarchyToml -Path (Join-Path (Get-WinarchyThemesDir) 'pester-new\theme.toml')
+            $theme['name'] | Should -Be 'pester-new'
+            @(Test-WinarchyThemeData -Theme (Expand-WinarchyThemePalette -Theme $theme)).Count | Should -Be 0
+            { New-WinarchyTheme -Name 'pester-new' -From 'gruvbox' } | Should -Throw '*already exists*'
+            { New-WinarchyTheme -Name '..\x' -From 'gruvbox' } | Should -Throw
+        }
+    }
+}
+
 Describe 'Installing a theme from a repository' {
     BeforeAll {
         $script:RepoDir = Join-Path ([IO.Path]::GetTempPath()) "winarchy-themerepo-$([guid]::NewGuid())"

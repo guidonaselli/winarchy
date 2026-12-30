@@ -43,3 +43,20 @@ function Add-WinarchyTheme {
         if (Test-Path $temp) { Remove-Item $temp -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }
+
+function New-WinarchyTheme {
+    <# Copia un theme (el activo por defecto) para editarlo sin tocar el original. #>
+    param([Parameter(Mandatory)][string]$Name, [string]$From)
+    if ($Name -notmatch '^[a-z0-9][a-z0-9-]*$') { throw "Theme name '$Name' must be lowercase letters, digits and dashes." }
+    if (-not $From) { $From = Get-WinarchyCurrentTheme }
+    if ($From -notin @(Get-WinarchyThemes)) { throw "Theme '$From' does not exist." }
+    $dest = Join-Path (Get-WinarchyThemesDir) $Name
+    if (Test-Path $dest) { throw "Theme '$Name' already exists." }
+    Copy-Item (Join-Path (Get-WinarchyThemesDir) $From) $dest -Recurse
+    # la vista previa es del original hasta que se regenere
+    Remove-Item (Join-Path $dest 'preview.png') -ErrorAction SilentlyContinue
+    $toml = Join-Path $dest 'theme.toml'
+    $text = Get-Content -LiteralPath $toml -Raw -Encoding UTF8
+    [IO.File]::WriteAllText($toml, ([regex]'(?m)^name\s*=.*?(?=\r?$)').Replace($text, "name = `"$Name`"", 1))
+    Write-WinarchyOk "Theme '$Name' created from '$From'. Edit $toml and apply it with: winarchy theme set $Name"
+}
