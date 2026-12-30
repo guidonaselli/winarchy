@@ -35,7 +35,7 @@ Windows back.
 ## One command, every surface
 
 `winarchy theme set tokyo-night` repaints the bar, the dock, the menu, Files, komorebi, WezTerm, Windows Terminal, Neovim,
-btop and your editors in one atomic step, and can undo it. [24 themes](docs/themes.md) ship with it, and `auto-accent`
+btop and your editors in one atomic step, and can undo it. [28 themes](docs/themes.md) ship with it, and `auto-accent`
 follows the accent of Windows.
 
 <table>

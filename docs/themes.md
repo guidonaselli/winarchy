@@ -94,11 +94,14 @@ Included themes track the current Omarchy catalog, plus Winarchy's own
 
 | Dark themes | Light themes |
 |---|---|
-| `catppuccin` | `catppuccin-latte` |
-| `ethereal` | `flexoki-light` |
-| `everforest` | `rose-pine` |
-| `gruvbox` | `lupine` |
-| `hackerman` | `white` |
+| `afterglow` | `catppuccin-latte` |
+| `anduril-bluechip` | `flexoki-light` |
+| `catppuccin` | `rose-pine` |
+| `ethereal` | `lupine` |
+| `everforest` | `white` |
+| `gruvbox` | |
+| `hackerman` | |
+| `jade-horse` | |
 | `kanagawa` | |
 | `last-horizon` | |
 | `lumon` | |
@@ -109,6 +112,7 @@ Included themes track the current Omarchy catalog, plus Winarchy's own
 | `retro-82` | |
 | `ristretto` | |
 | `solitude` | |
+| `starship` | |
 | `tokyo-night` | |
 | `vantablack` | |
 | `auto-accent` | |
