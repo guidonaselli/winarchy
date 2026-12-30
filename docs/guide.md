@@ -48,7 +48,16 @@ own additions; games that come from the shipped catalog stay registered.
 With `ffmpeg` on the `PATH` (`scoop install ffmpeg` or `winget install Gyan.FFmpeg`), the context
 menu of pictures, sound and video in Files offers **Convert ▸**: JPG, PNG, a smaller picture, MP3
 (also from a video), MP4 and a smaller video. The result is written beside the original, which is
-never touched. There is no progress bar or cancel yet. Without `ffmpeg` the entry does not show.
+never touched. A strip at the foot of the window shows the progress and can cancel; closing Files
+once keeps it converting, closing again cancels. Nothing half written is left behind: if Files dies,
+ffmpeg stops with it and the next start cleans up. Without `ffmpeg` the entry does not show.
+
+- JPG has no transparency: what was see-through becomes white. "Smaller picture" keeps up to 1920 px
+  on the long side, "Smaller video" up to 720 px on the short one.
+- Pictures lose their EXIF data (date, location); the rotation is applied to the pixels. A TIFF with
+  several pages gives its first one. HEIC and AVIF are not offered.
+- MP4 keeps every sound track and drops subtitles. HDR video is refused rather than washed out
+  (this needs `ffprobe` beside `ffmpeg`).
 
 ## Mouse pointer
 

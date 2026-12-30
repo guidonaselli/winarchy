@@ -288,6 +288,10 @@ fn schedule_focus(context: &ComponentContext<Explorer>) {
 }
 
 impl Archives {
+    pub fn hidden(&self) -> bool {
+        self.hidden
+    }
+
     pub fn busy(&self) -> bool {
         // going into an archive writes nothing that a closed window would leave halfway
         self.jobs.iter().any(|job| !matches!(job.work, Work::Open(..)))
@@ -999,7 +1003,7 @@ impl Explorer {
             self.archives.hidden = false;
             shell::show_window(true);
         }
-        if !self.archives.busy() && !waiting {
+        if !self.archives.busy() && !waiting && self.converting.is_none() {
             // a close asked for while the last job was ending has nothing left to wait for
             let closing = shell::close_requested();
             shell::guard_close(false);
@@ -1422,6 +1426,30 @@ impl Explorer {
             }
             Dialog::Details(_) => {}
         }
+    }
+
+    pub fn convert_tick(&self, context: &ComponentContext<Self>) {
+        let _task = context.spawn_background(|_| {
+            std::thread::sleep(TICK);
+            Message::ConvertTick
+        });
+    }
+
+    pub fn convert_strip(&self, context: &ViewContext<Self>) -> Option<View> {
+        let converting = self.converting.as_ref()?;
+        let theme = self.theme.as_ref();
+        let permille = converting.progress.permille.load(Ordering::Relaxed);
+        let done = converting.progress.file.load(Ordering::Relaxed);
+        let mut detail = format!("{} / {}", done + 1, converting.total);
+        if permille > 0 {
+            detail.push_str(&format!(" · {} %", permille / 10));
+        }
+        if converting.close_asked {
+            detail = tr("Still converting. Close again to cancel and exit.").to_owned();
+        }
+        let bar = ProgressBar::new().minimum(0.0).maximum(1000.0).value(f64::from(permille)).is_indeterminate(permille == 0);
+        let cancel = Button::new().automation_name(tr("Cancel")).on_click(context.message(Message::CancelConvert)).content(text(tr("Cancel"), None));
+        Some(strip_row(text(tr("Converting…"), theme.map(Theme::foreground)), caption(&detail, theme.map(Theme::muted)), vec![cancel], Some(bar.into())))
     }
 
     /// The strip at the foot of the window, when there is something to show.

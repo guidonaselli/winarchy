@@ -31,6 +31,7 @@ use directory::Entry;
 use edit::{Change, Edit};
 use group::{Group, Line};
 use std::{
+    sync::atomic::Ordering::Relaxed,
     collections::HashSet,
     fs,
     path::{Component as PathComponent, Path, PathBuf},
@@ -269,7 +270,7 @@ impl Explorer {
             image: image.clone(),
             enabled: true,
         });
-        let convertible = if editable && !within && !self.converting { media::presets(self.selected.iter()) } else { Vec::new() };
+        let convertible = if editable && !within && self.converting.is_none() { media::presets(self.selected.iter()) } else { Vec::new() };
         let mut all = vec![
             command("Create folder", Message::Ask(Prompt::NewFolder), Some(icons::Icon::FolderPlus), in_folder),
             command("Create file", Message::Ask(Prompt::NewFile), Some(icons::Icon::FilePlus), in_folder),
@@ -698,6 +699,8 @@ enum Message {
     ToggleExtractOnOpen,
     Convert(media::Preset),
     Converted(Vec<String>),
+    ConvertTick,
+    CancelConvert,
     UseForArchives,
     Command(String),
     Crumb(String),
@@ -841,7 +844,7 @@ fn inside_allows(message: &Message) -> bool {
         | OpenEditor | PasteShortcut | Convert(_) | Git(_) | Share | Tag(_) | Clip(true) | Paste | CreateFolder | RenameSelected | DeleteSelected | TransferSelected(_) | NativeMenu | NativeMenuRun => false,
         Ask(prompt) => !matches!(prompt, Prompt::NewFolder | Prompt::NewFile | Prompt::Rename | Prompt::CopyTo | Prompt::MoveTo | Prompt::Tags | Prompt::GitClone),
         Archive(message) => !matches!(message, Msg::Quick | Msg::CompressDialog | Msg::Browse),
-        NewWindow | NewTab | Back | Forward | CopyPath(_) | CloseTab | CloseTabAt(_) | DuplicateTab | ReopenTab | CloseOtherTabs | NextTab | MoveTab(_) | RunPalette | IndexSearch | IndexSearched(..) | Converted(_)
+        NewWindow | NewTab | Back | Forward | CopyPath(_) | CloseTab | CloseTabAt(_) | DuplicateTab | ReopenTab | CloseOtherTabs | NextTab | MoveTab(_) | RunPalette | IndexSearch | IndexSearched(..) | Converted(_) | ConvertTick | CancelConvert
         | SwitchTab(_) | ToggleHidden | ToggleExtensions | ToggleFastCopy | ToggleExtractOnOpen | UseForArchives | Command(_) | Crumb(_) | FocusDialog(_) | Ignore | EmptyRecycleBin | OpenRecycleBin | RestoreSelected | Hashed(..)
         | FolderSized(..) | Thumbs(..) | Eject(_) | RefreshDrives | OpenView(_) | PinDown(_) | RevealItem(..) | PinLinks(_) | PinHover(_) | TogglePlaces | OpenPin(_) | MovePin(_) | OpenSettings
         | OpenStorageSense | GitBranch(..) | GitDone(..) | SelectNone | InvertSelection | CycleLanguage | CycleLayout | CycleGroup | TogglePane | Confirm | CancelPrompt | EditAddress | Undo | Redo
@@ -924,7 +927,7 @@ struct Explorer {
     entries: Vec<std::sync::Arc<Entry>>,
     selected: HashSet<PathBuf>,
     deleting: bool,
-    converting: bool,
+    converting: Option<Converting>,
     transferring: bool,
     status: String,
     has_error: bool,
@@ -1054,7 +1057,7 @@ impl Component for Explorer {
             entries: Vec::new(),
             selected: target.and_then(|(_, item)| item).into_iter().collect(),
             deleting: false,
-            converting: false,
+            converting: None,
             transferring: false,
             status,
             has_error,
@@ -1802,22 +1805,65 @@ impl Explorer {
                 let _task = context.spawn_background(move |_| Message::Purged(paths.iter().filter_map(|data| directory::purge(data).err()).collect()));
             }
             Message::Convert(preset) => {
-                if self.converting {
-                    return;
-                }
+                let Some(records) = copy::records().filter(|_| self.converting.is_none()) else { return };
                 let paths: Vec<PathBuf> = self.selected.iter().cloned().collect();
-                self.converting = true;
-                self.status = tr("Converting…").to_owned();
-                self.has_error = false;
-                // shortcut: no progress or cancel, add them when long videos get converted here
-                let _task = context.spawn_background(move |_| Message::Converted(paths.iter().filter_map(|path| media::convert(path, preset).err()).collect()));
+                let progress = std::sync::Arc::new(media::Progress::default());
+                self.converting = Some(Converting { progress: progress.clone(), total: paths.len(), close_asked: false });
+                shell::guard_close(true);
+                let _task = context.spawn_background(move |_| {
+                    let mut failures = Vec::new();
+                    for (index, path) in paths.iter().enumerate() {
+                        progress.file.store(index, Relaxed);
+                        progress.permille.store(0, Relaxed);
+                        match media::convert(path, preset, &records, &progress) {
+                            Ok(Some(_)) => {}
+                            Ok(None) => break,
+                            Err(error) => failures.push(format!("{}: {error}", path.file_name().unwrap_or_default().to_string_lossy())),
+                        }
+                    }
+                    Message::Converted(failures)
+                });
+                self.convert_tick(context);
+            }
+            Message::ConvertTick => {
+                let busy = self.archives.busy();
+                let Some(converting) = &mut self.converting else { return };
+                // with archive work going on, its own question about closing comes first
+                if shell::close_requested() && !busy {
+                    if converting.close_asked {
+                        converting.progress.cancel.store(true, Relaxed);
+                    } else {
+                        converting.close_asked = true;
+                        shell::stay_open();
+                    }
+                }
+                self.convert_tick(context);
+            }
+            Message::CancelConvert => {
+                if let Some(converting) = &self.converting {
+                    converting.progress.cancel.store(true, Relaxed);
+                }
             }
             Message::Converted(failures) => {
-                self.converting = false;
+                let Some(converting) = self.converting.take() else { return };
+                let canceled = converting.progress.cancel.load(Relaxed);
                 self.refresh_status();
                 self.has_error = !failures.is_empty();
                 if self.has_error {
                     self.status = failures.join(" · ");
+                } else if canceled {
+                    self.status = tr("Conversion canceled").to_owned();
+                }
+                if !self.archives.busy() {
+                    // a second close asked for the cancel, or one arrived just as the work ended
+                    let closing = shell::close_requested() || canceled && converting.close_asked;
+                    let hidden = self.archives.hidden();
+                    shell::guard_close(false);
+                    if hidden && self.has_error {
+                        shell::show_window(true);
+                    } else if closing || hidden {
+                        shell::close_window();
+                    }
                 }
             }
             Message::CancelPurge => self.asking = None,
@@ -2906,7 +2952,7 @@ impl Explorer {
         let footer = StackPanel::new()
             .spacing(STACK_GAP)
             .margin(Thickness::new(CARD_PADDING, FOOTER_GAP, CONTENT_MARGIN, FOOTER_GAP))
-            .keyed_children(self.archive_strip(context).map(|strip| KeyedView::new(0usize, strip)).into_iter().chain([KeyedView::new(
+            .keyed_children(self.archive_strip(context).map(|strip| KeyedView::new(0usize, strip)).into_iter().chain(self.convert_strip(context).map(|strip| KeyedView::new(2usize, strip))).chain([KeyedView::new(
                 1usize,
                 caption(&self.status, self.theme.as_ref().map(|theme| if self.has_error { theme.urgent() } else { theme.muted() })),
             )]));
@@ -4927,6 +4973,12 @@ struct Marquee {
 const ORGANIZE: &str = "Organize ▸";
 const OPEN_WITH: &str = "Open with ▸";
 const CONVERT: &str = "Convert ▸";
+
+struct Converting {
+    progress: std::sync::Arc<media::Progress>,
+    total: usize,
+    close_asked: bool,
+}
 const VIEW: &str = "View ▸";
 const ALL_COMMANDS: &str = "All commands…";
 // toolbar tools that move into the overflow menu in a narrow window

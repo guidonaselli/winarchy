@@ -70,6 +70,11 @@ const ES: &[(&str, &str)] = &[
     ("Convert to MP4", "Convertir a MP4"),
     ("Smaller video", "Video más liviano"),
     ("Converting…", "Convirtiendo…"),
+    ("Conversion canceled", "Conversión cancelada"),
+    ("Still converting. Close again to cancel and exit.", "Todavía convirtiendo. Cerrá otra vez para cancelar y salir."),
+    ("It has no sound", "No tiene sonido"),
+    ("It has no picture", "No tiene imagen"),
+    ("It is HDR video, which would come out washed out", "Es un video HDR y saldría lavado"),
     ("Choose another app…", "Elegir otra app…"),
     ("Shortcut", "Acceso directo"),
     ("Create shortcut", "Crear acceso directo"),
@@ -532,7 +537,7 @@ mod tests {
 
     #[test]
     fn every_text_on_screen_has_its_spanish() {
-        let sources = [include_str!("main.rs"), include_str!("shell.rs"), include_str!("directory.rs"), include_str!("clipboard.rs"), include_str!("group.rs"), include_str!("archive_view.rs"), include_str!("jobs.rs"), include_str!("edit.rs")];
+        let sources = [include_str!("main.rs"), include_str!("shell.rs"), include_str!("directory.rs"), include_str!("clipboard.rs"), include_str!("group.rs"), include_str!("archive_view.rs"), include_str!("jobs.rs"), include_str!("edit.rs"), include_str!("media.rs")];
         let mut missing: Vec<_> = sources.iter()
             .flat_map(|source| source.match_indices("tr(\"").chain(source.match_indices("command(\"")).chain(source.match_indices("button(\"")).map(|(at, mark)| &source[at + mark.len()..]))
             .filter_map(|rest| rest.split('"').next())

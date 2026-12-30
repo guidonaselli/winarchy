@@ -176,27 +176,44 @@ fn single_level_permissions(folder: &Path) -> io::Result<bool> {
     }
 }
 
-fn run(plan: &Plan, records: &Path, pending: &mut Vec<PathBuf>, tick: &mut dyn FnMut(u64, u64) -> bool) -> Result<(), Stop> {
-    let id = format!("{:?}", GUID::new()?);
-    let staging = plan.destination.join(format!("{PREFIX}{id}"));
-    fs::create_dir_all(records)?;
-    let record = records.join(id);
-    let mut lock = fs::File::create_new(&record)?;
-    lock.lock()?;
-    io::Write::write_all(&mut lock, serde_json::to_string(&staging)?.as_bytes())?;
-    lock.sync_all()?;
+// A hidden folder for what is not finished yet, written down so a later start removes it if this process dies.
+pub struct Staging {
+    pub path: PathBuf,
+    record: PathBuf,
+    lock: Option<fs::File>,
+}
 
-    let result = fs::create_dir(&staging).map_err(Stop::from).and_then(|()| {
-        unsafe { SetFileAttributesW(&HSTRING::from(staging.as_path()), FILE_ATTRIBUTE_HIDDEN)? };
-        fill(plan, &staging, tick)?;
-        publish(plan, &staging, pending, tick)
-    });
-    // what could not be removed now is removed when Files starts
-    if remove(&staging) {
-        drop(lock);
-        let _ = fs::remove_file(&record);
+impl Staging {
+    pub fn new(folder: &Path, records: &Path) -> io::Result<Staging> {
+        let id = format!("{:?}", GUID::new().map_err(io::Error::other)?);
+        let path = folder.join(format!("{PREFIX}{id}"));
+        fs::create_dir_all(records)?;
+        let record = records.join(id);
+        let mut lock = fs::File::create_new(&record)?;
+        lock.lock()?;
+        io::Write::write_all(&mut lock, serde_json::to_string(&path)?.as_bytes())?;
+        lock.sync_all()?;
+        let staging = Staging { path, record, lock: Some(lock) };
+        fs::create_dir(&staging.path)?;
+        unsafe { SetFileAttributesW(&HSTRING::from(staging.path.as_path()), FILE_ATTRIBUTE_HIDDEN) }.map_err(io::Error::other)?;
+        Ok(staging)
     }
-    result
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        // what could not be removed now is removed when Files starts
+        if remove(&self.path) {
+            drop(self.lock.take());
+            let _ = fs::remove_file(&self.record);
+        }
+    }
+}
+
+fn run(plan: &Plan, records: &Path, pending: &mut Vec<PathBuf>, tick: &mut dyn FnMut(u64, u64) -> bool) -> Result<(), Stop> {
+    let staging = Staging::new(&plan.destination, records)?;
+    fill(plan, &staging.path, tick)?;
+    publish(plan, &staging.path, pending, tick)
 }
 
 fn fill(plan: &Plan, staging: &Path, tick: &mut dyn FnMut(u64, u64) -> bool) -> Result<(), Stop> {
