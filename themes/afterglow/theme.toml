@@ -5,6 +5,7 @@ mode = "dark"
 [colors]
 accent = "#faa968"
 selection = "#134e5a"
+selection_foreground = "#f6dcac"
 muted = "#2a6b78"
 background = "#05182e"
 dark_background = "#031222"

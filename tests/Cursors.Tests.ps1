@@ -20,6 +20,15 @@ Describe 'Cursor set' {
         }
     }
 
+    It 'leaves a pointer the person chose' {
+        InModuleScope Winarchy {
+            Test-WinarchyCursorReplaceable -Arrow '%SystemRoot%\cursors\aero_arrow.cur' | Should -BeTrue
+            Test-WinarchyCursorReplaceable -Arrow (Join-Path (Get-WinarchyStateDir) 'cursors\AB\default.cur') | Should -BeTrue
+            Test-WinarchyCursorReplaceable -Arrow '%SystemRoot%\cursors\aero_arrow_xl.cur' | Should -BeFalse
+            Test-WinarchyCursorReplaceable -Arrow 'C:\mine\big.cur' | Should -BeFalse
+        }
+    }
+
     It 'keeps the pointer readable when the theme colors are too close' {
         $palette = InModuleScope Winarchy { Get-WinarchyCursorPalette -Colors @{ foreground = '#777777'; background = '#666666'; accent = '#6a6a6a' } }
         $palette.body | Should -Be '#ffffff'

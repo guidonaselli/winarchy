@@ -112,22 +112,50 @@ fn free_name(source: &Path, extension: &str) -> PathBuf {
         .expect("unbounded")
 }
 
+/// Gives the finished file a free name; a name taken meanwhile is never replaced.
+fn place(temporary: &Path, source: &Path, extension: &str) -> Result<PathBuf, String> {
+    loop {
+        let target = free_name(source, extension);
+        match move_new(temporary, &target) {
+            Ok(()) => return Ok(target),
+            Err(_) if target.exists() => continue,
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+}
+
+// `fs::rename` replaces what is there
+fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    use windows::{Win32::Storage::FileSystem::MoveFileW, core::HSTRING};
+    // SAFETY: two terminated strings that live through the call
+    unsafe { MoveFileW(&HSTRING::from(from), &HSTRING::from(to)) }.map_err(std::io::Error::other)
+}
+
 /// Writes beside the source under a temporary name, then gives it a free one.
 pub fn convert(source: &Path, preset: Preset) -> Result<PathBuf, String> {
     if preset.already(&extension_of(source)) {
         return Ok(source.to_owned());
     }
     let program = ffmpeg().ok_or("ffmpeg is not installed")?;
+    let extension = extension_of(source);
     let temporary = free_name(source, &format!("winarchy-part.{}", preset.extension()));
     let mut command = Command::new(program);
     // a playlist named like a video must not make ffmpeg go to the network
-    command.args(["-nostdin", "-n", "-v", "error", "-protocol_whitelist", "file", "-i"]).arg(source).args(preset.arguments()).arg(&temporary);
+    command.args(["-nostdin", "-n", "-v", "error", "-protocol_whitelist", "file"]);
+    // a `%d` in a picture's name is otherwise a sequence pattern, and another file is read or written
+    if ["jpg", "jpeg", "png", "bmp", "tif", "tiff"].contains(&extension.as_str()) {
+        command.args(["-pattern_type", "none"]);
+    }
+    command.arg("-i").arg(source).args(preset.arguments());
+    if IMAGE.contains(&extension.as_str()) {
+        command.args(["-update", "1"]);
+    }
+    command.arg(&temporary);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
     let output = command.output().map_err(|error| error.to_string())?;
     let result = if output.status.success() {
-        let target = free_name(source, preset.extension());
-        fs::rename(&temporary, &target).map(|()| target).map_err(|error| error.to_string())
+        place(&temporary, source, preset.extension())
     } else {
         Err(String::from_utf8_lossy(&output.stderr).lines().last().unwrap_or("ffmpeg").to_owned())
     };
@@ -165,6 +193,18 @@ mod tests {
         assert!(convert(&folder.join("broken.wav"), Preset::Mp3).is_err());
         assert_eq!(fs::read(&source).unwrap(), before);
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 4);
+
+        let picture = |name: &str, size: &str| {
+            let filter = format!("color=size={size}");
+            let made = Command::new(ffmpeg().unwrap()).args(["-v", "error", "-f", "lavfi", "-i", &filter, "-frames:v", "1", "-update", "1"]).arg(folder.join(name)).status().unwrap();
+            assert!(made.success());
+        };
+        picture("100%done.png", "40x40");
+        picture("1000one.png", "64x32");
+        let converted = convert(&folder.join("100%done.png"), Preset::Jpg).unwrap();
+        assert_eq!(converted, folder.join("100%done.jpg"));
+        let probe = Command::new(ffmpeg().unwrap().with_file_name("ffprobe.exe")).args(["-v", "error", "-pattern_type", "none", "-show_entries", "stream=width", "-of", "csv=p=0"]).arg(&converted).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&probe.stdout).trim(), "40");
         fs::remove_dir_all(&folder).unwrap();
     }
 }

@@ -52,6 +52,8 @@ never touched. There is no progress bar or cancel yet. Without `ffmpeg` the entr
 
 ## Mouse pointer
 
+A pointer you chose yourself (large, another scheme) is left alone; `winarchy cursor on` replaces it.
+
 `theme set` redraws the pointer with the theme colors (Omarchy's Kite set, 14 shapes; pen, pin and person stay as Windows ships them). It also follows the dynamic accent.
 
 ```powershell

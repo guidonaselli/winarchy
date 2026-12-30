@@ -47,7 +47,7 @@ function Add-WinarchyTheme {
 function New-WinarchyTheme {
     <# Copia un theme (el activo por defecto) para editarlo sin tocar el original. #>
     param([Parameter(Mandatory)][string]$Name, [string]$From)
-    if ($Name -notmatch '^[a-z0-9][a-z0-9-]*$') { throw "Theme name '$Name' must be lowercase letters, digits and dashes." }
+    if ($Name -cnotmatch '^[a-z0-9][a-z0-9-]*$') { throw "Theme name '$Name' must be lowercase letters, digits and dashes." }
     if (-not $From) { $From = Get-WinarchyCurrentTheme }
     if ($From -notin @(Get-WinarchyThemes)) { throw "Theme '$From' does not exist." }
     $dest = Join-Path (Get-WinarchyThemesDir) $Name

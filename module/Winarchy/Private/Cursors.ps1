@@ -130,7 +130,9 @@ function Build-WinarchyCursorSet {
                 , (ConvertTo-WinarchyCursorImage -Svg $svg -Hotspot $x, $y)
             })
         $bytes = if ($count) { ConvertTo-WinarchyAnimatedCursor -Frames $frames -DelayMs $delay } else { $frames[0] }
-        [IO.File]::WriteAllBytes($files[$name], $bytes)
+        # un archivo a medias quedaría en la caché para siempre
+        [IO.File]::WriteAllBytes("$($files[$name]).tmp", $bytes)
+        [IO.File]::Move("$($files[$name]).tmp", $files[$name], $true)
     }
     Get-ChildItem -LiteralPath $CacheDir -Directory | Where-Object Name -ne $hash |
         Sort-Object LastWriteTime -Descending | Select-Object -Skip 3 | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
@@ -148,11 +150,21 @@ function Test-WinarchyCursorsEnabled {
     -not ((Test-Path -LiteralPath $flag) -and (Get-Content -LiteralPath $flag -Raw).Trim() -eq 'off')
 }
 
+function Test-WinarchyCursorReplaceable {
+    <# Un puntero elegido por la persona (accesibilidad u otro esquema) no se pisa solo. #>
+    param([AllowEmptyString()][AllowNull()][string]$Arrow)
+    if (-not $Arrow) { return $true }
+    $path = [Environment]::ExpandEnvironmentVariables($Arrow)
+    $path -eq (Join-Path $env:SystemRoot 'cursors\aero_arrow.cur') -or $path.StartsWith((Join-Path (Get-WinarchyStateDir) 'cursors\'), [StringComparison]::OrdinalIgnoreCase)
+}
+
 function Set-WinarchyCursors {
     <# Best-effort: un puntero que no se pudo dibujar no deshace el theme. #>
-    param([Parameter(Mandatory)][hashtable]$Colors)
+    param([Parameter(Mandatory)][hashtable]$Colors, [switch]$Force)
     if (-not (Test-WinarchyCursorsEnabled)) { return }
     try {
+        $arrow = (Get-Item -LiteralPath $script:WinarchyCursorKey).GetValue('Arrow', '', 'DoNotExpandEnvironmentNames')
+        if (-not $Force -and -not (Test-WinarchyCursorReplaceable -Arrow $arrow)) { return }
         $files = Build-WinarchyCursorSet -Colors $Colors
         $record = Join-Path (Get-WinarchyStateDir) 'cursor-previous.json'
         if (-not (Test-Path -LiteralPath $record)) {
@@ -195,5 +207,5 @@ function Set-WinarchyCursorMode {
     if (-not $theme) { return }
     $data = Expand-WinarchyThemePalette -Theme (Import-WinarchyToml -Path (Join-Path (Get-WinarchyThemesDir) "$theme\theme.toml"))
     if ($data.ContainsKey('dynamic_accent') -and $data['dynamic_accent']) { $null = Set-WinarchyThemeLiveAccent -Theme $data }
-    Set-WinarchyCursors -Colors $data['colors']
+    Set-WinarchyCursors -Colors $data['colors'] -Force
 }
