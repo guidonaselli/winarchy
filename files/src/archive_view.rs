@@ -253,6 +253,10 @@ impl Drop for Peek {
 // compressors read in bursts: timing a stall as zero speed promises thousands of hours
 fn sample(speed: f64, seen: (u64, Instant), done: u64, now: Instant) -> (f64, (u64, Instant)) {
     let span = now.duration_since(seen.1).as_secs_f64();
+    // nothing has moved yet: time spent queued or scanning is not slowness either
+    if speed == 0.0 && done == seen.0 {
+        return (speed, (done, now));
+    }
     if done <= seen.0 || span < 1.0 {
         return (speed, seen);
     }
@@ -305,6 +309,13 @@ impl Archives {
     /// The person is looking at the window again: nothing closes it or answers for them.
     pub fn shown_again(&mut self) {
         (self.hidden, self.quitting) = (false, false);
+        if !self.busy() && self.asking_to_close() {
+            self.dialog = None;
+        }
+    }
+
+    pub fn asking_to_close(&self) -> bool {
+        matches!(self.dialog, Some(Dialog::Close))
     }
 
     pub fn busy(&self) -> bool {
@@ -1004,6 +1015,10 @@ impl Explorer {
             self.archives.dialog = None;
             self.archives.asked.clear();
         }
+        // an error from the conversion can have kept the window open under the question
+        if !self.archives.busy() && self.converting.is_none() && self.archives.asking_to_close() {
+            self.archives.dialog = None;
+        }
         if self.archives.dialog.is_none() && let Some(asked) = self.archives.asked.pop_front() {
             self.open_dialog(Dialog::Asked(Box::new(asked)), context);
         }
@@ -1265,7 +1280,13 @@ impl Explorer {
             Msg::Accept(choice) => self.accept(choice, context),
             Msg::Dismiss => {
                 match self.archives.dialog.take() {
-                    Some(Dialog::Close) => shell::stay_open(),
+                    Some(Dialog::Close) => {
+                        shell::stay_open();
+                        // going back also takes back the earlier try the conversion counted
+                        if let Some(converting) = &mut self.converting {
+                            converting.close_asked = false;
+                        }
+                    }
                     Some(Dialog::Saved(file, _)) => {
                         self.with_opened(&file, Opened::declined);
                         self.status = format!("{} {}", tr("The changed copy stays in:"), file.display());
@@ -1724,7 +1745,11 @@ impl Explorer {
                 (tr("The file was changed").to_owned(), body, buttons)
             }
             Dialog::Close => {
-                let body = vec![note(tr(if self.converting.is_some() { "Archive work and a conversion are still running." } else { "Archive work is still running." }).to_owned())];
+                let body = vec![note(tr(match (self.archives.busy(), self.converting.is_some()) {
+                    (true, true) => "Archive work and a conversion are still running.",
+                    (false, true) => "A conversion is still running.",
+                    _ => "Archive work is still running.",
+                }).to_owned())];
                 (tr("Close Files?").to_owned(), body, vec![cancel(tr("Go back")), action(tr("Cancel and close"), Choice::CancelAll, false), action(tr("Finish in the background"), Choice::Background, true)])
             }
             Dialog::Details(problems) => {
@@ -1783,5 +1808,7 @@ mod speed_tests {
         assert_eq!((speed, seen.0), (100.0, 100));
         // the next burst is timed over the whole wait
         assert_eq!(sample(speed, seen, 690, at(60)).0, 82.0);
+        let (speed, seen) = sample(0.0, (0, start), 0, at(600));
+        assert_eq!(sample(speed, seen, 100, at(601)).0, 100.0);
     }
 }

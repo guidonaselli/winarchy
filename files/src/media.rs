@@ -141,15 +141,11 @@ fn place(temporary: &Path, source: &Path, extension: &str) -> Result<PathBuf, St
     }
 }
 
-// the `\\?\` form, the only one Windows takes past 260 characters everywhere
-fn long(path: &Path) -> std::io::Result<PathBuf> {
-    path.canonicalize()
-}
-
 // `fs::rename` replaces what is there
 fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
     use windows::{Win32::Storage::FileSystem::MoveFileW, core::HSTRING};
-    let (from, to) = (long(from)?, long(to.parent().ok_or(std::io::ErrorKind::InvalidInput)?)?.join(to.file_name().ok_or(std::io::ErrorKind::InvalidInput)?));
+    // the `\\?\` form, the only one Windows takes past 260 characters everywhere
+    let (from, to) = (from.canonicalize()?, to.parent().ok_or(std::io::ErrorKind::InvalidInput)?.canonicalize()?.join(to.file_name().ok_or(std::io::ErrorKind::InvalidInput)?));
     // SAFETY: two terminated strings that live through the call
     unsafe { MoveFileW(&HSTRING::from(from.as_path()), &HSTRING::from(to.as_path())) }.map_err(std::io::Error::other)
 }
@@ -208,21 +204,23 @@ fn wait(child: &mut Child, progress: &Progress, deadline: Option<Instant>) -> st
     }
 }
 
-/// Seconds, and whether the picture is HDR; nothing when there is no ffprobe.
-fn probe(program: &Path, source: &Path, progress: &Progress) -> (Option<f64>, bool) {
+/// Seconds, and whether the picture is HDR; `None` when ffprobe was stopped before it could say.
+fn probe(program: &Path, source: &Path, progress: &Progress) -> Option<(Option<f64>, bool)> {
     let mut command = hidden(&program.with_file_name("ffprobe.exe"));
     command.args(["-select_streams", "V:0", "-show_entries", "stream=color_transfer:format=duration", "-of", "default=nw=1"]).arg(source);
-    let Ok(mut child) = command.spawn() else { return (None, false) };
+    // unread complaints would fill the pipe and stall it
+    command.stderr(Stdio::null());
+    let Ok(mut child) = command.spawn() else { return Some((None, false)) };
     tie(&child);
     // its answer is a few lines, so it never waits for them to be read
     if !matches!(wait(&mut child, progress, Some(Instant::now() + PROBE_PATIENCE)), Ok(Some(_))) {
-        return (None, false);
+        return None;
     }
-    let Ok(output) = child.wait_with_output() else { return (None, false) };
+    let output = child.wait_with_output().ok()?;
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
     let value = |key: &str| text.lines().find_map(|line| line.strip_prefix(key)).map(str::trim);
     let seconds = value("duration=").and_then(|value| value.parse().ok()).filter(|seconds| *seconds > 0.0);
-    (seconds, matches!(value("color_transfer="), Some("smpte2084" | "arib-std-b67")))
+    Some((seconds, matches!(value("color_transfer="), Some("smpte2084" | "arib-std-b67"))))
 }
 
 fn explain(stderr: &str, preset: Preset) -> String {
@@ -240,16 +238,18 @@ pub fn convert(source: &Path, preset: Preset, records: &Path, progress: &Progres
     let program = ffmpeg().ok_or_else(|| tr("ffmpeg is not installed"))?;
     let extension = extension_of(source);
     let picture = IMAGE.contains(&extension.as_str());
-    let (mut seconds, mut hdr) = (None, false);
-    if !picture {
-        (seconds, hdr) = probe(program, source, progress);
-    }
-    // turned into ordinary video without mapping its brightness it comes out washed out
-    if hdr && matches!(preset, Preset::Mp4 | Preset::SmallVideo) {
-        return Err(tr("It is HDR video, which would come out washed out").to_owned());
-    }
+    let probed = if picture { Some((None, false)) } else { probe(program, source, progress) };
     if progress.cancel.load(Ordering::Relaxed) {
         return Ok(None);
+    }
+    let video = matches!(preset, Preset::Mp4 | Preset::SmallVideo);
+    if probed.is_none() && video {
+        return Err(tr("It could not be checked for HDR in time").to_owned());
+    }
+    let (seconds, hdr) = probed.unwrap_or_default();
+    // turned into ordinary video without mapping its brightness it comes out washed out
+    if hdr && video {
+        return Err(tr("It is HDR video, which would come out washed out").to_owned());
     }
     let folder = source.parent().ok_or("no folder")?;
     let staging = Staging::new(folder, records).map_err(|error| error.to_string())?;

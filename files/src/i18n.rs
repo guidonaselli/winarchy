@@ -74,6 +74,8 @@ const ES: &[(&str, &str)] = &[
     ("Still converting. Close again to cancel and exit.", "Todavía convirtiendo. Cerrá otra vez para cancelar y salir."),
     ("Archive work and a conversion are still running.", "Todavía hay archivos comprimidos y una conversión en curso."),
     ("It has no sound", "No tiene sonido"),
+    ("It could not be checked for HDR in time", "No se pudo comprobar a tiempo si es HDR"),
+    ("A conversion is still running.", "Todavía hay una conversión en curso."),
     ("ffmpeg stopped without saying why", "ffmpeg se cortó sin decir por qué"),
     ("ffmpeg is not installed", "ffmpeg no está instalado"),
     ("It has no picture", "No tiene imagen"),
