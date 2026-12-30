@@ -78,6 +78,7 @@ Describe 'Start-WinarchyTool' {
     It 'installs <Id> and launches it when the user accepts <Name>' -ForEach @(
         @{ Name = 'clean'; Id = 'Builtbybel.FluentCleaner' }
         @{ Name = 'disk'; Id = 'WinDirStat.WinDirStat' }
+        @{ Name = 'share'; Id = 'LocalSend.LocalSend' }
     ) {
         InModuleScope Winarchy -Parameters @{ Name = $Name; Id = $Id } {
             param($Name, $Id)
@@ -86,6 +87,32 @@ Describe 'Start-WinarchyTool' {
             Start-WinarchyTool -Name $Name
             Should -Invoke winget -Times 1 -Exactly -ParameterFilter { ($args -join ' ') -like "install --id $Id --exact*" }
             Should -Invoke Start-Process -Times 1 -Exactly -ParameterFilter { "$FilePath" -eq 'C:\Fake\tool.exe' }
+        }
+    }
+}
+
+Describe 'PDF4QT on demand' {
+    BeforeAll {
+        $src = New-Item -ItemType Directory (Join-Path $TestDrive 'src')
+        Set-Content (Join-Path $src 'Pdf4QtEditor.exe') 'fake'
+        $script:Zip = Join-Path $TestDrive 'fake.zip'
+        Compress-Archive (Join-Path $src '*') $script:Zip
+    }
+
+    It 'installs only a download that matches the pinned hash' {
+        InModuleScope Winarchy -Parameters @{ Zip = $script:Zip } {
+            param($Zip)
+            $script:FakeZip = $Zip
+            Mock Invoke-WebRequest { Copy-Item $script:FakeZip $OutFile }
+            Mock Get-WinarchyPdfPin { @{ version = '1.0'; sha256 = '0' * 64 } }
+            $root = Join-Path $TestDrive 'pdf'
+            { Install-WinarchyPdf -Root $root } | Should -Throw '*does not match*'
+            Join-Path $root '1.0' | Should -Not -Exist
+
+            $script:Hash = (Get-FileHash $Zip).Hash.ToLower()
+            Mock Get-WinarchyPdfPin { @{ version = '1.0'; sha256 = $script:Hash } }
+            Install-WinarchyPdf -Root $root
+            Join-Path $root '1.0\Pdf4QtEditor.exe' | Should -Exist
         }
     }
 }

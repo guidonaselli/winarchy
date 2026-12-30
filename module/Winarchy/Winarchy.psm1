@@ -28,6 +28,8 @@ function Show-WinarchyHelp {
     files [folder]              Open the Rust file manager
     clean                       Open FluentCleaner (offers to install it)
     disk                        Open WinDirStat, disk space analyzer (offers to install it)
+    pdf [file]                  Fill in and sign PDFs with PDF4QT (offers to install it)
+    share                       Send files to other devices with LocalSend (offers to install it)
     background list           Backgrounds shipped by the active theme (* = applied)
     background gallery        Wallpaper picker for the active theme (Winarchy menu)
     background set <file>     Apply one of them
@@ -176,6 +178,8 @@ function Invoke-Winarchy {
         }
         'clean' { Start-WinarchyTool -Name clean }
         'disk' { Start-WinarchyTool -Name disk }
+        'pdf' { Start-WinarchyTool -Name pdf -Path ($rest -join ' ') }
+        'share' { Start-WinarchyTool -Name share }
         'webapp' {
             $sub = if ($rest.Count -ge 1) { $rest[0].ToLower() } else { 'list' }
             switch ($sub) {

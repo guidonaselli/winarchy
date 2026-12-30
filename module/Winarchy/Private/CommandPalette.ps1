@@ -17,6 +17,8 @@ $script:PaletteCommands = @(
     @{ Name = 'Text from screen (OCR)'; NameEs = 'Texto de pantalla (OCR)'; Args = 'screenshot ocr' }
     @{ Name = 'Clean disk';             NameEs = 'Limpiar disco';            Args = 'clean' }
     @{ Name = 'Disk space';             NameEs = 'Espacio en disco';         Args = 'disk' }
+    @{ Name = 'Edit PDF';               NameEs = 'Editar PDF';               Args = 'pdf' }
+    @{ Name = 'Share files';            NameEs = 'Compartir archivos';       Args = 'share' }
     @{ Name = 'Update apps';            NameEs = 'Actualizar aplicaciones';   Args = 'update' }
     @{ Name = 'Update Winarchy';        NameEs = 'Actualizar Winarchy';      Args = 'update --self' }
 )

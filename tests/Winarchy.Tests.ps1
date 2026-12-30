@@ -454,8 +454,8 @@ Describe 'Command palette' {
         InModuleScope Winarchy {
             @($script:PaletteCommands.Args | Sort-Object) | Should -Be @(
                 'agent launch', 'background gallery', 'clean', 'disk', 'doctor', 'layout apply', 'layout order',
-                'layout save', 'menu', 'reload', 'screenshot ocr', 'screenshot record',
-                'screenshot region', 'screenshot stop', 'screenshot window', 'theme gallery',
+                'layout save', 'menu', 'pdf', 'reload', 'screenshot ocr', 'screenshot record',
+                'screenshot region', 'screenshot stop', 'screenshot window', 'share', 'theme gallery',
                 'update', 'update --self'
             )
             $theme = @($script:PaletteCommands | Where-Object Args -EQ 'theme gallery')
