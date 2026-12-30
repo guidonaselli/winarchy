@@ -229,7 +229,7 @@ fn explain(stderr: &str, preset: Preset) -> String {
     if stderr.contains("matches no streams") {
         return tr(if preset == Preset::Mp3 { "It has no sound" } else { "It has no picture" }).to_owned();
     }
-    stderr.lines().find(|line| !line.trim().is_empty()).unwrap_or("ffmpeg").trim().to_owned()
+    stderr.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_else(|| tr("ffmpeg stopped without saying why")).to_owned()
 }
 
 /// Writes in a hidden folder beside the source, then gives the result a free name. `None` when stopped.
@@ -237,7 +237,7 @@ pub fn convert(source: &Path, preset: Preset, records: &Path, progress: &Progres
     if preset.already(&extension_of(source)) {
         return Ok(Some(source.to_owned()));
     }
-    let program = ffmpeg().ok_or("ffmpeg is not installed")?;
+    let program = ffmpeg().ok_or_else(|| tr("ffmpeg is not installed"))?;
     let extension = extension_of(source);
     let picture = IMAGE.contains(&extension.as_str());
     let (mut seconds, mut hdr) = (None, false);
