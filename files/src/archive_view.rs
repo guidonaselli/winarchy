@@ -250,6 +250,16 @@ impl Drop for Peek {
     }
 }
 
+// compressors read in bursts: timing a stall as zero speed promises thousands of hours
+fn sample(speed: f64, seen: (u64, Instant), done: u64, now: Instant) -> (f64, (u64, Instant)) {
+    let span = now.duration_since(seen.1).as_secs_f64();
+    if done <= seen.0 || span < 1.0 {
+        return (speed, seen);
+    }
+    let latest = (done - seen.0) as f64 / span;
+    (if speed == 0.0 { latest } else { speed * 0.8 + latest * 0.2 }, (done, now))
+}
+
 #[derive(Default)]
 pub struct Archives {
     jobs: Vec<Job>,
@@ -972,12 +982,7 @@ impl Explorer {
         let now = Instant::now();
         for job in &mut self.archives.jobs {
             let done = job.shared.control.done();
-            let span = now.duration_since(job.seen.1).as_secs_f64();
-            if span >= 0.2 {
-                let speed = (done.saturating_sub(job.seen.0)) as f64 / span;
-                job.speed = if job.speed == 0.0 { speed } else { job.speed * 0.8 + speed * 0.2 };
-                job.seen = (done, now);
-            }
+            (job.speed, job.seen) = sample(job.speed, job.seen, done, now);
         }
         let mut index = 0;
         while index < self.archives.jobs.len() {
@@ -1166,6 +1171,7 @@ impl Explorer {
                     job.paused = !job.paused;
                     job.shared.control.set_paused(job.paused);
                     job.speed = 0.0;
+                    job.seen = (job.shared.control.done(), Instant::now());
                 }
             }
             Msg::Cancel(id) => {
@@ -1764,3 +1770,18 @@ fn strip_row(line: impl Into<View>, detail: impl Into<View>, buttons: Vec<View>,
     Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(COLUMN_GAP).children((lines, buttons))
 }
 
+#[cfg(test)]
+mod speed_tests {
+    use super::*;
+
+    #[test]
+    fn a_stall_does_not_count_as_slowness() {
+        let start = Instant::now();
+        let at = |seconds| start + std::time::Duration::from_secs(seconds);
+        let (speed, seen) = sample(0.0, (0, start), 100, at(1));
+        let (speed, seen) = sample(speed, seen, 100, at(60));
+        assert_eq!((speed, seen.0), (100.0, 100));
+        // the next burst is timed over the whole wait
+        assert_eq!(sample(speed, seen, 690, at(60)).0, 82.0);
+    }
+}
