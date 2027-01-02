@@ -960,6 +960,9 @@ unsafe fn draw_frame(
         },
         ..Default::default()
     };
+    // the default mode ANDs the dropped pixels together and breaks colors when shrinking
+    SetStretchBltMode(dc, HALFTONE);
+    let _ = SetBrushOrgEx(dc, 0, 0, None);
     let _ = StretchDIBits(
         dc,
         layout.destination.left,
