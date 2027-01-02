@@ -817,7 +817,6 @@ fn clip_of(desktop: RECT, area: crate::layout::R) -> RECT {
     RECT { left: area.x - desktop.left, top: area.y - desktop.top, right: area.x - desktop.left + area.w, bottom: area.y - desktop.top + area.h }
 }
 
-// shortcut: con Explorer, un cambio en un monitor secundario no mueve el sello; si molesta, sumar IDesktopWallpaper fuera del hilo de interfaz.
 pub unsafe fn wallpaper_stamp() -> (PathBuf, Option<std::time::SystemTime>) {
     let path = wallpaper_path().unwrap_or_default();
     let modified = path.metadata().and_then(|m| m.modified()).ok();
@@ -831,6 +830,8 @@ static DECODED: std::sync::Mutex<Option<(Stamp, Option<Decoded>)>> = std::sync::
 
 // Con Explorer no hay escritorio propio y PaintDesktop no pinta en memoria; decodificar llama a Explorer por COM, así que va en otro hilo.
 unsafe fn paint_without_desktop(dc: HDC, area: crate::layout::R) -> bool {
+    static WATCH: std::sync::Once = std::sync::Once::new();
+    WATCH.call_once(|| drop(std::thread::spawn(watch_monitors)));
     let (path, modified) = wallpaper_stamp();
     let rect = desktop_rect();
     let stamp: Stamp = (path, modified, [rect.left, rect.top, rect.right, rect.bottom]);
@@ -851,6 +852,39 @@ unsafe fn paint_without_desktop(dc: HDC, area: crate::layout::R) -> bool {
     paint_frames(dc, clip_of(rect, area), rect, *color, *position, frames.iter().map(|f| (f.rect, f.image.clone())).collect());
     let _ = SetViewportOrgEx(dc, previous.x, previous.y, None);
     true
+}
+
+type MonitorStamp = ([i32; 4], Option<PathBuf>, Option<std::time::SystemTime>);
+
+fn monitor_stamps(targets: &[WallpaperTarget]) -> Vec<MonitorStamp> {
+    targets
+        .iter()
+        .map(|t| {
+            let modified = t.path.as_ref().and_then(|path| path.metadata().and_then(|m| m.modified()).ok());
+            ([t.rect.left, t.rect.top, t.rect.right, t.rect.bottom], t.path.clone(), modified)
+        })
+        .collect()
+}
+
+// El fondo de un monitor secundario no mueve el sello del principal, y solo Explorer lo sabe.
+fn watch_monitors() {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let mut seen = None;
+        loop {
+            if let Some((targets, color, position)) = desktop_wallpapers() {
+                let now = (monitor_stamps(&targets), color.0, position);
+                if seen.as_ref().is_some_and(|before| *before != now) {
+                    if let Ok(mut cache) = DECODED.lock() {
+                        *cache = None;
+                    }
+                    crate::skin::forget();
+                }
+                seen = Some(now);
+            }
+            std::thread::sleep(Duration::from_secs(5));
+        }
+    }
 }
 
 fn decode_for_glass(stamp: Stamp, color: u32) {
