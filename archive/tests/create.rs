@@ -624,6 +624,7 @@ fn cancels(kind: Kind, name: &str, when: When) {
         // on a busy machine the archive can be published before the canceller gets to run
         for _ in 0..5 {
             if matches!(when, When::AllRead) && matches!(&result, Err(why) if why.starts_with("returned Ok")) {
+                eprintln!("cancel {kind:?} {level:?} came after publishing, retrying");
                 fs::remove_file(out.join(name)).unwrap();
                 result = run();
             }
