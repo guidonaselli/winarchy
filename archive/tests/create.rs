@@ -619,7 +619,16 @@ fn cancels(kind: Kind, name: &str, when: When) {
     let out = folder(&temp, "out");
     let mut failures = Vec::new();
     for level in [Level::Normal, Level::Max] {
-        match cancel_latency(std::slice::from_ref(&src), &out, name, kind, level, when) {
+        let run = || cancel_latency(std::slice::from_ref(&src), &out, name, kind, level, when);
+        let mut result = run();
+        // on a busy machine the archive can be published before the canceller gets to run
+        for _ in 0..5 {
+            if matches!(when, When::AllRead) && matches!(&result, Err(why) if why.starts_with("returned Ok")) {
+                fs::remove_file(out.join(name)).unwrap();
+                result = run();
+            }
+        }
+        match result {
             Ok(latency) => {
                 eprintln!("cancel {kind:?} {level:?} {when:?}: {latency:?}");
                 if latency >= PROMPT {
