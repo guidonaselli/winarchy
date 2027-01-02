@@ -4,7 +4,7 @@ use crate::theme::{contrast, mix, readable, rgb, Theme};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
@@ -146,6 +146,12 @@ thread_local! { static KEPT: RefCell<HashMap<(isize, i32), (u64, Rc<Strip>)>> = 
 
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
+static GLASS: AtomicBool = AtomicBool::new(false);
+
+pub fn glass_in_use() -> bool {
+    GLASS.load(Relaxed)
+}
+
 /// El wallpaper cambió: lo copiado de él ya no sirve.
 pub fn forget() {
     GENERATION.fetch_add(1, Relaxed);
@@ -167,7 +173,9 @@ pub unsafe fn wallpaper_changed(theme: &Theme) -> bool {
         static STAMP: RefCell<Option<(std::path::PathBuf, Option<std::time::SystemTime>)>> = Default::default();
         static SEEN: std::cell::Cell<u64> = Default::default();
     }
-    if !matches!(Style::of(theme), Style::Glass | Style::Liquid) {
+    let glass = matches!(Style::of(theme), Style::Glass | Style::Liquid);
+    GLASS.store(glass, Relaxed);
+    if !glass {
         return false;
     }
     let now = crate::desktop::wallpaper_stamp();

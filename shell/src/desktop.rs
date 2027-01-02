@@ -823,10 +823,38 @@ pub unsafe fn wallpaper_stamp() -> (PathBuf, Option<std::time::SystemTime>) {
     (path, modified)
 }
 
-type Stamp = (PathBuf, Option<std::time::SystemTime>, [i32; 4]);
+// el último número cambia cuando el vigilante ve otro fondo en algún monitor
+type Stamp = (PathBuf, Option<std::time::SystemTime>, [i32; 4], u64);
 type Decoded = (Vec<Frame>, COLORREF, WallpaperPosition);
-// `None` es "decodificando o falló": no se reintenta hasta que cambie el sello.
-static DECODED: std::sync::Mutex<Option<(Stamp, Option<Decoded>)>> = std::sync::Mutex::new(None);
+
+// Lo decodificado se sigue mostrando mientras llega lo nuevo, para que el vidrio no parpadee; un fallo no se reintenta.
+struct Glass<T> {
+    wanted: Option<Stamp>,
+    shown: Option<T>,
+}
+
+impl<T> Glass<T> {
+    fn want(&mut self, stamp: &Stamp) -> bool {
+        let new = self.wanted.as_ref() != Some(stamp);
+        if new {
+            self.wanted = Some(stamp.clone());
+        }
+        new
+    }
+
+    fn finish(&mut self, stamp: &Stamp, decoded: Option<T>) -> bool {
+        match decoded.filter(|_| self.wanted.as_ref() == Some(stamp)) {
+            Some(decoded) => {
+                self.shown = Some(decoded);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+static DECODED: std::sync::Mutex<Glass<Decoded>> = std::sync::Mutex::new(Glass { wanted: None, shown: None });
+static EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 // Con Explorer no hay escritorio propio y PaintDesktop no pinta en memoria; decodificar llama a Explorer por COM, así que va en otro hilo.
 unsafe fn paint_without_desktop(dc: HDC, area: crate::layout::R) -> bool {
@@ -834,17 +862,15 @@ unsafe fn paint_without_desktop(dc: HDC, area: crate::layout::R) -> bool {
     WATCH.call_once(|| drop(std::thread::spawn(watch_monitors)));
     let (path, modified) = wallpaper_stamp();
     let rect = desktop_rect();
-    let stamp: Stamp = (path, modified, [rect.left, rect.top, rect.right, rect.bottom]);
+    let stamp: Stamp = (path, modified, [rect.left, rect.top, rect.right, rect.bottom], EPOCH.load(std::sync::atomic::Ordering::Relaxed));
     let Ok(mut cache) = DECODED.lock() else {
         return false;
     };
-    let Some((_, decoded)) = cache.as_ref().filter(|(seen, _)| *seen == stamp) else {
-        *cache = Some((stamp.clone(), None));
+    if cache.want(&stamp) {
         let color = GetSysColor(COLOR_DESKTOP);
         std::thread::spawn(move || decode_for_glass(stamp, color));
-        return false;
-    };
-    let Some((frames, color, position)) = decoded else {
+    }
+    let Some((frames, color, position)) = &cache.shown else {
         return false;
     };
     let mut previous = POINT::default();
@@ -872,12 +898,10 @@ fn watch_monitors() {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let mut seen = None;
         loop {
-            if let Some((targets, color, position)) = desktop_wallpapers() {
+            if let Some((targets, color, position)) = crate::skin::glass_in_use().then(|| desktop_wallpapers()).flatten() {
                 let now = (monitor_stamps(&targets), color.0, position);
                 if seen.as_ref().is_some_and(|before| *before != now) {
-                    if let Ok(mut cache) = DECODED.lock() {
-                        *cache = None;
-                    }
+                    EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     crate::skin::forget();
                 }
                 seen = Some(now);
@@ -896,13 +920,8 @@ fn decode_for_glass(stamp: Stamp, color: u32) {
         let decoded = CoCreateInstance::<_, IWICImagingFactory>(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
             .ok()
             .and_then(|factory| decode_targets(&factory, request, std::path::Path::new("")).ok());
-        if let (Some(decoded), Ok(mut cache)) = (decoded, DECODED.lock()) {
-            if let Some((seen, slot)) = cache.as_mut() {
-                if *seen == stamp {
-                    *slot = Some(decoded);
-                    crate::skin::forget();
-                }
-            }
+        if DECODED.lock().is_ok_and(|mut cache| cache.finish(&stamp, decoded)) {
+            crate::skin::forget();
         }
         if com {
             CoUninitialize();

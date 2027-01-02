@@ -897,3 +897,15 @@ fn a_monitor_wallpaper_rewritten_in_place_changes_its_stamp() {
     assert_ne!(super::monitor_stamps(&target()), before);
     let _ = std::fs::remove_file(&path);
 }
+
+#[test]
+fn the_glass_keeps_the_old_wallpaper_until_the_new_one_arrives() {
+    let stamp = |epoch| (std::path::PathBuf::new(), None, [0; 4], epoch);
+    let mut glass = super::Glass::<u8> { wanted: None, shown: None };
+    assert!(glass.want(&stamp(0)) && glass.finish(&stamp(0), Some(1)));
+    assert!(glass.want(&stamp(1)));
+    assert_eq!(glass.shown, Some(1));
+    assert!(!glass.finish(&stamp(0), Some(2)) && !glass.finish(&stamp(1), None));
+    assert_eq!(glass.shown, Some(1));
+    assert!(!glass.want(&stamp(1)));
+}
