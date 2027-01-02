@@ -13,7 +13,7 @@ use std::hash::Hash;
 use std::sync::Arc;
 
 const MAX_CHIPS: usize = 9;
-const RADIUS_DIP: i32 = 12;
+pub(crate) const RADIUS_DIP: i32 = 12;
 const QUIET_DIP: i32 = 28;
 const CHIP_ICON_DIP: i32 = 16;
 const STACK_ICON_DIP: i32 = 18;

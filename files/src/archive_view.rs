@@ -1791,7 +1791,7 @@ impl Explorer {
             .width(DIALOG_WIDE.min(room))
             .horizontal_alignment(HorizontalAlignment::Center)
             .vertical_alignment(VerticalAlignment::Center)
-            .corner_radius(CornerRadius::uniform(MENU_RADIUS))
+            .corner_radius(radius(MENU_RADIUS))
             .border_thickness(Thickness::new(DIVIDER, DIVIDER, DIVIDER, DIVIDER))
             .border_brush_optional(muted)
             .background_optional(theme.map(Theme::surface))

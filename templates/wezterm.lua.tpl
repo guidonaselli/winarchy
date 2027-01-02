@@ -69,6 +69,7 @@ config.font_size = 12.0
 config.harfbuzz_features = { 'calt=1', 'clig=1', 'liga=1' }
 config.window_padding = { left = 12, right = 12, top = 10, bottom = 8 }
 config.window_background_opacity = {{computed.terminal_opacity}}
+config.win32_system_backdrop = '{{computed.terminal_backdrop}}'
 config.scrollback_lines = 10000
 config.hide_tab_bar_if_only_one_tab = true
 config.use_fancy_tab_bar = false

@@ -113,6 +113,7 @@ pub fn dc(hwnd: HWND) -> Option<HDC> {
 
 /// Suelta la superficie de una ventana que se oculta o se destruye.
 pub fn release(hwnd: HWND) {
+    crate::skin::release(hwnd);
     KEPT.with(|kept| kept.borrow_mut().remove(&(hwnd.0 as isize)));
 }
 

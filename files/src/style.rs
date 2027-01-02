@@ -1,4 +1,28 @@
 // Layout tokens: every spacing and size used by the views lives here; colors live in theme.json.
+use std::sync::atomic::{AtomicBool, Ordering};
+use windows_reactor::CornerRadius;
+
+static SQUARE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_square(square: bool) {
+    SQUARE.store(square, Ordering::Relaxed);
+}
+
+pub fn square() -> bool {
+    SQUARE.load(Ordering::Relaxed)
+}
+
+pub fn radius(base: f64) -> CornerRadius {
+    CornerRadius::uniform(if square() { 0.0 } else { base })
+}
+
+// a tab rounds only its top corners
+pub fn top_radius(base: f64) -> CornerRadius {
+    let base = if square() { 0.0 } else { base };
+    CornerRadius::new(base, base, 0.0, 0.0)
+}
+
+pub const FRAME_WIDTH: f64 = 2.0;
 pub const STACK_GAP: f64 = 8.0;
 pub const ROW_GAP: f64 = 6.0;
 pub const TIGHT_GAP: f64 = 2.0;

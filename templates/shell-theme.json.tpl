@@ -16,6 +16,7 @@
   "dock_icon": {{shell.dock_icon}},
   "dock_radius": {{shell.dock_radius}},
   "dock_gap": {{shell.dock_gap}},
+  "style": "{{computed.style}}",
   "position": "{{computed.bar_position}}",
   "dock": {{computed.dock}},
   "dock_float": {{computed.dock_float}},

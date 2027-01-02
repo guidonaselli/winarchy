@@ -886,3 +886,26 @@ fn a_frozen_per_monitor_wallpaper_gives_way_to_the_applied_one() {
     assert!(!replace_stale(&mut kept, Some(std::path::Path::new(r"C:\u\AppData\Roaming\Microsoft\Windows\Themes\TranscodedWallpaper"))));
     assert!(!replace_stale(&mut kept, None));
 }
+
+#[test]
+fn a_monitor_wallpaper_rewritten_in_place_changes_its_stamp() {
+    let path = std::env::temp_dir().join(format!("winarchy-stamp-{}", std::process::id()));
+    let file = std::fs::File::create(&path).unwrap();
+    let target = || [super::WallpaperTarget { rect: Default::default(), path: Some(path.clone()) }];
+    let before = super::monitor_stamps(&target());
+    file.set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
+    assert_ne!(super::monitor_stamps(&target()), before);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn the_glass_keeps_the_old_wallpaper_until_the_new_one_arrives() {
+    let stamp = |epoch| (std::path::PathBuf::new(), None, [0; 4], epoch);
+    let mut glass = super::Glass::<u8> { wanted: None, shown: None };
+    assert!(glass.want(&stamp(0)) && glass.finish(&stamp(0), Some(1)));
+    assert!(glass.want(&stamp(1)));
+    assert_eq!(glass.shown, Some(1));
+    assert!(!glass.finish(&stamp(0), Some(2)) && !glass.finish(&stamp(1), None));
+    assert_eq!(glass.shown, Some(1));
+    assert!(!glass.want(&stamp(1)));
+}

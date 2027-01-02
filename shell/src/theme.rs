@@ -35,6 +35,9 @@ pub struct Theme {
     pub dock_gap: i32,
     #[serde(default)]
     pub dock_opacity: Option<f32>,
+    // `terminal`, `glass`, `liquid-glass`, `retro`; otra cosa es el plano (island)
+    #[serde(default)]
+    pub style: String,
     #[serde(default = "on")]
     pub dock_motion: bool,
     #[serde(default = "one", deserialize_with = "factor")]
@@ -126,7 +129,7 @@ fn system_prefers_light() -> bool {
 }
 
 impl Theme {
-    fn dark() -> Self {
+    pub(crate) fn dark() -> Self {
         Theme {
             background: "#1a1b26".into(),
             opacity: 1.0,
@@ -147,6 +150,7 @@ impl Theme {
             dock_radius: d_radius(),
             dock_gap: d_gap(),
             dock_opacity: None,
+            style: String::new(),
             dock_motion: true,
             ui_density: 1.0,
             ui_radius: 1.0,

@@ -378,7 +378,7 @@ fn paint() {
     let sig = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (snap.volume, snap.online, snap.battery, snap.input, snap.notifications, (hh, mm, dd, mo, yy), (vis.to_bits(), slide, pos, hover_t.iter().map(|t| t.to_bits()).collect::<Vec<_>>(), shape.width, crate::tray::revision()), (lang() == Lang::Es, &theme.accent, &theme.background, &theme.foreground), KEY_FOCUS.load(Ordering::Relaxed)).hash(&mut h);
+        (snap.volume, snap.online, snap.battery, snap.input, snap.notifications, (hh, mm, dd, mo, yy), (vis.to_bits(), slide, pos, hover_t.iter().map(|t| t.to_bits()).collect::<Vec<_>>(), shape.width, crate::tray::revision()), (lang() == Lang::Es, &theme.accent, &theme.background, &theme.foreground, &theme.style, crate::skin::generation()), KEY_FOCUS.load(Ordering::Relaxed)).hash(&mut h);
         h.finish()
     };
     if with(|c| std::mem::replace(&mut c.sig, sig) == sig).unwrap_or(true) {
@@ -394,14 +394,21 @@ fn paint() {
             return;
         };
         let (w, h) = (shape.width, height);
-        let (bg, fg, accent) = (rgb(&theme.background), rgb(&theme.foreground), rgb(&theme.accent));
+        let (bg, fg) = (rgb(&theme.background), rgb(&theme.foreground));
         let st = style(&theme);
         if let Some(mut kept) = crate::surface::frame(hwnd, (w, h)) {
             let mem = kept.dc;
             let buf = kept.pixels();
-            fill_round_a(buf, w, h, R { x: 0, y: 0, w, h }, px(st.radius, scale), bg, st.opacity);
-            let edge = crate::theme::mix(fg, bg, 0.14);
-            crate::center_paint::Canvas { buf: &mut *buf, size: (w, h), scale, family: &theme.font_family }.ring(R { x: 0, y: 0, w, h }, px(st.radius, scale), scale.max(1.0), edge);
+            let skin = crate::skin::Skin::of(&theme, hwnd, R { x, y, w, h }, scale, if theme.dock_hide || theme.dock_auto { crate::skin::Backdrop::Reveal } else { crate::skin::Backdrop::Bar });
+            let radius = px(st.radius, scale);
+            fill_round_a(buf, w, h, R { x: 0, y: 0, w, h }, radius, bg, skin.alpha(st.opacity));
+            if skin.ring() {
+                let edge = crate::theme::mix(fg, bg, 0.14);
+                crate::center_paint::Canvas { buf: &mut *buf, size: (w, h), scale, family: &theme.font_family }.ring(R { x: 0, y: 0, w, h }, radius, scale.max(1.0), edge);
+            }
+            skin.finish(buf, w, (w, h), radius, scale);
+            let theme = skin.inked(theme, buf, w, (w, h));
+            let (fg, accent) = (rgb(&theme.foreground), rgb(&theme.accent));
             // el estado del sistema es un solo bloque: abre Quick Settings
             fill_round_a(buf, w, h, shape.status, px(11, scale), fg, 0.06);
             let parts = [(Part::News, shape.news), (Part::Status, shape.status), (Part::Clock, shape.clock), (Part::Desktop, shape.desktop), (Part::Chevron, shape.chevron)].into_iter().chain(shape.tray.iter().enumerate().map(|(i, r)| (Part::Tray(i), *r)));

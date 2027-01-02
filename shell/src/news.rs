@@ -153,7 +153,10 @@ impl Panel {
         let Some(surface) = self.surface.as_mut() else { return };
         let wanted = photos(&self.scene, &self.data, self.ui.scroll).into_iter().map(|(_, file, at)| (center_images::Source::File(file), at.w, at.h));
         NEWS.want(wanted.collect(), decoded);
-        render(surface.pixels(), &self.scene, &self.data, &self.ui, &self.motion, &Look { size, theme: &self.theme, scale: self.scale });
+        let skin = unsafe { crate::skin::Skin::of(&self.theme, self.hwnd, self.rect, self.scale, crate::skin::Backdrop::Popup) };
+        let theme = Theme { dock_opacity: Some(skin.alpha(crate::dock::style(&self.theme).opacity)), ..self.theme.clone() };
+        render(surface.pixels(), &self.scene, &self.data, &self.ui, &self.motion, &Look { size, theme: &theme, scale: self.scale });
+        skin.finish(surface.pixels(), size.0, size, crate::layout::px(crate::news_view::RADIUS_DIP, self.scale), self.scale);
     }
 
     fn settled(&self) -> bool {

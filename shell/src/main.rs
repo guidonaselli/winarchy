@@ -53,6 +53,7 @@ mod theme;
 mod tune;
 mod toast_activation;
 mod tray;
+mod skin;
 mod start;
 mod switcher;
 mod start_model;
@@ -735,7 +736,13 @@ fn fill_shape(pixels: &mut [u32], stride: i32, rows: i32, r: R, col: (u8, u8, u8
             let cov = coverage((x - r.x) as f32 + 0.5, (y - r.y) as f32 + 0.5);
             if cov > 0.0 {
                 let mix = |b: u8, c: u8| (b as f32 * (1.0 - cov) + c as f32 * cov) as u32;
-                pixels[(y * stride + x) as usize] = 0xFF00_0000 | mix(base.0, col.0) << 16 | mix(base.1, col.1) << 8 | mix(base.2, col.2);
+                let pixel = &mut pixels[(y * stride + x) as usize];
+                // sobre vidrio el fondo no es `base`: la forma se compone sobre lo que haya
+                if *pixel >> 24 < 255 {
+                    dock::blend(pixel, dock::premul(col, cov));
+                } else {
+                    *pixel = 0xFF00_0000 | mix(base.0, col.0) << 16 | mix(base.1, col.1) << 8 | mix(base.2, col.2);
+                }
             }
         }
     }
@@ -775,7 +782,8 @@ unsafe fn render_pill(pill: HWND) {
     let clock_text = format!("{:02}:{:02}", t.wHour, t.wMinute);
     let bar_h = layout::bar_h(scale);
     let flip = theme.position == "bottom";
-    let themed = |size: i32, weight: i32| Font { family: &theme.font_family, px: px(size, scale), weight };
+    let family = theme.font_family.clone();
+    let themed = |size: i32, weight: i32| Font { family: &family, px: px(size, scale), weight };
     let font = themed(theme.font_size, text::BOLD);
     let small = themed((theme.font_size - 2).max(9), text::REGULAR);
     let glyphs = Font { family: "Segoe MDL2 Assets", px: px(14, scale), weight: text::REGULAR };
@@ -877,15 +885,26 @@ unsafe fn render_pill(pill: HWND) {
     }
 
     let bg = rgb(&theme.background);
-    let (fg, accent, muted) = (rgb(&theme.foreground), rgb(&theme.accent), rgb(&theme.muted));
     let rad = layout::corner(scale, height) as f32;
     let mask: Vec<f32> = (0..height * width).map(|i| layout::notch_coverage((i % width) as f32 + 0.5, (i / width) as f32 + 0.5, width as f32, height as f32, rad, flip)).collect();
     let premul = |c: u8, a: f32| (c as f32 * a) as u32;
+    let (x, y) = (mon.left + (mon.right - mon.left - width) / 2, if flip { mon.bottom - height } else { mon.top });
+    let (reach_w, reach_h) = (px(PILL_MAX_W, scale), (mon.bottom - mon.top) * 3 / 4);
+    let area = R { x: mon.left + (mon.right - mon.left - reach_w) / 2, y: if flip { mon.bottom - reach_h } else { mon.top }, w: reach_w, h: reach_h };
+    let skin = skin::Skin::of(&theme, pill, area, scale, skin::Backdrop::Bar).place(x, y);
+    let body = skin.alpha(1.0);
     for (row, cover) in pixels.chunks_mut(stride as usize).zip(mask.chunks(width as usize)) {
         for (p, a) in row.iter_mut().zip(cover) {
-            *p = ((*a * 255.0) as u32) << 24 | premul(bg.0, *a) << 16 | premul(bg.1, *a) << 8 | premul(bg.2, *a);
+            let a = *a * body;
+            *p = ((a * 255.0) as u32) << 24 | premul(bg.0, a) << 16 | premul(bg.1, a) << 8 | premul(bg.2, a);
         }
     }
+    skin.finish(pixels, stride, (width, height), rad as i32, scale);
+    let theme = skin.inked(theme, pixels, stride, (width, height));
+    let bg = rgb(&theme.background);
+    let (fg, accent, muted) = (rgb(&theme.foreground), rgb(&theme.accent), rgb(&theme.muted));
+    let fade = with(|s| s.fade);
+    let plate = (fade < 1.0 && panel.is_some()).then(|| pixels.to_vec());
     for d in &lay.dots {
         if d.focused {
             let r = lay.place(d.r);
@@ -1055,8 +1074,7 @@ unsafe fn render_pill(pill: HWND) {
         }
         draw_text(pixels, canvas, small, &p.notes, lay.place(pr.notes), muted, DT_VCENTER);
     }
-    let fade = with(|s| s.fade);
-    if fade < 1.0 && panel.is_some() {
+    if let Some(plate) = &plate {
         let (y0, y1) = if flip { (0, height - bar_h) } else { (bar_h, height) };
         let span = (y1 - y0).max(1) as f32;
         for y in y0.max(0)..y1.max(0) {
@@ -1066,7 +1084,7 @@ unsafe fn render_pill(pill: HWND) {
             for x in 0..width {
                 let i = (y * stride + x) as usize;
                 if mask[(y * width + x) as usize] >= 1.0 {
-                    pixels[i] = layout::blend_toward(pixels[i], bg, f);
+                    pixels[i] = layout::blend_toward(pixels[i], plate[i], f);
                 }
             }
         }
@@ -1370,7 +1388,9 @@ unsafe fn tick_inner() {
         // otras ventanas topmost (overlays) nos pasan por encima: se reafirma el orden.
         let _ = SetWindowPos(pill, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
-    let relabel = i18n::refresh(HOST.get().map(|h| h.root.as_path()));
+    // mismo camino que el idioma: releer el theme repinta todas las superficies
+    let backdrop = skin::wallpaper_changed(&with(|s| s.theme.clone()));
+    let relabel = i18n::refresh(HOST.get().map(|h| h.root.as_path())) | backdrop;
     let reloaded = with(|s| {
         if relabel {
             s.theme_mtime = None;
@@ -1401,7 +1421,7 @@ unsafe fn tick_inner() {
     let minute = GetLocalTime().wMinute;
     let fm = home_monitor();
     let moved = with(|s| (fm.left, fm.top) != (s.pill_mon.left, s.pill_mon.top));
-    if moved || reloaded.is_some() {
+    if moved || (reloaded.is_some() && !backdrop) {
         close_weather();
     }
     weather_flyout::refresh();

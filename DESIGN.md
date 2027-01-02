@@ -10,13 +10,26 @@ Winarchy tiene que sentirse **otra cosa** que Windows de fábrica: una sola supe
 5. **Cero sorpresa del sistema.** Lo que Windows hacía y Winarchy reemplaza (menús, OSD, notificaciones, Inicio, bandeja) no puede degradarse a una versión sin theme ni quedar a medias.
 
 ## Tokens
-- **Color** (`shell/src/theme.rs`): `background`, `foreground`, `accent`, `urgent`, `muted`, más `opacity`. `warning` es opcional (sale de `color3`); un `theme.json` sin esa clave usa ámbar. Derivados en el motor de themes: `accent_ui`, `urgent_ui`, `on_accent`, y para texto `ui.muted` y `ui.accent` (4.5:1 sobre `background` y `color0`), que usan AHK, Flow y las demás plantillas. El resaltado de una fila sale de `theme::highlight`: acento hasta el 30 %, menos si el texto dejaría de llegar a 4.5:1. 24 themes en `themes/`. Al cargar el theme, la shell acerca `muted` a blanco o negro hasta 4.5:1 sobre `background`; un `muted` puesto en `user.json` queda tal cual.
+- **Color** (`shell/src/theme.rs`): `background`, `foreground`, `accent`, `urgent`, `muted`, más `opacity`. `warning` es opcional (sale de `color3`); un `theme.json` sin esa clave usa ámbar. Derivados en el motor de themes: `accent_ui`, `urgent_ui`, `on_accent`, y para texto `ui.muted` y `ui.accent` (4.5:1 sobre `background` y `color0`), que usan AHK, Flow y las demás plantillas. El resaltado de una fila sale de `theme::highlight`: acento hasta el 30 %, menos si el texto dejaría de llegar a 4.5:1. 34 themes en `themes/`. Al cargar el theme, la shell acerca `muted` a blanco o negro hasta 4.5:1 sobre `background`; un `muted` puesto en `user.json` queda tal cual.
 - **Fuente:** `font_family` del theme (por defecto `JetBrainsMono NF`) para todo el texto, peso `text::BOLD` en etiquetas del dock y menús, `text::REGULAR` en texto corrido. Íconos: `Segoe Fluent Icons` en el dock, el cluster y los paneles de notificaciones (el del reloj) y de noticias; la bandeja, Inicio, el menú general, la isla y los toasts siguen en `Segoe MDL2 Assets`.
 - **Radios (DIP):** isla 14, menús y paneles 12, celdas y filas 8–10, riel de deslizador 3. El dock usa `dock_radius` (16, rango 0–24).
 - **Espaciado (DIP):** relleno de panel 6, relleno horizontal de fila 14, fila de menú 32, ancho de menú 150 a 360 (lo que no entra termina en «…»), celda de dock 42 (ícono por defecto 28), separación de dock 4 (0–12), ancho de panel de la isla 300. Constantes en `layout.rs`, `dock.rs`, `start.rs`, `tray_flyout.rs`, `weather_flyout.rs`, `menu.rs`.
 - **Borde del dock y del cluster:** hairline `mix(foreground, background, 0.14)`, sin sombra. Es decorativo y queda exento del 3:1 de contornos: la superficie se identifica por su relleno.
 - **Escala:** todo pasa por `layout::px(dip, scale)`; nada de píxeles sueltos.
 - **Ajustes del usuario** (`config/shell/user.json`, `shell/src/tune.rs`): `ui_density`, `ui_radius` y `ui_motion` son factores sobre las medidas de arriba. Una fila o separación nueva pasa por `tune::space`, un radio por `fill_round_a`, `tune::corner` o, si la forma no es una pastilla, `tune::radius`, y una duración por `dock::approach` o `tune::ms`.
+
+## Estilos
+`winarchy style <nombre>` (`state/style`) es independiente de la paleta: cualquier theme se combina con cualquier estilo. En la shell pasa por `skin::Skin`, que toma cada superficie después de pintar su fondo.
+
+| Estilo | Shell | Terminal y Files |
+|---|---|---|
+| `island` (default) | Plano, radios de arriba y hairline | Casi opaco |
+| `terminal` | Radios 0, opaco, marco de 2 px en acento | Files: radios 0 y marco en acento |
+| `glass` | Esmerilado teñido; la densidad sube hasta que el texto llega a contraste | WezTerm y Files con Acrylic |
+| `liquid-glass` | Isla, dock y cluster claros (refracción, brillo, tinta según lo de atrás); menús y paneles esmerilados | Ídem, más translúcido |
+| `retro` | Radios 0, opaco, bisel y franja de acento; nombre y dibujo propios | Files: radios 0 y marco |
+
+El fondo del vidrio es una foto de lo que va a tapar, tomada con la superficie oculta (menús, paneles, dock y cluster que se esconden); la isla y las barras siempre visibles usan el wallpaper: no hay captura continua. El conmutador de ventanas y la miniatura del dock llevan solo el marco del estilo, porque las miniaturas DWM piden una ventana opaca. Los controles de WinUI de Files conservan sus esquinas.
 
 ## Superficies
 | Superficie | Qué es | Archivo |

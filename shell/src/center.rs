@@ -108,8 +108,11 @@ impl Panel {
             self.surface = unsafe { Surface::new(size) };
         }
         let Some(surface) = self.surface.as_mut() else { return };
-        let look = Look { size, theme: &self.theme, scale: self.scale };
+        let skin = unsafe { crate::skin::Skin::of(&self.theme, self.hwnd, self.rect, self.scale, crate::skin::Backdrop::Popup) };
+        let theme = Theme { dock_opacity: Some(skin.alpha(crate::dock::style(&self.theme).opacity)), ..self.theme.clone() };
+        let look = Look { size, theme: &theme, scale: self.scale };
         render(surface.pixels(), &self.scene, &self.data, &self.ui, &self.motion, &look, &images::cached);
+        skin.finish(surface.pixels(), size.0, size, crate::layout::px(crate::center_view::RADIUS_DIP, self.scale), self.scale);
     }
 
     fn settled(&self) -> bool {

@@ -267,7 +267,7 @@ fn theme_render_key(theme: &Theme) -> u64 {
     use std::hash::{Hash, Hasher};
     let visual = style(theme);
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (&theme.background, &theme.foreground, &theme.accent, &theme.muted, &theme.font_family, theme.font_size, visual.radius, visual.opacity.to_bits(), theme.ui_radius.to_bits()).hash(&mut h);
+    (&theme.background, &theme.foreground, &theme.accent, &theme.muted, &theme.font_family, theme.font_size, visual.radius, visual.opacity.to_bits(), theme.ui_radius.to_bits(), &theme.style, crate::skin::generation()).hash(&mut h);
     h.finish()
 }
 
@@ -303,7 +303,9 @@ fn paint() {
             if let Some(mut kept) = crate::surface::frame(hwnd, (w, h)) {
                 let mem = kept.dc;
                 let buf = kept.pixels();
-                fill_round_a(buf, w, h, R { x: 0, y: 0, w, h }, px(st.radius.max(10), scale), bg, st.opacity);
+                let skin = crate::skin::Skin::of(&theme, hwnd, R { x, y, w, h }, scale, crate::skin::Backdrop::Popup);
+                fill_round_a(buf, w, h, R { x: 0, y: 0, w, h }, px(st.radius.max(10), scale), bg, skin.alpha(st.opacity));
+                skin.finish(buf, w, (w, h), px(st.radius.max(10), scale), scale);
                 let side = px(ICON_DIP, scale);
                 for (i, (icon, cell)) in icons.iter().zip(&g.cells).enumerate() {
                     let t = hover_t.get(i).copied().unwrap_or(0.0);

@@ -1839,7 +1839,7 @@ WinarchyText(text) {
     static es := Map(
         'The bar keeps crashing; pausing relaunches for 10 min. Run: winarchy doctor', 'La barra se cierra una y otra vez; no se relanza por 10 minutos. Ejecutá: winarchy doctor', 'The shell keeps crashing; relaunch paused. Run: winarchy doctor', 'La shell se cierra una y otra vez; no se relanza más. Ejecutá: winarchy doctor', 'The shell is hung and could not be stopped; relaunch paused. Run: winarchy doctor', 'La shell se colgó y no se pudo cerrar; no se relanza. Ejecutá: winarchy doctor',
         'News', 'Noticias', 'news panel (native shell)', 'Panel de noticias (shell nativa)', 'News needs the native bar', 'Las noticias necesitan la barra nativa',
-        'System tray', 'Bandeja del sistema', 'Apps', 'Aplicaciones', 'Files', 'Archivos', 'Themes', 'Temas', 'Appearance', 'Apariencia',
+        'System tray', 'Bandeja del sistema', 'Apps', 'Aplicaciones', 'Files', 'Archivos', 'Themes', 'Temas', 'Appearance', 'Apariencia', 'Style', 'Estilo',
         'Capture', 'Capturas', 'Tiling', 'Mosaico', 'Bar', 'Barra', 'Coding agent', 'Agente de código',
         'Keybindings', 'Atajos de teclado', 'Reload stack', 'Recargar entorno',
         'Stay awake', 'Mantener activo', 'On', 'Activado', 'Off', 'Desactivado', 'Doctor', 'Diagnóstico',
@@ -1995,7 +1995,8 @@ WinarchyMenuItemsWithUser() {
 WinarchyAppearanceItems() {
     return [
         {text:'Choose theme',     hint:'SUPER+Ctrl+T', sub: ThemeItems()},
-        {text:'Choose wallpaper', hint:'SUPER+Ctrl+W', sub: WallpaperItems()} ]
+        {text:'Choose wallpaper', hint:'SUPER+Ctrl+W', sub: WallpaperItems()},
+        {text:'Style', sub: StyleItems()} ]
 }
 
 ; --- Menu: theme and wallpaper pickers ------------------------------------------
@@ -2007,6 +2008,14 @@ CurrentThemeName() {
 ; make: comando que genera la vista previa cuando falta.
 PickerItem(name, current, pic, make, command, source := '') {
     return {text: name, hint: current ? 'Active' : '', current: current, pic: pic, make: make, source: source, action: (*) => Winarchy(command)}
+}
+
+StyleItems() {
+    current := 'island', items := []
+    try current := Trim(FileRead(StateDir '\style', 'UTF-8'), ' `t`r`n')
+    for pair in [['island', 'Island'], ['terminal', 'Terminal'], ['glass', 'Glass'], ['liquid-glass', 'Liquid Glass'], ['retro', 'Retro']]
+        items.Push({text: pair[2], hint: pair[1] = current ? 'Active' : '', current: pair[1] = current, action: ((cmd, *) => Winarchy(cmd)).Bind('style ' pair[1])})
+    return items
 }
 
 ThemeItems() {

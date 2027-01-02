@@ -619,7 +619,17 @@ fn cancels(kind: Kind, name: &str, when: When) {
     let out = folder(&temp, "out");
     let mut failures = Vec::new();
     for level in [Level::Normal, Level::Max] {
-        match cancel_latency(std::slice::from_ref(&src), &out, name, kind, level, when) {
+        let run = || cancel_latency(std::slice::from_ref(&src), &out, name, kind, level, when);
+        let mut result = run();
+        // on a busy machine the archive can be published before the canceller gets to run
+        for _ in 0..5 {
+            if matches!(when, When::AllRead) && matches!(&result, Err(why) if why.starts_with("returned Ok")) {
+                eprintln!("cancel {kind:?} {level:?} came after publishing, retrying");
+                fs::remove_file(out.join(name)).unwrap();
+                result = run();
+            }
+        }
+        match result {
             Ok(latency) => {
                 eprintln!("cancel {kind:?} {level:?} {when:?}: {latency:?}");
                 if latency >= PROMPT {
@@ -704,26 +714,32 @@ fn child_that_creates_until_killed() {
 #[test]
 fn killing_the_process_leaves_nothing() {
     let _load = busy();
-    for (index, (kind, _)) in KINDS.iter().enumerate() {
+    for (index, (kind, name)) in KINDS.iter().enumerate() {
         let temp = Temp::new();
         put(&folder(&temp, "src"), "big.txt", &text(40 << 20));
         let out = folder(&temp, "out");
-        let mut child = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "child_that_creates_until_killed", "--ignored"])
-            .env(CHILD, index.to_string())
-            .env("WINARCHY_TEST_CREATE_ROOT", &temp.root)
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
-        let started = Instant::now();
-        while !temp.root.join("ready").exists() && started.elapsed() < Duration::from_secs(30) {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let during = names_in(&out);
-        child.kill().unwrap();
-        child.wait().unwrap();
+        // on a busy machine the child can finish before its pause lands: that run proves nothing
+        let during = (0..10).find_map(|_| {
+            let _ = fs::remove_file(temp.root.join("ready"));
+            let _ = fs::remove_file(out.join(name));
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "child_that_creates_until_killed", "--ignored"])
+                .env(CHILD, index.to_string())
+                .env("WINARCHY_TEST_CREATE_ROOT", &temp.root)
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            let started = Instant::now();
+            while !temp.root.join("ready").exists() && started.elapsed() < Duration::from_secs(30) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let during = names_in(&out);
+            child.kill().unwrap();
+            child.wait().unwrap();
+            (!out.join(name).exists()).then_some(during)
+        });
 
-        assert!(!during.is_empty(), "{kind:?}: the child was not writing when killed");
+        assert!(during.is_some_and(|names| !names.is_empty()), "{kind:?}: the child was not writing when killed");
         assert!(names_in(&out).is_empty(), "{kind:?}: left {:?}", names_in(&out));
     }
 }

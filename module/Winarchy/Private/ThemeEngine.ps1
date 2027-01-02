@@ -24,6 +24,30 @@ $script:ThemeDefaults = @{
     shell = @{ ui_radius = 1; ui_density = 1; ui_motion = 1; dock_icon = 28; dock_radius = 16; dock_gap = 4 }
 }
 
+$script:WinarchyStyles = 'island', 'terminal', 'glass', 'liquid-glass', 'retro'
+
+function Get-WinarchyStyle {
+    $file = Join-Path (Get-WinarchyStateDir) 'style'
+    $value = if (Test-Path $file) { "$(Get-Content $file -Raw)".Trim() }
+    if ($value -in $script:WinarchyStyles) { $value } else { 'island' }
+}
+
+function Set-WinarchyStyle {
+    <# El estilo es independiente de la paleta: se guarda aparte y se re-renderiza el theme activo. #>
+    param([Parameter(Mandatory)][string]$Name)
+    if ($Name -notin $script:WinarchyStyles) { throw "Usage: winarchy style [$($script:WinarchyStyles -join '|')]" }
+    $file = Join-Path (Get-WinarchyStateDir) 'style'
+    $previous = Get-WinarchyStyle
+    Set-WinarchyFileAtomic -Path $file -Value $Name.ToLower()
+    $theme = Get-WinarchyCurrentTheme
+    if (-not $theme) { return }
+    try { Set-WinarchyTheme -Name $theme -KeepRunning }
+    catch {
+        Set-WinarchyFileAtomic -Path $file -Value $previous
+        throw
+    }
+}
+
 function Get-WinarchyThemesDir { Join-Path (Get-WinarchyRoot) 'themes' }
 
 function Get-WinarchyThemes {
@@ -178,8 +202,11 @@ function Build-WinarchyThemeContext {
     $ctx['computed.hide_native'] = if ($dockOn -and (Test-WinarchyTaskbarHidden)) { 'true' } else { 'false' }
     $ctx['computed.work_top'] = $offset.Top
     $ctx['computed.work_bottom'] = $offset.Bottom
-    # La traslucidez sobre fondo claro degrada la legibilidad: solo los themes oscuros.
-    $ctx['computed.terminal_opacity'] = if ($Theme['mode'] -eq 'light') { '1.0' } else { '0.95' }
+    $ctx['computed.style'] = Get-WinarchyStyle
+    $glass = $ctx['computed.style'] -in 'glass', 'liquid-glass'
+    # La traslucidez sobre fondo claro degrada la legibilidad: sin vidrio, solo los themes oscuros.
+    $ctx['computed.terminal_opacity'] = if ($Theme['mode'] -eq 'light') { if ($glass) { '0.85' } else { '1.0' } } else { if ($glass) { '0.70' } else { '0.95' } }
+    $ctx['computed.terminal_backdrop'] = if ($glass) { 'Acrylic' } else { 'Auto' }
     # auto-accent puede traer un accent tan oscuro (o claro) como el background:
     # accent_ui es el accent corregido para usarse como texto/superficie dentro de
     # apps con fondo del theme, y on_accent el texto legible sobre ese accent_ui.

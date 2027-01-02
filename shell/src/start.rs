@@ -671,7 +671,9 @@ fn paint() {
         if let Some(mut kept) = crate::surface::frame(hwnd, (w, h)) {
             let mem = kept.dc;
             let buf = kept.pixels();
-            fill_round_a(buf, w, h, R { x: 0, y: 0, w, h }, px(st.radius.max(12), scale), bg, st.opacity);
+            let skin = crate::skin::Skin::of(&theme, hwnd, R { x: pos.0, y: pos.1, w, h }, scale, crate::skin::Backdrop::Popup);
+            fill_round_a(buf, w, h, R { x: 0, y: 0, w, h }, px(st.radius.max(12), scale), bg, skin.alpha(st.opacity));
+            skin.finish(buf, w, (w, h), px(st.radius.max(12), scale), scale);
             let pad_text = px(12, scale);
             let shade = |buf: &mut [u32], r: R, alpha: f32| fill_round_a(buf, w, h, r, px(8, scale), fg, alpha);
 

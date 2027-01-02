@@ -787,12 +787,144 @@ unsafe fn paint_background(dc: HDC, clip: RECT) {
                 Vec::new(),
             )
         });
+    paint_frames(dc, clip, desktop, color, position, frames);
+}
+
+unsafe fn paint_frames(dc: HDC, clip: RECT, desktop: RECT, color: COLORREF, position: WallpaperPosition, frames: Vec<(RECT, Option<Arc<Image>>)>) {
     let brush = CreateSolidBrush(color);
     let _ = FillRect(dc, &clip, brush);
     let _ = DeleteObject(brush);
     for (monitor, image) in frames {
         if let Some(image) = image {
             draw_frame(dc, desktop, monitor, &image, position);
+        }
+    }
+}
+
+/// Pinta en `dc` el wallpaper que queda detrás de `area` (coordenadas de pantalla).
+pub unsafe fn paint_wallpaper(dc: HDC, area: crate::layout::R) -> bool {
+    let Some(desktop) = STATE.with(|state| state.borrow().as_ref().map(|state| state.rect)) else {
+        return paint_without_desktop(dc, area);
+    };
+    let mut previous = POINT::default();
+    let _ = SetViewportOrgEx(dc, desktop.left - area.x, desktop.top - area.y, Some(&mut previous));
+    paint_background(dc, clip_of(desktop, area));
+    let _ = SetViewportOrgEx(dc, previous.x, previous.y, None);
+    true
+}
+
+fn clip_of(desktop: RECT, area: crate::layout::R) -> RECT {
+    RECT { left: area.x - desktop.left, top: area.y - desktop.top, right: area.x - desktop.left + area.w, bottom: area.y - desktop.top + area.h }
+}
+
+pub unsafe fn wallpaper_stamp() -> (PathBuf, Option<std::time::SystemTime>) {
+    let path = wallpaper_path().unwrap_or_default();
+    let modified = path.metadata().and_then(|m| m.modified()).ok();
+    (path, modified)
+}
+
+// el último número cambia cuando el vigilante ve otro fondo en algún monitor
+type Stamp = (PathBuf, Option<std::time::SystemTime>, [i32; 4], u64);
+type Decoded = (Vec<Frame>, COLORREF, WallpaperPosition);
+
+// Lo decodificado se sigue mostrando mientras llega lo nuevo, para que el vidrio no parpadee; un fallo no se reintenta.
+struct Glass<T> {
+    wanted: Option<Stamp>,
+    shown: Option<T>,
+}
+
+impl<T> Glass<T> {
+    fn want(&mut self, stamp: &Stamp) -> bool {
+        let new = self.wanted.as_ref() != Some(stamp);
+        if new {
+            self.wanted = Some(stamp.clone());
+        }
+        new
+    }
+
+    fn finish(&mut self, stamp: &Stamp, decoded: Option<T>) -> bool {
+        match decoded.filter(|_| self.wanted.as_ref() == Some(stamp)) {
+            Some(decoded) => {
+                self.shown = Some(decoded);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+static DECODED: std::sync::Mutex<Glass<Decoded>> = std::sync::Mutex::new(Glass { wanted: None, shown: None });
+static EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+// Con Explorer no hay escritorio propio y PaintDesktop no pinta en memoria; decodificar llama a Explorer por COM, así que va en otro hilo.
+unsafe fn paint_without_desktop(dc: HDC, area: crate::layout::R) -> bool {
+    static WATCH: std::sync::Once = std::sync::Once::new();
+    WATCH.call_once(|| drop(std::thread::spawn(watch_monitors)));
+    let (path, modified) = wallpaper_stamp();
+    let rect = desktop_rect();
+    let stamp: Stamp = (path, modified, [rect.left, rect.top, rect.right, rect.bottom], EPOCH.load(std::sync::atomic::Ordering::Relaxed));
+    let Ok(mut cache) = DECODED.lock() else {
+        return false;
+    };
+    if cache.want(&stamp) {
+        let color = GetSysColor(COLOR_DESKTOP);
+        std::thread::spawn(move || decode_for_glass(stamp, color));
+    }
+    let Some((frames, color, position)) = &cache.shown else {
+        return false;
+    };
+    let mut previous = POINT::default();
+    let _ = SetViewportOrgEx(dc, rect.left - area.x, rect.top - area.y, Some(&mut previous));
+    paint_frames(dc, clip_of(rect, area), rect, *color, *position, frames.iter().map(|f| (f.rect, f.image.clone())).collect());
+    let _ = SetViewportOrgEx(dc, previous.x, previous.y, None);
+    true
+}
+
+type MonitorStamp = ([i32; 4], Option<PathBuf>, Option<std::time::SystemTime>);
+
+fn monitor_stamps(targets: &[WallpaperTarget]) -> Vec<MonitorStamp> {
+    targets
+        .iter()
+        .map(|t| {
+            let modified = t.path.as_ref().and_then(|path| path.metadata().and_then(|m| m.modified()).ok());
+            ([t.rect.left, t.rect.top, t.rect.right, t.rect.bottom], t.path.clone(), modified)
+        })
+        .collect()
+}
+
+// El fondo de un monitor secundario no mueve el sello del principal, y solo Explorer lo sabe.
+fn watch_monitors() {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let mut seen = None;
+        loop {
+            if let Some((targets, color, position)) = crate::skin::glass_in_use().then(|| desktop_wallpapers()).flatten() {
+                let now = (monitor_stamps(&targets), color.0, position);
+                if seen.as_ref().is_some_and(|before| *before != now) {
+                    EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    crate::skin::forget();
+                }
+                seen = Some(now);
+            }
+            std::thread::sleep(Duration::from_secs(5));
+        }
+    }
+}
+
+fn decode_for_glass(stamp: Stamp, color: u32) {
+    unsafe {
+        let com = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        let [left, top, right, bottom] = stamp.2;
+        let path = Some(stamp.0.clone()).filter(|path| !path.as_os_str().is_empty());
+        let request = DecodeRequest { generation: 0, path, rect: RECT { left, top, right, bottom }, color: COLORREF(color) };
+        let decoded = CoCreateInstance::<_, IWICImagingFactory>(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+            .ok()
+            .and_then(|factory| decode_targets(&factory, request, std::path::Path::new("")).ok());
+        if DECODED.lock().is_ok_and(|mut cache| cache.finish(&stamp, decoded)) {
+            crate::skin::forget();
+        }
+        if com {
+            CoUninitialize();
         }
     }
 }
@@ -828,6 +960,9 @@ unsafe fn draw_frame(
         },
         ..Default::default()
     };
+    // the default mode ANDs the dropped pixels together and breaks colors when shrinking
+    SetStretchBltMode(dc, HALFTONE);
+    let _ = SetBrushOrgEx(dc, 0, 0, None);
     let _ = StretchDIBits(
         dc,
         layout.destination.left,
@@ -901,6 +1036,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                 changed
             });
             if changed {
+                crate::skin::forget();
                 let _ = RedrawWindow(
                     hwnd,
                     None,

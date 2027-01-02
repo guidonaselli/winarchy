@@ -11,7 +11,9 @@ fn sample() -> (Weather, Forecast) {
 fn picture(v: &View, theme: &Theme, scale: f32, max_h: i32) -> (Vec<u32>, (i32, i32)) {
     let s = slots(v, theme.font_size, scale, max_h);
     let mut buf = vec![0u32; (s.size.0 * s.size.1) as usize];
-    draw(&mut buf, v, &s, theme, scale);
+    let area = R { x: 0, y: 0, w: s.size.0, h: s.size.1 };
+    let skin = unsafe { crate::skin::Skin::of(theme, Default::default(), area, scale, crate::skin::Backdrop::Popup) };
+    draw(&mut buf, v, &s, theme, scale, &skin);
     (buf, s.size)
 }
 

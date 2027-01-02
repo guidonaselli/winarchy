@@ -25,6 +25,8 @@ function Show-WinarchyHelp {
     theme gallery             Theme picker with previews (Winarchy menu)
     theme add <git-url> [name]  Install a theme from a repository
     theme new <name> [from]     Copy a theme (the active one) to edit it
+    style [name]              Look of shell, terminal and Files: island terminal glass liquid-glass retro
+                              (glass ones use the GPU more; no arg: show current)
     files [folder]              Open the Rust file manager
     clean                       Open FluentCleaner (offers to install it)
     disk                        Open WinDirStat, disk space analyzer (offers to install it)
@@ -151,6 +153,11 @@ function Invoke-Winarchy {
                 }
                 default { throw "Unknown subcommand: theme $sub (set|next|list|preview|gallery|add|new)" }
             }
+        }
+        'style' {
+            if ($rest.Count -lt 1) { Write-WinarchyInfo "Style: $(Get-WinarchyStyle)"; break }
+            Set-WinarchyStyle -Name $rest[0].ToLower()
+            Write-WinarchyOk "Style: $($rest[0].ToLower())"
         }
         'update' {
             if ($rest | Where-Object { $_ -notin '--core', '-core', '--self', '-self', '--all', '-all' }) { throw 'Usage: winarchy update [--all | --core | --self]' }

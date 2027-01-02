@@ -299,7 +299,9 @@ fn render(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, theme: &Theme, scale: f32,
         let Some(mut kept) = crate::surface::frame(hwnd, (w, h)) else { return false };
         let mem = kept.dc;
         let buf = kept.pixels();
-        fill_round_a(buf, w, h, R { x: 0, y: 0, w, h }, px(12, scale), rgb(&theme.background), BACKGROUND_ALPHA);
+        let skin = crate::skin::Skin::of(theme, hwnd, R { x, y, w, h }, scale, crate::skin::Backdrop::Popup);
+        fill_round_a(buf, w, h, R { x: 0, y: 0, w, h }, px(12, scale), rgb(&theme.background), skin.alpha(BACKGROUND_ALPHA));
+        skin.finish(buf, w, (w, h), px(12, scale), scale);
         fill_round_a(buf, w, h, R { x: 0, y: 0, w: px(4, scale), h }, px(2, scale), rgb(&theme.accent), 1.0);
         let icon_rect = R { x: px(18, scale), y: px(18, scale), w: px(36, scale), h: px(36, scale) };
         if !request.title.is_empty() {

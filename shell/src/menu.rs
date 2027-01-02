@@ -218,10 +218,11 @@ fn progress(s: &St) -> f32 {
     if s.animate { (s.born.elapsed().as_secs_f32() * 1000.0 / crate::tune::ms(crate::tune::OPEN_MS)).min(1.0) } else { 1.0 }
 }
 
-unsafe fn compose(buf: &mut [u32], w: i32, h: i32, header: &Option<String>, rows: &[Row], hover: Option<usize>, pressed: bool, theme: &Theme, scale: f32) {
+unsafe fn compose(buf: &mut [u32], w: i32, h: i32, header: &Option<String>, rows: &[Row], hover: Option<usize>, pressed: bool, theme: &Theme, scale: f32, skin: &crate::skin::Skin) {
     buf.fill(0);
     let (bg, fg, accent) = (rgb(&theme.background), rgb(&theme.foreground), rgb(&theme.accent));
-    fill_round_a(buf, w, h, R { x: 0, y: 0, w, h }, px(12, scale), bg, 0.97);
+    fill_round_a(buf, w, h, R { x: 0, y: 0, w, h }, px(12, scale), bg, skin.alpha(0.97));
+    skin.finish(buf, w, (w, h), px(12, scale), scale);
     let (pad, padx) = (pad(scale), px(14, scale));
     let top = pad + header_h(header, scale);
     let tops = tops(rows, scale);
@@ -312,7 +313,9 @@ unsafe fn paint() {
     let focus = hover.map(|i| i.to_string());
     crate::accessibility::publish(hwnd, A11Y_LABEL, (w, h), accessible_nodes(&header, &rows, w, scale), focus.as_deref());
     let Some(mut kept) = crate::surface::frame(hwnd, (w, h)) else { return };
-    compose(kept.pixels(), w, h, &header, &rows, hover, pressed.is_some(), &theme, scale);
+    let pos = ST.with(|s| s.borrow().as_ref().map_or((0, 0), |s| s.pos));
+    let skin = crate::skin::Skin::of(&theme, hwnd, R { x: pos.0, y: pos.1, w, h }, scale, crate::skin::Backdrop::Popup);
+    compose(kept.pixels(), w, h, &header, &rows, hover, pressed.is_some(), &theme, scale, &skin);
     drop(kept);
     present();
 }
@@ -787,7 +790,8 @@ mod tests {
         let scale = 2.0;
         let (w, h) = (px(300, scale), tops(&rows, scale)[rows.len()] + 2 * pad(scale));
         let mut buf = vec![0u32; (w * h) as usize];
-        unsafe { compose(&mut buf, w, h, &header, &rows, Some(1), false, &theme, scale) };
+        let skin = unsafe { crate::skin::Skin::of(&theme, HWND::default(), R { x: 0, y: 0, w, h }, scale, crate::skin::Backdrop::Popup) };
+        unsafe { compose(&mut buf, w, h, &header, &rows, Some(1), false, &theme, scale, &skin) };
         let mut bmp = Vec::new();
         bmp.extend_from_slice(b"BM");
         bmp.extend_from_slice(&((54 + w * h * 4) as u32).to_le_bytes());

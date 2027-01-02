@@ -102,12 +102,25 @@ dock_radius = 0     # 0 to 24
 dock_gap = 4        # 0 to 12
 ```
 
+## Styles
+
+A style changes the material and shape of every surface, and combines with any theme:
+
+```powershell
+winarchy style liquid-glass   # island (default), terminal, glass, liquid-glass, retro
+winarchy style                # shows the current one
+```
+
+It is also in the Winarchy menu, under Appearance. `glass` and `liquid-glass` use the GPU more in
+the terminal and Files (Acrylic); in the shell the backdrop is never a live capture: menus, panels
+and a hiding dock snapshot what they cover, and bars that stay visible show the wallpaper.
+
 To make your own, `winarchy theme new <name> [from]` copies a theme (the active one by
 default) into `themes/<name>/`; edit its `theme.toml`, or ask your coding agent to, and apply it
 with `winarchy theme set <name>`.
 
-Included themes track the current Omarchy catalog, plus Winarchy's own
-`auto-accent` dynamic theme:
+Included themes are the Omarchy catalog, six well-known palettes (`dracula`, `solarized-dark`,
+`solarized-light`, `one-dark`, `ayu`, `cyberdream`) and Winarchy's own `auto-accent` dynamic theme:
 
 | Dark themes | Light themes |
 |---|---|
@@ -133,6 +146,11 @@ Included themes track the current Omarchy catalog, plus Winarchy's own
 | `tokyo-night` | |
 | `vantablack` | |
 | `auto-accent` | |
+| `dracula` | `solarized-light` |
+| `solarized-dark` | |
+| `one-dark` | |
+| `ayu` | |
+| `cyberdream` | |
 
 Light themes automatically switch Windows apps/system surfaces to light mode;
 dark themes switch them back to dark mode. `auto-accent` stays dark, but follows

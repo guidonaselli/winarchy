@@ -1,5 +1,5 @@
 use serde::Deserialize;
-use windows_reactor::{Brush, Color, ThemeBrush, WindowTheme};
+use windows_reactor::{Brush, Color, ThemeBrush, WindowBackdrop, WindowTheme};
 
 #[derive(Clone, Deserialize)]
 pub struct Theme {
@@ -14,6 +14,8 @@ pub struct Theme {
     surface: Option<String>,
     #[serde(default)]
     selection: Option<String>,
+    #[serde(default)]
+    style: String,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -94,6 +96,7 @@ impl Theme {
         if !valid {
             return Err("theme contains an invalid color".to_owned());
         }
+        crate::style::set_square(theme.square());
         Ok(Some(theme.with_readable_text()))
     }
 
@@ -193,15 +196,33 @@ impl Theme {
         Some([channels(&self.foreground)?, channels(&self.accent)?, channels(&self.background)?])
     }
 
+    /// Terminal and retro frame the content with straight corners.
+    pub fn square(&self) -> bool {
+        matches!(self.style.as_str(), "terminal" | "retro")
+    }
+
+    pub fn backdrop(&self) -> WindowBackdrop {
+        if self.alpha() < 255 { WindowBackdrop::Acrylic } else { WindowBackdrop::None }
+    }
+
+    // how much of the window background covers the material behind it
+    fn alpha(&self) -> u8 {
+        match self.style.as_str() {
+            "glass" => 0xCC,
+            "liquid-glass" => 0xA6,
+            _ => 0xFF,
+        }
+    }
+
     pub fn background(&self) -> Brush {
-        brush(&self.background, ThemeBrush::SolidBackground)
+        color(&self.background).map_or(Brush::Theme(ThemeBrush::SolidBackground), |c| Brush::Solid(Color::argb(self.alpha(), c.r, c.g, c.b)))
     }
     pub fn foreground(&self) -> Brush {
         brush(&self.foreground, ThemeBrush::PrimaryText)
     }
     pub fn surface(&self) -> Brush {
         self.surface.as_deref().map_or_else(
-            || self.background(),
+            || brush(&self.background, ThemeBrush::SolidBackground),
             |value| brush(value, ThemeBrush::SolidBackground),
         )
     }
@@ -278,6 +299,14 @@ mod tests {
         let fixed = readable("#6c6f85", "#4c4f69", &grounds);
         for ground in grounds {
             assert!(contrast(rgb(&fixed).unwrap(), rgb(ground).unwrap()) >= MIN_TEXT_CONTRAST, "{fixed} on {ground}");
+        }
+    }
+
+    #[test]
+    fn only_the_glass_styles_let_the_material_through() {
+        let theme = |style: &str| -> Theme { serde_json::from_str(&format!(r##"{{"background":"#000000","foreground":"#ffffff","accent":"#ffffff","urgent":"#ffffff","muted":"#ffffff","style":"{style}"}}"##)).unwrap() };
+        for (style, backdrop, square) in [("island", WindowBackdrop::None, false), ("glass", WindowBackdrop::Acrylic, false), ("liquid-glass", WindowBackdrop::Acrylic, false), ("terminal", WindowBackdrop::None, true), ("retro", WindowBackdrop::None, true)] {
+            assert_eq!((theme(style).backdrop(), theme(style).square()), (backdrop, square), "{style}");
         }
     }
 
