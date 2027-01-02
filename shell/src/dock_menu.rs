@@ -666,7 +666,9 @@ unsafe fn draw(m: &Menu) {
     let buf = kept.pixels();
     let padx = px(14, s);
     let (bg, fg, accent) = (rgb(&m.theme.background), rgb(&m.theme.foreground), rgb(&m.theme.accent));
-    fill_round_a(buf, w, h, R { x: 0, y: 0, w, h }, px(12, s), bg, 0.97);
+    let skin = crate::skin::Skin::of(&m.theme, m.hwnd, R { x: m.pos.x, y: m.pos.y, w, h }, s, crate::skin::Backdrop::Popup);
+    fill_round_a(buf, w, h, R { x: 0, y: 0, w, h }, px(12, s), bg, skin.alpha(0.97));
+    skin.finish(buf, w, (w, h), px(12, s), s);
     if m.visible < m.acts.len() {
         let track = h - 2 * m.pad;
         let thumb = ((track as usize * m.visible / m.acts.len()) as i32).max(px(8, s));

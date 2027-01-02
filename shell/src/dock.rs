@@ -1473,7 +1473,7 @@ fn signature(d: &Dock) -> u64 {
         (&i.key, i.wins.len(), i.active, i.other_ws, i.wins.iter().any(|w| d.flashing.contains(w)), d.accessible_titles.get(&accessible_group(i))).hash(&mut h);
     }
     (&d.key_target, d.hover, d.pressed, d.icons.len(), d.scale.to_bits(), d.mon, d.hidden, d.vis.to_bits(), d.peek, d.start_visible, d.hides(), crate::i18n::lang() == crate::i18n::Lang::Es).hash(&mut h);
-    (&d.theme.background, &d.theme.accent, &d.theme.position).hash(&mut h);
+    (&d.theme.background, &d.theme.accent, &d.theme.position, &d.theme.style, crate::skin::generation()).hash(&mut h);
     d.bar_glide.map(|(x, w)| (x.to_bits(), w.to_bits())).hash(&mut h);
     for i in &d.items {
         d.glide.get(&i.key).map(|v| v.to_bits()).hash(&mut h);
@@ -1780,20 +1780,30 @@ fn render() {
         let buf = &mut kept.pixels()[..(stride * h) as usize];
         let (bg, fg, accent) = (rgb(&theme.background), rgb(&theme.foreground), rgb(&theme.accent));
         let urgent = theme.urgent.as_deref().map(rgb).unwrap_or(accent);
-        fill_round_a(buf, stride, h, R { x: 0, y: 0, w, h }, px(st.radius, scale), bg, st.opacity);
-        let edge = crate::theme::mix(fg, bg, 0.14);
-        crate::center_paint::Canvas { buf: &mut *buf, size: (stride, h), scale, family: &theme.font_family }.ring(R { x: 0, y: 0, w, h }, px(st.radius, scale), scale.max(1.0), edge);
+        let area = R { x: mon.0, y: bar_disp.y, w: mon.2 - mon.0, h };
+        let skin = crate::skin::Skin::of(&theme, hwnd, area, scale, if with(|d| d.hides()) { crate::skin::Backdrop::Reveal } else { crate::skin::Backdrop::Bar }).place(bar_disp.x, bar_disp.y);
+        let radius = px(st.radius, scale);
+        fill_round_a(buf, stride, h, R { x: 0, y: 0, w, h }, radius, bg, skin.alpha(st.opacity));
+        if skin.ring() {
+            let edge = crate::theme::mix(fg, bg, 0.14);
+            crate::center_paint::Canvas { buf: &mut *buf, size: (stride, h), scale, family: &theme.font_family }.ring(R { x: 0, y: 0, w, h }, radius, scale.max(1.0), edge);
+        }
+        skin.finish(buf, stride, (w, h), radius, scale);
+        let glass = skin.glass();
+        let ink = |buf: &[u32], cell: R| if glass { crate::skin::ink(buf, stride, cell) } else { fg };
         let key_target = with(|d| d.key_target.clone());
         let brand_alpha = if key_target == Some(KeyTarget::Brand) { 0.50 } else if pressed == Some(HUB_INDEX) { 0.28 } else if hover == Some(HUB_INDEX) { 0.16 } else { 0.0 };
         if brand_alpha > 0.0 {
             fill_round_a(buf, stride, h, layout_.brand, px(10, scale), accent, brand_alpha);
         }
-        draw_brand_mark(buf, stride, h, layout_.brand, scale, fg, accent);
+        let mark = ink(buf, layout_.brand);
+        draw_brand_mark(buf, stride, h, layout_.brand, scale, mark, accent);
         let tray = R { x: w - (layout_.bar.w - layout_.tray.x), ..layout_.tray };
         let tray_alpha = if layout_.tray.w == 0 { 0.0 } else if key_target == Some(KeyTarget::Tray) { 0.50 } else if pressed == Some(TRAY_INDEX) { 0.28 } else if hover == Some(TRAY_INDEX) { 0.16 } else { 0.0 };
         if tray_alpha > 0.0 { fill_round_a(buf, stride, h, tray, px(10, scale), accent, tray_alpha); }
         if tray.w > 0 {
             let (cx, cy, s) = (tray.x + tray.w / 2, tray.y + tray.h / 2, px(1, scale).max(1));
+            let fg = ink(buf, tray);
             fill_quad_a(buf, stride, h, [(cx - 6*s, cy + 2*s), (cx, cy - 4*s), (cx + s, cy - 2*s), (cx - 5*s, cy + 4*s)], fg, 1.0);
             fill_quad_a(buf, stride, h, [(cx, cy - 4*s), (cx + 6*s, cy + 2*s), (cx + 5*s, cy + 4*s), (cx - s, cy - 2*s)], fg, 1.0);
         }
@@ -1805,6 +1815,7 @@ fn render() {
                 let cell = &R { x: xs[idx], ..*cell };
                 if layout_.overflow > 0 && idx == layout_.cells.len() - 1 {
                     fill_round_a(buf, stride, h, *cell, px(10, scale), if key_target == Some(KeyTarget::Overflow) { accent } else { fg }, if key_target == Some(KeyTarget::Overflow) { crate::theme::highlight(accent, bg, fg) } else { 0.12 });
+                    let fg = ink(buf, *cell);
                     draw_label(buf, stride, h, *cell, &format!("+{}", layout_.overflow), &theme.font_family, scale, fg, theme.font_size);
                     continue;
                 }
@@ -1868,12 +1879,13 @@ fn render() {
                 let dot = px(DOT_DIP, scale);
                 let dw = if item.active { dot * 3 } else { dot };
                 let marker = R { x: cell.x + (cell.w - dw) / 2, y: cell.y + cell.h - dot - px(3, scale), w: dw, h: dot };
+                let fg = ink(buf, marker);
                 if attn {
                     draw_attention_marker(buf, stride, h, marker, px(1, scale).max(1), urgent);
                 } else if item.other_ws {
                     fill_round_a(buf, stride, h, marker, dot / 2, fg, 0.25);
                 } else {
-                    fill_round_a(buf, stride, h, marker, dot / 2, if item.active { accent } else { fg }, if item.active { 1.0 } else { 0.6 });
+                    fill_round_a(buf, stride, h, marker, dot / 2, if item.active { accent } else { fg }, if item.active { 1.0 } else if glass { 0.85 } else { 0.6 });
                 }
             }
         });
@@ -2803,11 +2815,13 @@ unsafe fn show_tip(idx: usize) {
     let Some(mut kept) = crate::surface::frame(tip, (w, h)) else { return };
     let mem = kept.dc;
     let buf = kept.pixels();
-    fill_round_a(buf, w, h, R { x: 0, y: 0, w, h }, px(8, scale), rgb(&theme.background), 0.96);
-    let line = R { x: pad, y: pad / 2, w: w - 2 * pad, h: ext.1 };
-    crate::text::draw(buf, (w, h), line, &text, &theme.font_family, crate::dock_menu::font_px(&theme, scale), crate::text::REGULAR, rgb(&theme.foreground), DT_LEFT | DT_SINGLELINE);
     let mon = with(|d| d.mon);
     let (x, y) = crate::dock_menu::popup_pos(bar.x + cell.x + cell.w / 2, bar, w, h, bottom, px(8, scale), mon);
+    let skin = crate::skin::Skin::of(&theme, tip, R { x, y, w, h }, scale, crate::skin::Backdrop::Popup);
+    fill_round_a(buf, w, h, R { x: 0, y: 0, w, h }, px(8, scale), rgb(&theme.background), skin.alpha(0.96));
+    skin.finish(buf, w, (w, h), px(8, scale), scale);
+    let line = R { x: pad, y: pad / 2, w: w - 2 * pad, h: ext.1 };
+    crate::text::draw(buf, (w, h), line, &text, &theme.font_family, crate::dock_menu::font_px(&theme, scale), crate::text::REGULAR, rgb(&theme.foreground), DT_LEFT | DT_SINGLELINE);
     let (pos, sz, src) = (POINT { x, y }, SIZE { cx: w, cy: h }, POINT::default());
     let animate = with(|d| d.motion);
     let bf = BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: if animate { 0 } else { 255 }, AlphaFormat: 1 };

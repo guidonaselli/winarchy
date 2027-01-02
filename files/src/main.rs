@@ -2670,7 +2670,7 @@ impl Explorer {
         let limits = WindowConstraints { min_width: Some(self.chrome_width() + pane + MIN_LIST_WIDTH), ..Default::default() };
         let visuals = WindowVisuals::new().constraints(limits);
         context.window_visuals(match &self.theme {
-            Some(theme) => visuals.theme(theme.window_theme()),
+            Some(theme) => visuals.theme(theme.window_theme()).backdrop(theme.backdrop()),
             None => visuals,
         });
         context.on_window_size(context.callback(Message::Resize));
@@ -2808,7 +2808,7 @@ impl Explorer {
                             .width(TAB_CLOSE_SIZE)
                             .height(TAB_CLOSE_SIZE)
                             .margin(Thickness::new(0.0, 0.0, TAB_CLOSE_INSET, 0.0))
-                            .corner_radius(CornerRadius::uniform(CARD_RADIUS))
+                            .corner_radius(radius(CARD_RADIUS))
                             .background_optional(if self.hovered_close == Some(index) { theme.and_then(Theme::selection) } else { tab_fill })
                             .on_pointer_entered(context.callback(move |_: PointerEventInfo| Message::CloseHover(Some(index))))
                             .on_pointer_exited(context.callback(|_: PointerEventInfo| Message::CloseHover(None)))
@@ -2819,7 +2819,7 @@ impl Explorer {
                     Border::new()
                         .on_pointer_pressed(context.callback(move |info: PointerEventInfo| if info.is_middle_button_pressed { Message::CloseTabAt(index) } else { Message::CloseMenu }))
                         .max_width(TAB_MAX_WIDTH)
-                        .corner_radius(CornerRadius::new(CONTENT_RADIUS, CONTENT_RADIUS, 0.0, 0.0))
+                        .corner_radius(top_radius(CONTENT_RADIUS))
                         .background_optional(if active { theme.map(Theme::surface) } else { None })
                         .content(Grid::new().children((title, close.unwrap_or_else(|| StackPanel::new().into()))))
                 })
@@ -3080,8 +3080,10 @@ impl Explorer {
                 Grid::new().grid_row(0).margin(Thickness::new(CARD_PADDING + ROW_INSET, 0.0, 0.0, 0.0)).children((header,)),
                 Border::new()
                     .grid_row(1)
-                    .corner_radius(CornerRadius::uniform(CONTENT_RADIUS))
+                    .corner_radius(radius(CONTENT_RADIUS))
                     .background_optional(self.theme.as_ref().map(Theme::surface))
+                    .border_thickness(Thickness::uniform(if square() { FRAME_WIDTH } else { 0.0 }))
+                    .border_brush_optional(self.theme.as_ref().filter(|_| square()).map(Theme::accent))
                     .padding(Thickness::new(CARD_PADDING, CARD_PADDING, CARD_PADDING, CARD_PADDING))
                     .content(
                         Grid::new()
@@ -3129,7 +3131,7 @@ impl Explorer {
                     (Some(path), _, true) => Message::ContextSide(path.clone(), info.window_x, info.window_y),
                     _ => Message::CloseMenu,
                 }))
-                .corner_radius(CornerRadius::uniform(CARD_RADIUS))
+                .corner_radius(radius(CARD_RADIUS))
                 .background_optional(if current { theme.and_then(Theme::selection) } else { None })
                 .content(Grid::new().columns([GridLength::Pixel(ACCENT_BAR_WIDTH + ROW_GAP), GridLength::STAR, GridLength::Auto]).children((bar, button, eject_cell)))
         };
@@ -3159,7 +3161,7 @@ impl Explorer {
                     KeyedView::new(
                         slot,
                         Border::new()
-                            .corner_radius(CornerRadius::uniform(CARD_RADIUS))
+                            .corner_radius(radius(CARD_RADIUS))
                             .background_optional(if *current { theme.and_then(Theme::selection) } else { None })
                             .on_pointer_pressed(context.callback(move |info: PointerEventInfo| match (&middle, info.is_middle_button_pressed, info.is_right_button_pressed) {
                                 (Some(path), true, _) => Message::OpenInTab(path.clone()),
@@ -3196,7 +3198,7 @@ impl Explorer {
                     {
                         Border::new()
                             .automation_name(label.clone())
-                            .corner_radius(CornerRadius::uniform(CARD_RADIUS))
+                            .corner_radius(radius(CARD_RADIUS))
                             // a transparent brush still takes pointer hits across the whole row
                             .background(if current || hovered { theme.and_then(Theme::selection).unwrap_or(Brush::Solid(Color::transparent())) } else { Brush::Solid(Color::transparent()) })
                             .on_pointer_entered(context.callback(move |_: PointerEventInfo| Message::PinHover(Some(entered.clone()))))
@@ -3483,7 +3485,7 @@ impl Explorer {
             KeyedView::new(
                 key,
                 Border::new()
-                    .corner_radius(CornerRadius::uniform(CARD_RADIUS))
+                    .corner_radius(radius(CARD_RADIUS))
                     .background_optional(if self.menu_focus == Some(index) { self.theme.as_ref().and_then(Theme::selection) } else { None })
                     .content(Button::new()
                     .automation_name(command.label.clone())
@@ -3518,7 +3520,7 @@ impl Explorer {
             .vertical_alignment(VerticalAlignment::Top)
             .margin(Thickness::new(left, top, 0.0, 0.0))
             .padding(Thickness::new(MENU_PADDING, MENU_PADDING, MENU_PADDING, MENU_PADDING))
-            .corner_radius(CornerRadius::uniform(MENU_RADIUS))
+            .corner_radius(radius(MENU_RADIUS))
             .border_thickness(Thickness::new(DIVIDER, DIVIDER, DIVIDER, DIVIDER))
             .border_brush_optional(self.theme.as_ref().map(Theme::muted))
             .background_optional(self.theme.as_ref().map(Theme::surface))
@@ -3839,7 +3841,7 @@ impl Explorer {
             .width(TOGGLE_SIZE)
             .height(TOGGLE_SIZE)
             .margin(Thickness::new(0.0, 0.0, TOGGLE_INSET, 0.0))
-            .corner_radius(CornerRadius::uniform(CARD_RADIUS))
+            .corner_radius(radius(CARD_RADIUS))
             .background_optional(fill)
             .on_pointer_entered(context.callback(|_: PointerEventInfo| Message::SubfoldersHover(true)))
             .on_pointer_exited(context.callback(|_: PointerEventInfo| Message::SubfoldersHover(false)))
@@ -3931,7 +3933,7 @@ impl Explorer {
         left.push(("Sort", dropdown(icons::Icon::SortAscending, tr("Sort"), MenuKind::Sort)));
         let more = (!in_bin).then(|| ("More", anchored(MenuKind::More, tr("More"), icon(icons::Icon::DotsThree, ICON_SIZE, theme), Some(tr("More").to_owned()))));
         let details = Border::new()
-            .corner_radius(CornerRadius::uniform(CARD_RADIUS))
+            .corner_radius(radius(CARD_RADIUS))
             .background_optional(if self.hide_pane { None } else { theme.and_then(Theme::selection) })
             .content(
                 Button::new()
@@ -4383,7 +4385,7 @@ impl Explorer {
             .horizontal_alignment(HorizontalAlignment::Center)
             .vertical_alignment(VerticalAlignment::Center)
             .padding(Thickness::new(DIALOG_PADDING, DIALOG_PADDING, DIALOG_PADDING, DIALOG_PADDING))
-            .corner_radius(CornerRadius::uniform(MENU_RADIUS))
+            .corner_radius(radius(MENU_RADIUS))
             .border_thickness(Thickness::new(DIVIDER, DIVIDER, DIVIDER, DIVIDER))
             .border_brush_optional(theme.map(Theme::muted))
             .background_optional(theme.map(Theme::surface))
@@ -4870,7 +4872,7 @@ fn row(
     // a Grid has no corner radius, so the highlight lives on a rounded Border around it
     Border::new()
         .width(width)
-        .corner_radius(CornerRadius::uniform(CARD_RADIUS))
+        .corner_radius(radius(CARD_RADIUS))
         .padding(Thickness::new(ROW_INSET, 0.0, 0.0, 0.0))
         .background_optional(selection_background(is_selected, theme))
         .content(content)
@@ -4914,7 +4916,7 @@ fn tile(
     Border::new()
         .width(width - 2.0 * CARD_MARGIN)
         .margin(Thickness::new(CARD_MARGIN, CARD_MARGIN, CARD_MARGIN, CARD_MARGIN))
-        .corner_radius(CornerRadius::uniform(CARD_RADIUS))
+        .corner_radius(radius(CARD_RADIUS))
         .background_optional(card)
         .content(if layout == Layout::Grid {
             // one cell: the icon and name centered on the whole card, the checkbox floating over its corner

@@ -737,9 +737,16 @@ unsafe fn draw(m: &Menu) -> Option<Drawn> {
     let buf = kept.pixels();
     let radius = px(RADIUS_DIP, scale);
     let line = px(1, scale).max(1);
-    fill_round_a(buf, stride, h, R { x: 0, y: 0, w, h }, radius, bg, 1.0);
-    fill_round_a(buf, stride, h, R { x: 0, y: 0, w, h }, radius, fg, 0.16);
-    fill_round_a(buf, stride, h, R { x: line, y: line, w: w - 2 * line, h: h - 2 * line }, radius - line, bg, 1.0);
+    let (left, reach) = ((m.mon.0 + m.mon.2 - w) / 2, h.max(px(720, scale)));
+    let skin = crate::skin::Skin::of(theme, m.hwnd, R { x: left, y: m.top, w, h: reach }, scale, crate::skin::Backdrop::Popup);
+    if skin.ring() {
+        fill_round_a(buf, stride, h, R { x: 0, y: 0, w, h }, radius, bg, 1.0);
+        fill_round_a(buf, stride, h, R { x: 0, y: 0, w, h }, radius, fg, 0.16);
+        fill_round_a(buf, stride, h, R { x: line, y: line, w: w - 2 * line, h: h - 2 * line }, radius - line, bg, 1.0);
+    } else {
+        fill_round_a(buf, stride, h, R { x: 0, y: 0, w, h }, radius, bg, skin.alpha(1.0));
+    }
+    skin.finish(buf, stride, (w, h), radius, scale);
 
     let inset = px(14, scale);
     let mut head = R { x: g.head.x + inset, w: g.head.w - 2 * inset, ..g.head };

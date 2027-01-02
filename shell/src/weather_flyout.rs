@@ -195,12 +195,13 @@ fn symbol(c: &mut Canvas, r: R, kind: Kind, color: (u8, u8, u8), size: i32) {
     unsafe { draw_text(c.buf, c.size.0, c.size.1, r, glyph(kind), SYMBOLS, c.scale, color, size, DT_CENTER) }
 }
 
-fn draw(buf: &mut [u32], v: &View, s: &Slots, theme: &Theme, scale: f32) {
+fn draw(buf: &mut [u32], v: &View, s: &Slots, theme: &Theme, scale: f32, skin: &crate::skin::Skin) {
     let (w, h) = s.size;
     let (p, st, font) = (Palette::new(theme), style(theme), theme.font_size);
     let small = (font - 2).max(11);
     let rain = readable(crate::theme::rgb(&theme.accent), &[p.bg, p.raised], 4.5);
-    fill_round_a(buf, w, h, R { x: 0, y: 0, w, h }, px(st.radius.max(10), scale), p.bg, st.opacity);
+    fill_round_a(buf, w, h, R { x: 0, y: 0, w, h }, px(st.radius.max(10), scale), p.bg, skin.alpha(st.opacity));
+    skin.finish(buf, w, (w, h), px(st.radius.max(10), scale), scale);
     let mut c = Canvas { buf, size: s.size, scale, family: &theme.font_family };
     let d = |dip: i32| px(dip, scale);
     if let Some(kind) = v.icon {
@@ -410,7 +411,8 @@ fn compose() {
     let s = slots(&v, theme.font_size, scale, free);
     let (x, y) = place(anchor, mon, bottom, s.size, scale);
     let Some(mut frame) = (unsafe { crate::surface::frame(hwnd, s.size) }) else { return };
-    draw(frame.pixels(), &v, &s, &theme, scale);
+    let skin = unsafe { crate::skin::Skin::of(&theme, hwnd, R { x, y, w: s.size.0, h: s.size.1 }, scale, crate::skin::Backdrop::Popup) };
+    draw(frame.pixels(), &v, &s, &theme, scale, &skin);
     drop(frame);
     with(|f| (f.at, f.drawn) = (R { x, y, w: s.size.0, h: s.size.1 }, Some(content)));
     crate::accessibility::publish(hwnd, t_in(K::WeatherPanel, lang), s.size, nodes(&v, &s), None);

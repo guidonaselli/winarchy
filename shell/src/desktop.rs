@@ -787,12 +787,91 @@ unsafe fn paint_background(dc: HDC, clip: RECT) {
                 Vec::new(),
             )
         });
+    paint_frames(dc, clip, desktop, color, position, frames);
+}
+
+unsafe fn paint_frames(dc: HDC, clip: RECT, desktop: RECT, color: COLORREF, position: WallpaperPosition, frames: Vec<(RECT, Option<Arc<Image>>)>) {
     let brush = CreateSolidBrush(color);
     let _ = FillRect(dc, &clip, brush);
     let _ = DeleteObject(brush);
     for (monitor, image) in frames {
         if let Some(image) = image {
             draw_frame(dc, desktop, monitor, &image, position);
+        }
+    }
+}
+
+/// Pinta en `dc` el wallpaper que queda detrás de `area` (coordenadas de pantalla).
+pub unsafe fn paint_wallpaper(dc: HDC, area: crate::layout::R) -> bool {
+    let Some(desktop) = STATE.with(|state| state.borrow().as_ref().map(|state| state.rect)) else {
+        return paint_without_desktop(dc, area);
+    };
+    let mut previous = POINT::default();
+    let _ = SetViewportOrgEx(dc, desktop.left - area.x, desktop.top - area.y, Some(&mut previous));
+    paint_background(dc, clip_of(desktop, area));
+    let _ = SetViewportOrgEx(dc, previous.x, previous.y, None);
+    true
+}
+
+fn clip_of(desktop: RECT, area: crate::layout::R) -> RECT {
+    RECT { left: area.x - desktop.left, top: area.y - desktop.top, right: area.x - desktop.left + area.w, bottom: area.y - desktop.top + area.h }
+}
+
+// shortcut: con Explorer, un cambio en un monitor secundario no mueve el sello; si molesta, sumar IDesktopWallpaper fuera del hilo de interfaz.
+pub unsafe fn wallpaper_stamp() -> (PathBuf, Option<std::time::SystemTime>) {
+    let path = wallpaper_path().unwrap_or_default();
+    let modified = path.metadata().and_then(|m| m.modified()).ok();
+    (path, modified)
+}
+
+type Stamp = (PathBuf, Option<std::time::SystemTime>, [i32; 4]);
+type Decoded = (Vec<Frame>, COLORREF, WallpaperPosition);
+// `None` es "decodificando o falló": no se reintenta hasta que cambie el sello.
+static DECODED: std::sync::Mutex<Option<(Stamp, Option<Decoded>)>> = std::sync::Mutex::new(None);
+
+// Con Explorer no hay escritorio propio y PaintDesktop no pinta en memoria; decodificar llama a Explorer por COM, así que va en otro hilo.
+unsafe fn paint_without_desktop(dc: HDC, area: crate::layout::R) -> bool {
+    let (path, modified) = wallpaper_stamp();
+    let rect = desktop_rect();
+    let stamp: Stamp = (path, modified, [rect.left, rect.top, rect.right, rect.bottom]);
+    let Ok(mut cache) = DECODED.lock() else {
+        return false;
+    };
+    let Some((_, decoded)) = cache.as_ref().filter(|(seen, _)| *seen == stamp) else {
+        *cache = Some((stamp.clone(), None));
+        let color = GetSysColor(COLOR_DESKTOP);
+        std::thread::spawn(move || decode_for_glass(stamp, color));
+        return false;
+    };
+    let Some((frames, color, position)) = decoded else {
+        return false;
+    };
+    let mut previous = POINT::default();
+    let _ = SetViewportOrgEx(dc, rect.left - area.x, rect.top - area.y, Some(&mut previous));
+    paint_frames(dc, clip_of(rect, area), rect, *color, *position, frames.iter().map(|f| (f.rect, f.image.clone())).collect());
+    let _ = SetViewportOrgEx(dc, previous.x, previous.y, None);
+    true
+}
+
+fn decode_for_glass(stamp: Stamp, color: u32) {
+    unsafe {
+        let com = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        let [left, top, right, bottom] = stamp.2;
+        let path = Some(stamp.0.clone()).filter(|path| !path.as_os_str().is_empty());
+        let request = DecodeRequest { generation: 0, path, rect: RECT { left, top, right, bottom }, color: COLORREF(color) };
+        let decoded = CoCreateInstance::<_, IWICImagingFactory>(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+            .ok()
+            .and_then(|factory| decode_targets(&factory, request, std::path::Path::new("")).ok());
+        if let (Some(decoded), Ok(mut cache)) = (decoded, DECODED.lock()) {
+            if let Some((seen, slot)) = cache.as_mut() {
+                if *seen == stamp {
+                    *slot = Some(decoded);
+                    crate::skin::forget();
+                }
+            }
+        }
+        if com {
+            CoUninitialize();
         }
     }
 }
@@ -901,6 +980,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                 changed
             });
             if changed {
+                crate::skin::forget();
                 let _ = RedrawWindow(
                     hwnd,
                     None,

@@ -1,5 +1,9 @@
 # Third-party notices
 
+## Color palettes
+
+`themes/dracula` (Dracula Theme), `themes/solarized-dark` and `themes/solarized-light` (Solarized, Ethan Schoonover), `themes/one-dark` (Atom One Dark), `themes/ayu` (Ayu, Konstantin Pschera) and `themes/cyberdream` (cyberdream.nvim, Scott McKendry) use the color values of those MIT-licensed palettes. Their backgrounds are Winarchy's own.
+
 ## Omarchy (Kite cursors, themes)
 
 The cursor drawings in `assets/cursors/kite/` are copied from https://github.com/omacom/omarchy (`default/cursors/sets/kite`, branch `quattro`), and the theme palettes in `themes/` from the same repository. The backgrounds of `afterglow` and `jade-horse` come from https://github.com/omacom/omarchy-themes-backgrounds (converted to JPEG). Both are MIT License.

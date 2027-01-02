@@ -2051,11 +2051,34 @@ Describe 'WezTerm terminal' {
     # La traslucidez sobre fondo claro degrada la legibilidad: solo los themes oscuros.
     It 'derives the window opacity from the theme mode' {
         InModuleScope Winarchy {
+            Mock Get-WinarchyStyle { 'island' }
             $themeDir = Join-Path (Get-WinarchyThemesDir) 'tokyo-night'
             $dark = @{ name = 'x'; mode = 'dark'; colors = @{ accent = '#7aa2f7'; background = '#1a1b26' } }
             $light = @{ name = 'x'; mode = 'light'; colors = @{ accent = '#7aa2f7'; background = '#1a1b26' } }
             (Build-WinarchyThemeContext -Theme $dark -ThemeDir $themeDir)['computed.terminal_opacity'] | Should -Be '0.95'
             (Build-WinarchyThemeContext -Theme $light -ThemeDir $themeDir)['computed.terminal_opacity'] | Should -Be '1.0'
+        }
+    }
+
+    It 'keeps the style apart from the palette and undoes it when the render fails' {
+        InModuleScope Winarchy {
+            $state = Join-Path $TestDrive 'style-state'
+            New-Item -ItemType Directory $state -Force | Out-Null
+            Mock Get-WinarchyStateDir { $state }
+            Mock Get-WinarchyCurrentTheme { 'tokyo-night' }
+            Mock Set-WinarchyTheme { }
+            Get-WinarchyStyle | Should -Be 'island'
+            Set-WinarchyStyle -Name 'liquid-glass'
+            Get-WinarchyStyle | Should -Be 'liquid-glass'
+            $themeDir = Join-Path (Get-WinarchyThemesDir) 'tokyo-night'
+            $theme = Expand-WinarchyThemePalette -Theme (Import-WinarchyToml -Path (Join-Path $themeDir 'theme.toml'))
+            $ctx = Build-WinarchyThemeContext -Theme $theme -ThemeDir $themeDir
+            $ctx['computed.terminal_backdrop'] | Should -Be 'Acrylic'
+            $ctx['computed.terminal_opacity'] | Should -Be '0.70'
+            { Set-WinarchyStyle -Name 'vaporwave' } | Should -Throw '*Usage*'
+            Mock Set-WinarchyTheme { throw 'render failed' }
+            { Set-WinarchyStyle -Name 'retro' } | Should -Throw 'render failed'
+            Get-WinarchyStyle | Should -Be 'liquid-glass'
         }
     }
 

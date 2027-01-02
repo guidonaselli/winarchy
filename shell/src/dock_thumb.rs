@@ -20,6 +20,7 @@ struct Thumb {
     handles: Vec<isize>,
     bg: COLORREF,
     edge: COLORREF,
+    border: i32,
 }
 
 thread_local! {
@@ -43,14 +44,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
     match m {
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_ERASEBKGND => {
-            let (bg, edge) = THUMB.with(|t| t.try_borrow().ok().and_then(|t| t.as_ref().map(|t| (t.bg, t.edge)))).unwrap_or((COLORREF(0), COLORREF(0)));
+            let (bg, edge, b) = THUMB.with(|t| t.try_borrow().ok().and_then(|t| t.as_ref().map(|t| (t.bg, t.edge, t.border)))).unwrap_or((COLORREF(0), COLORREF(0), 1));
             let mut rc = RECT::default();
             let _ = GetClientRect(h, &mut rc);
             let hdc = HDC(wp.0 as *mut _);
             let fill = CreateSolidBrush(edge);
             FillRect(hdc, &rc, fill);
             let _ = DeleteObject(fill);
-            let inner = RECT { left: rc.left + 1, top: rc.top + 1, right: rc.right - 1, bottom: rc.bottom - 1 };
+            let inner = RECT { left: rc.left + b, top: rc.top + b, right: rc.right - b, bottom: rc.bottom - b };
             let fill = CreateSolidBrush(bg);
             FillRect(hdc, &inner, fill);
             let _ = DeleteObject(fill);
@@ -69,7 +70,7 @@ unsafe fn window() -> Option<HWND> {
     RegisterClassW(&class);
     let ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
     let hwnd = CreateWindowExW(ex, w!("WinarchyShellDockThumb"), w!(""), WS_POPUP, 0, 0, 1, 1, None, None, inst, None).ok()?;
-    THUMB.with(|t| *t.borrow_mut() = Some(Thumb { hwnd, handles: Vec::new(), bg: COLORREF(0), edge: COLORREF(0) }));
+    THUMB.with(|t| *t.borrow_mut() = Some(Thumb { hwnd, handles: Vec::new(), bg: COLORREF(0), edge: COLORREF(0), border: 1 }));
     Some(hwnd)
 }
 
@@ -150,7 +151,9 @@ pub unsafe fn show(targets: &[isize], focus: isize, cx: i32, tip: (i32, i32, i32
         if let Some(t) = t.borrow_mut().as_mut() {
             t.handles = sources.iter().map(|s| s.1).collect();
             t.bg = colorref(rgb(&theme.background));
-            t.edge = colorref(rgb(&theme.accent));
+            let style = crate::skin::Style::of(theme);
+            t.edge = colorref(if style == crate::skin::Style::Retro { crate::theme::mix((0, 0, 0), rgb(&theme.background), 0.6) } else { rgb(&theme.accent) });
+            t.border = if style.square() { px(2, scale) } else { 1 };
         }
     });
     let _ = SetWindowRgn(hwnd, CreateRoundRectRgn(0, 0, w + 1, h + 1, px(crate::tune::radius(8), scale), px(crate::tune::radius(8), scale)), true);

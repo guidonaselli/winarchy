@@ -257,13 +257,13 @@ pub fn ease(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-// Mezcla un píxel RGB hacia `base` con factor `f` (1 = píxel intacto, 0 = solo fondo); no toca el alfa.
-pub fn blend_toward(p: u32, base: (u8, u8, u8), f: f32) -> u32 {
-    let ch = |shift: u32, b: u8| {
-        let c = ((p >> shift) & 0xFF) as f32;
-        ((b as f32 + (c - b as f32) * f).round().clamp(0.0, 255.0) as u32) << shift
+// Mezcla `p` hacia `base`, canal por canal (1 = píxel intacto, 0 = solo fondo).
+pub fn blend_toward(p: u32, base: u32, f: f32) -> u32 {
+    let ch = |shift: u32| {
+        let (c, b) = (((p >> shift) & 0xFF) as f32, ((base >> shift) & 0xFF) as f32);
+        ((b + (c - b) * f).round().clamp(0.0, 255.0) as u32) << shift
     };
-    (p & 0xFF00_0000) | ch(16, base.0) | ch(8, base.1) | ch(0, base.2)
+    ch(24) | ch(16) | ch(8) | ch(0)
 }
 
 // Cobertura 0..1 del notch: esquinas de arriba rectas (pegadas al borde), las de abajo redondeadas.
@@ -557,12 +557,12 @@ mod tests {
 
     #[test]
     fn fade_blends_between_background_and_pixel() {
-        let base = (10, 20, 30);
-        let p = 0x00C8_C8C8;
+        let base = 0x800A_141E;
+        let p = 0xFFC8_C8C8;
         assert_eq!(blend_toward(p, base, 1.0), p);
-        assert_eq!(blend_toward(p, base, 0.0), 10 << 16 | 20 << 8 | 30);
+        assert_eq!(blend_toward(p, base, 0.0), base);
         let half = blend_toward(p, base, 0.5);
-        assert_eq!((half >> 16) & 0xFF, 105);
+        assert_eq!(((half >> 24) & 0xFF, (half >> 16) & 0xFF), (192, 105));
         assert_eq!(ease(0.0), 0.0);
         assert_eq!(ease(1.0), 1.0);
         assert!(ease(0.25) < 0.25 && ease(0.75) > 0.75);

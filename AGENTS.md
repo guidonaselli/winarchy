@@ -10,6 +10,7 @@ AutoHotkey v2 (único dueño de hotkeys) + theme engine + CLI `winarchy`.
 - Los archivos generados llevan header "managed by winarchy" y NO se editan a mano:
   se regeneran desde `templates/*.tpl` con `winarchy theme set`.
 - Personalización del usuario va en archivos override, no en los generados.
+- El estilo (`winarchy style`, `state/style`) es aparte de la paleta: llega por `computed.style` a la shell, WezTerm y Files. Una superficie nueva de la shell pasa su fondo por `skin::Skin` (`alpha` al pintarlo, `finish` después).
 - `winarchy theme set`, `theme next` y los cambios de barra, dock y taskbar no reinician la shell ni AHK si ya corren: los toman solos de `config/shell/theme.json` y `theme.ini`. `winarchy reload`, `bar use` y el instalador sí los reinician.
 - `install.ps1` es tambien la migracion de `winarchy update --self`: SIEMPRE re-renderiza
   los configs desde `templates/`, si no un cambio de template nunca llega a quien ya

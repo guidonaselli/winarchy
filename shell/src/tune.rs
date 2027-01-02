@@ -1,6 +1,6 @@
 // Ajustes del usuario (`config/shell/user.json`): factores sobre las medidas del código, que un update no toca.
 use crate::theme::Theme;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 // Las tres duraciones de la shell: responder al puntero, abrir o reacomodar, y entrar en escena.
 pub const HOVER_MS: f32 = 120.0;
@@ -10,6 +10,7 @@ pub const ENTRY_MS: f32 = 220.0;
 static DENSITY: AtomicU32 = AtomicU32::new(100);
 static RADIUS: AtomicU32 = AtomicU32::new(100);
 static MOTION: AtomicU32 = AtomicU32::new(100);
+static SQUARE: AtomicBool = AtomicBool::new(false);
 
 // fuera de rango (o NaN) cae en el límite: un valor mal escrito no deja la interfaz inusable
 fn percent(factor: f32, min: u32, max: u32) -> u32 {
@@ -29,6 +30,7 @@ pub fn apply(theme: &Theme) {
     DENSITY.store(percent(theme.ui_density, 90, 130), Relaxed);
     RADIUS.store(percent(theme.ui_radius, 0, 200), Relaxed);
     MOTION.store(percent(theme.ui_motion, 50, 200), Relaxed);
+    SQUARE.store(crate::skin::Style::of(theme).square(), Relaxed);
 }
 
 // alto de filas y separación entre bloques, en DIP
@@ -37,11 +39,17 @@ pub fn space(dip: i32) -> i32 {
 }
 
 pub fn corner(radius: i32, side: i32) -> i32 {
+    if SQUARE.load(Relaxed) {
+        return 0;
+    }
     rounded(radius, side, RADIUS.load(Relaxed))
 }
 
 // para formas que no son pastilla aunque el radio llegue a la mitad (la isla, regiones de ventana)
 pub fn radius(radius: i32) -> i32 {
+    if SQUARE.load(Relaxed) {
+        return 0;
+    }
     scaled(radius, RADIUS.load(Relaxed))
 }
 

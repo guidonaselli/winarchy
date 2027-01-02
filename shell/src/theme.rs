@@ -35,6 +35,9 @@ pub struct Theme {
     pub dock_gap: i32,
     #[serde(default)]
     pub dock_opacity: Option<f32>,
+    // `terminal`, `glass`, `liquid-glass`, `retro`; otra cosa es el plano (island)
+    #[serde(default)]
+    pub style: String,
     #[serde(default = "on")]
     pub dock_motion: bool,
     #[serde(default = "one", deserialize_with = "factor")]
@@ -147,6 +150,7 @@ impl Theme {
             dock_radius: d_radius(),
             dock_gap: d_gap(),
             dock_opacity: None,
+            style: String::new(),
             dock_motion: true,
             ui_density: 1.0,
             ui_radius: 1.0,

@@ -285,6 +285,7 @@ unsafe fn render_base(buf: &mut [u32], size: (i32, i32), g: &Geo, s: &Switcher, 
         }
         draw_label(buf, w, h, R { x: x + lead, y: label.y, w: text_w, h: label.h }, &title, &theme.font_family, size, fg, font);
     }
+    crate::skin::Skin::flat(theme).finish(buf, w, size, 0, scale);
 }
 
 unsafe fn paint(s: &mut Switcher, sel: usize, rebuild: bool) {
