@@ -702,7 +702,8 @@ mod tests {
         let (_, deep) = within(&temp.0.join("many.tar").join("folder1").join("sub1"), std::slice::from_ref(&index));
         println!("read {first:?}, then {:?}", started.elapsed() - first);
         assert_eq!((index.files, top.len(), deep.len()), (100_000, 100, 143));
-        assert!(first < std::time::Duration::from_secs(5), "{first:?}");
+        // holgado porque el gate corre en paralelo; una lectura cuadrática tardaría minutos
+        assert!(first < std::time::Duration::from_secs(30), "{first:?}");
     }
 
     fn opened(temp: &Temp) -> Opened {

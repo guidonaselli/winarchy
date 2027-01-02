@@ -2608,6 +2608,9 @@ $early
         $result | Should -Be '1', 'kept', 'kept', 'komorebi started N s after sign-in', 'gone'
         Test-Path "$box\repo\state\game-mode.flag" | Should -BeFalse
         Get-Content "$box\local\komorebi\komorebi.err.log.1" | Should -Be 'old'
+        # `start /b` no espera al hijo: su error puede llegar después de que AHK termine
+        $waiting = [Diagnostics.Stopwatch]::StartNew()
+        while (-not (Get-Item "$box\local\komorebi\komorebi.err.log").Length -and $waiting.Elapsed.TotalSeconds -lt 30) { Start-Sleep -Milliseconds 50 }
         (Get-Item "$box\local\komorebi\komorebi.err.log").Length | Should -BeGreaterThan 0   # whoami no entiende --log-level: su error prueba la redirección
     }
 

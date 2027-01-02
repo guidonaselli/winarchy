@@ -157,7 +157,7 @@ Describe 'Session shell lifecycle coordination' {
 
     It 'shares one monotonic recovery budget across shell exit and Explorer readiness' {
         InModuleScope WinarchyLifecycle {
-            $savedBudget = Get-Variable ShellRecoveryBudgetMs -Scope Script -ErrorAction SilentlyContinue
+            $savedBudget = $script:ShellRecoveryBudgetMs
             $script:ShellRecoveryBudgetMs = 400
             $script:ShellReturnWaitMs = 800
             $script:lifecycleAlive = $true
@@ -179,8 +179,7 @@ Describe 'Session shell lifecycle coordination' {
                 $timer.ElapsedMilliseconds | Should -BeLessThan 1000 -Because 'shell exit and Explorer readiness must consume the same 400 ms recovery budget'
             }
             finally {
-                if ($savedBudget) { $script:ShellRecoveryBudgetMs = $savedBudget.Value }
-                else { Remove-Variable ShellRecoveryBudgetMs -Scope Script }
+                $script:ShellRecoveryBudgetMs = $savedBudget
             }
         }
     }
