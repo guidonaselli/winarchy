@@ -129,7 +129,7 @@ fn system_prefers_light() -> bool {
 }
 
 impl Theme {
-    fn dark() -> Self {
+    pub(crate) fn dark() -> Self {
         Theme {
             background: "#1a1b26".into(),
             opacity: 1.0,

@@ -6,7 +6,7 @@ fn flat(w: i32, h: i32, color: u32) -> Strip {
 }
 
 fn themed(style: &str) -> Theme {
-    Theme { style: style.into(), ..Theme::default() }
+    Theme { style: style.into(), ..Theme::dark().with_readable_muted() }
 }
 
 fn skin(style: &str, back: Option<Strip>, clear: bool) -> Skin {
